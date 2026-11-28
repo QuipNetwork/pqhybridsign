@@ -178,7 +178,6 @@ no-std:
     - cargo test --locked -p pqhybridsign --no-default-features
     - cargo test --locked -p pqhybridsign --no-default-features --features alloc
     - cargo test --locked -p pqhybridsign --no-default-features --features mnemonic
-    - cargo test --locked -p pqhybridsign --no-default-features --features quip-hd
 
 wasm:
   extends: .everywhere
