@@ -2205,11 +2205,15 @@ mod tests {
         let mut budget = MemoryStore::default();
         let key = budget_key_of(&pk);
 
-        assert_eq!(budget.consumed(&key), None, "a fresh key has spent nothing");
+        assert_eq!(
+            budget.consumed(&key).expect("read"),
+            None,
+            "a fresh key has spent nothing"
+        );
 
         for expected in 1..=3u64 {
             FakeH::sign_stateless(&sk, &mut budget, b"m", b"").expect("below the bound");
-            assert_eq!(budget.consumed(&key), Some(expected));
+            assert_eq!(budget.consumed(&key).expect("read"), Some(expected));
         }
     }
 
@@ -2231,7 +2235,7 @@ mod tests {
         }
 
         assert_eq!(
-            budget.consumed(&budget_key_of(&pk)),
+            budget.consumed(&budget_key_of(&pk)).expect("read"),
             None,
             "stateful signing must leave the stateless budget untouched"
         );
@@ -2249,7 +2253,7 @@ mod tests {
         for _ in 0..4 {
             FakeH::sign_stateless(&sk, &mut budget, b"m", b"").expect("within the bound");
         }
-        assert_eq!(budget.consumed(&key), Some(4));
+        assert_eq!(budget.consumed(&key).expect("read"), Some(4));
 
         for _ in 0..3 {
             assert_eq!(
@@ -2257,7 +2261,7 @@ mod tests {
                 Err(StatefulSignError::StatelessBudgetExhausted)
             );
             assert_eq!(
-                budget.consumed(&key),
+                budget.consumed(&key).expect("read"),
                 Some(4),
                 "a refused attempt must record nothing"
             );
@@ -2278,11 +2282,26 @@ mod tests {
             FakeH::sign_stateless(&sk, &mut budget, b"m", b""),
             Err(StatefulSignError::BudgetStoreFailed)
         );
-        assert_eq!(budget.consumed(&key), None);
+        assert_eq!(budget.consumed(&key).expect("read"), None);
 
         budget.fail = false;
         assert!(FakeH::sign_stateless(&sk, &mut budget, b"m", b"").is_ok());
-        assert_eq!(budget.consumed(&key), Some(1));
+        assert_eq!(budget.consumed(&key).expect("read"), Some(1));
+    }
+
+    #[test]
+    fn a_budget_read_failure_preserves_the_existing_count() {
+        let (sk, pk) = keygen::<FakeH>(&[23u8; 32], 4).expect("keygen");
+        let mut budget = MemoryStore::default();
+        let key = budget_key_of(&pk);
+        FakeH::sign_stateless(&sk, &mut budget, b"m", b"").expect("first signature");
+        budget.fail_read = true;
+        assert_eq!(
+            FakeH::sign_stateless(&sk, &mut budget, b"m", b""),
+            Err(StatefulSignError::BudgetStoreFailed)
+        );
+        budget.fail_read = false;
+        assert_eq!(budget.consumed(&key).expect("read"), Some(1));
     }
 
     /// Two keys with different stateless material must hold independent
@@ -2302,8 +2321,14 @@ mod tests {
         FakeH::sign_stateless(&sk_a, &mut budget, b"m", b"").expect("a signs again");
         FakeH::sign_stateless(&sk_b, &mut budget, b"m", b"").expect("b signs");
 
-        assert_eq!(budget.consumed(&budget_key_of(&pk_a)), Some(2));
-        assert_eq!(budget.consumed(&budget_key_of(&pk_b)), Some(1));
+        assert_eq!(
+            budget.consumed(&budget_key_of(&pk_a)).expect("read"),
+            Some(2)
+        );
+        assert_eq!(
+            budget.consumed(&budget_key_of(&pk_b)).expect("read"),
+            Some(1)
+        );
     }
 
     #[cfg(any(

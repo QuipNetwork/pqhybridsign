@@ -103,7 +103,7 @@ sub_exception!(
 );
 sub_exception!(
     BudgetStoreFailedError,
-    "The stateless budget store could not durably record the spend, so no signature was \
+    "The stateless budget store could not read or durably record the spend, so no signature was \
      released. Nothing was recorded, so the same unit of budget is still available once the \
      storage fault is repaired."
 );

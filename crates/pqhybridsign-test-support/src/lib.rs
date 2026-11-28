@@ -92,8 +92,8 @@ impl MemoryBudget {
 impl StatelessBudgetStore for MemoryBudget {
     type Error = BudgetStoreFailed;
 
-    fn consumed(&self, key: &BudgetKey) -> Option<u64> {
-        self.entries.get(key).copied().or(self.floor)
+    fn consumed(&self, key: &BudgetKey) -> Result<Option<u64>, Self::Error> {
+        Ok(self.entries.get(key).copied().or(self.floor))
     }
 
     fn record(&mut self, key: &BudgetKey, count: u64) -> Result<(), Self::Error> {

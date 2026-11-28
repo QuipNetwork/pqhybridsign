@@ -214,14 +214,8 @@ struct JournalCallFailed;
 /// exposing `consumed(key: bytes) -> int | None` and
 /// `record(key: bytes, count: int) -> None`.
 ///
-/// The stateless counterpart of [`PyJournal`], and it captures Python
-/// exceptions the same way and for the same reason:
-/// [`pqhybridsign_abi::StatelessBudgetStore::consumed`] cannot return a
-/// `Result`, so an exception raised there is recorded in `error` and
-/// reported as `None`. `None` means "never tracked", which reads as a full
-/// budget, so the caller MUST check `take_error` after the ABI call and
-/// re-raise in preference to whatever the ABI reported -- otherwise a broken
-/// store would look like a fresh key.
+/// The stateless counterpart of [`PyJournal`]. Callback exceptions are saved
+/// for rethrowing and read errors abort before recording or signing.
 struct PyBudget<'py> {
     budget: Bound<'py, PyAny>,
     error: RefCell<Option<PyErr>>,
@@ -250,23 +244,23 @@ impl pqhybridsign_abi::StatelessBudgetStore for PyBudget<'_> {
     /// recorded, which maps to `AbiError::BudgetStoreFailed`.
     type Error = BudgetCallFailed;
 
-    fn consumed(&self, key: &BudgetKey) -> Option<u64> {
+    fn consumed(&self, key: &BudgetKey) -> Result<Option<u64>, Self::Error> {
         let bytes = PyBytes::new(self.budget.py(), key.as_bytes());
         let value = match self.budget.call_method1("consumed", (bytes,)) {
             Ok(value) => value,
             Err(err) => {
                 self.record_error(err);
-                return None;
+                return Err(BudgetCallFailed);
             }
         };
         if value.is_none() {
-            return None;
+            return Ok(None);
         }
         match value.extract::<u64>() {
-            Ok(count) => Some(count),
+            Ok(count) => Ok(Some(count)),
             Err(err) => {
                 self.record_error(err);
-                None
+                Err(BudgetCallFailed)
             }
         }
     }
@@ -408,7 +402,7 @@ impl StatefulSecretKey {
     ///
     /// `StatelessBudgetExhaustedError` if this key's stateless budget is
     /// spent; nothing was recorded and no signature was built.
-    /// `BudgetStoreFailedError` if `budget.record` raised or otherwise
+    /// `BudgetStoreFailedError` if `budget.consumed` or `budget.record` otherwise
     /// failed to run; nothing was recorded. Any exception `budget.consumed`
     /// or `budget.record` itself raised is re-raised unchanged.
     fn sign_stateless(
@@ -431,11 +425,8 @@ impl StatefulSecretKey {
             &mut sig_out,
         );
 
-        // The recorded Python exception wins over the ABI's flat code: a
-        // store that raised from `consumed` reports `None` to the ABI, which
-        // reads as an untracked material and a full budget, so the ABI code
-        // alone would describe a successful signature rather than a broken
-        // store.
+        // Preserve the original Python exception instead of the ABI's flat
+        // store-failure code. Failed reads already stop before signing.
         if let Some(err) = budget.take_error() {
             return Err(err);
         }

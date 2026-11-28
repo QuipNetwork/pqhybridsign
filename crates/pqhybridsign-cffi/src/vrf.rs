@@ -1235,7 +1235,10 @@ mod tests {
                 unsafe { out_consumed.write(count) };
                 0
             }
-            None => 1,
+            None => {
+                unsafe { out_consumed.write(0) };
+                0
+            }
         }
     }
 

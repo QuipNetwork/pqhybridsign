@@ -6,6 +6,12 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- QPA-04: fail closed on budget read failures before recording or signing.
+  `StatelessBudgetStore::consumed` now returns `Result<Option<u64>, Error>`;
+  implementers must distinguish a missing entry from a read error. C budget
+  callbacks must write zero and return zero for a missing entry; nonzero now
+  means read failure. Existing C callbacks using nonzero for missing entries
+  fail closed until migrated. Python and JavaScript callback APIs are unchanged.
 - QPA-02: reject identity sr25519 public keys in SrMl44, SrFn512 and SrSh
   signature verification, public-key admission, rotation targets, VRF
   verification and VRF output derivation. These paths share one checked

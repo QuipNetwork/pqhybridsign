@@ -97,7 +97,7 @@ pub const PQHS_ERR_JOURNAL_KEY_MISMATCH: c_int = 18;
 /// material. Mirrors `AbiError::StatelessBudgetExhausted`.
 pub const PQHS_ERR_STATELESS_BUDGET_EXHAUSTED: c_int = 19;
 /// ED-SH/SR-SH only: the caller's [`crate::PqhsStatelessBudget`] reported that it
-/// could not durably record the spend, so no stateless signature was
+/// could not read the count or durably record the spend, so no stateless signature was
 /// released. The stateless counterpart of `PQHS_ERR_JOURNAL_FAILED`, and
 /// transient on the same terms: nothing was recorded, so the same unit of
 /// budget is still available once the storage fault is repaired. Mirrors
@@ -183,7 +183,7 @@ pub extern "C" fn pqhs_error_message(code: c_int) -> *const c_char {
             c"the few-time stateless budget for this key's stateless material is spent"
         }
         PQHS_ERR_BUDGET_STORE_FAILED => {
-            c"the stateless budget store could not durably record; nothing consumed"
+            c"the stateless budget store could not read or durably record; nothing consumed"
         }
         PQHS_ERR_INVALID_MNEMONIC => c"not a valid English BIP39 mnemonic phrase",
         PQHS_ERR_INVALID_PROOF => c"hybrid VRF proof did not verify; no output derived",

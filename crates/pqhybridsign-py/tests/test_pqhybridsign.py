@@ -223,6 +223,40 @@ def test_a_budget_store_that_cannot_record_refuses_the_signature():
         sk.sign_stateless(b"message", b"context")
 
 
+@pytest.mark.parametrize("failure", ["exception", "invalid"])
+def test_budget_read_failure_does_not_record_or_sign(failure):
+    class ReadFailure(MemoryBudget):
+        def __init__(self):
+            super().__init__()
+            self.spent[b"existing"] = 42
+            self.record_calls = 0
+
+        def consumed(self, key):
+            if failure == "exception":
+                raise RuntimeError("read failed")
+            return "invalid count"
+
+        def record(self, key, count):
+            self.record_calls += 1
+            super().record(key, count)
+
+    budget = ReadFailure()
+    sk, _ = phs.keygen_stateful_from_seed(
+        phs.Suite.ED_SH, bytes(range(32)), 4, MemoryJournal(), budget
+    )
+    expected = RuntimeError if failure == "exception" else TypeError
+    with pytest.raises(expected):
+        sk.sign_stateless(b"message", b"context")
+    assert budget.record_calls == 0
+    assert budget.spent == {b"existing": 42}
+
+    vrf_key, _ = phs.VrfStatelessKey.derive(phs.Suite.ED_SH, bytes(range(32)))
+    with pytest.raises(expected):
+        vrf_key.prove(budget, b"input")
+    assert budget.record_calls == 0
+    assert budget.spent == {b"existing": 42}
+
+
 def _stored_form(suite, verify_public_key):
     """The small form a verifier installs: the classical public key and
     the commitment, recomputed from a verify-form public key its own

@@ -172,7 +172,7 @@ export class StatefulKey {
      * # Errors
      *
      * A JavaScript `Error` if the stateless budget is spent
-     * (`StatelessBudgetExhausted`), or if the store could not durably
+     * (`StatelessBudgetExhausted`), or if the store could not read or durably
      * record (`BudgetStoreFailed`). Any exception a budget method itself
      * threw is re-thrown unchanged.
      */
@@ -219,7 +219,7 @@ export class VrfKey {
      * # Errors
      *
      * A JavaScript `Error` if the stateless budget is spent
-     * (`StatelessBudgetExhausted`), or if the store could not durably
+     * (`StatelessBudgetExhausted`), or if the store could not read or durably
      * record (`BudgetStoreFailed`). Any exception a budget method itself
      * threw is re-thrown unchanged.
      */
@@ -562,7 +562,7 @@ export function signStateful(suite: string, secret_key: Uint8Array, journal: any
  *
  * A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`, if `secret_key`
  * is not `secretKeyLen(suite)` bytes, if the stateless budget is spent
- * (`StatelessBudgetExhausted`), or if the store could not durably record
+ * (`StatelessBudgetExhausted`), or if the store could not read or durably record
  * (`BudgetStoreFailed`). Any exception a budget method itself threw is
  * re-thrown unchanged.
  */

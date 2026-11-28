@@ -29,11 +29,8 @@ use crate::suite::PySuite;
 /// The same bridge [`crate::stateful`]'s `sign_stateless` uses for the
 /// stateless signing budget, duplicated here rather than shared: the two
 /// call sites are independent and the module keeps each entry point's
-/// dependencies local. See that module's `PyBudget` for the reasoning
-/// behind capturing a raising `consumed`/`record` call in `error` instead
-/// of propagating it directly -- `StatelessBudgetStore::consumed` cannot
-/// return a `Result`, so a Python exception raised there is recorded and
-/// re-raised by the caller after the ABI call returns.
+/// dependencies local. Callback exceptions are saved for rethrowing, and
+/// read errors abort before recording or producing a proof.
 struct PyBudget<'py> {
     budget: Bound<'py, PyAny>,
     error: RefCell<Option<PyErr>>,
@@ -62,23 +59,23 @@ impl pqhybridsign_abi::StatelessBudgetStore for PyBudget<'_> {
     /// recorded, which maps to `AbiError::BudgetStoreFailed`.
     type Error = BudgetCallFailed;
 
-    fn consumed(&self, key: &BudgetKey) -> Option<u64> {
+    fn consumed(&self, key: &BudgetKey) -> Result<Option<u64>, Self::Error> {
         let bytes = PyBytes::new(self.budget.py(), key.as_bytes());
         let value = match self.budget.call_method1("consumed", (bytes,)) {
             Ok(value) => value,
             Err(err) => {
                 self.record_error(err);
-                return None;
+                return Err(BudgetCallFailed);
             }
         };
         if value.is_none() {
-            return None;
+            return Ok(None);
         }
         match value.extract::<u64>() {
-            Ok(count) => Some(count),
+            Ok(count) => Ok(Some(count)),
             Err(err) => {
                 self.record_error(err);
-                None
+                Err(BudgetCallFailed)
             }
         }
     }
@@ -339,7 +336,7 @@ impl VrfStatelessKey {
     ///
     /// `StatelessBudgetExhaustedError` if this key's stateless budget is
     /// spent; nothing was recorded and no proof was built.
-    /// `BudgetStoreFailedError` if `budget.record` raised or otherwise
+    /// `BudgetStoreFailedError` if `budget.consumed` or `budget.record` otherwise
     /// failed to run; nothing was recorded. Any exception `budget.consumed`
     /// or `budget.record` itself raised is re-raised unchanged.
     fn prove(

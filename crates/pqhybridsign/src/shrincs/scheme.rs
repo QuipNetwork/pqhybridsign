@@ -730,8 +730,8 @@ mod tests {
     impl StatelessBudgetStore for MemoryBudget {
         type Error = core::convert::Infallible;
 
-        fn consumed(&self, key: &BudgetKey) -> Option<u64> {
-            self.0.get(key.as_bytes()).copied()
+        fn consumed(&self, key: &BudgetKey) -> core::result::Result<Option<u64>, Self::Error> {
+            Ok(self.0.get(key.as_bytes()).copied())
         }
 
         // `core::result::Result`, spelled out: `use super::*` pulls in this

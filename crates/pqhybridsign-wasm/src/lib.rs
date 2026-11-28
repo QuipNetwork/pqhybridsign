@@ -944,11 +944,8 @@ impl LeafJournal for JsJournal<'_> {
 /// A [`StatelessBudgetStore`] backed by a JavaScript object exposing
 /// synchronous `consumed(key)` and `record(key, count)` methods.
 ///
-/// The stateless counterpart of [`JsJournal`]. `consumed` has no `Result`
-/// return, so a JavaScript exception there is captured and reported as `None`
-/// (never tracked, a full budget); the WASM entry point re-throws it in
-/// preference to the abi's code, because a broken read reported as `None`
-/// would otherwise look like a fresh key.
+/// The stateless counterpart of [`JsJournal`]. Read exceptions are captured
+/// for rethrowing and returned as errors so the budget is not modified.
 struct JsBudget<'a> {
     obj: &'a JsValue,
     error: RefCell<Option<JsValue>>,
@@ -974,25 +971,25 @@ impl<'a> JsBudget<'a> {
 impl StatelessBudgetStore for JsBudget<'_> {
     type Error = CallbackFailed;
 
-    fn consumed(&self, key: &BudgetKey) -> Option<u64> {
+    fn consumed(&self, key: &BudgetKey) -> Result<Option<u64>, Self::Error> {
         let arg = Uint8Array::from(&key.as_bytes()[..]);
         let value = match call1(self.obj, "consumed", arg.as_ref()) {
             Ok(value) => value,
             Err(err) => {
                 self.record_error(err);
-                return None;
+                return Err(CallbackFailed);
             }
         };
         if value.is_null() || value.is_undefined() {
-            return None;
+            return Ok(None);
         }
         match js_to_u64(&value) {
-            Some(count) => Some(count),
+            Some(count) => Ok(Some(count)),
             None => {
                 self.record_error(js_error(
                     "consumed() must return a non-negative integer or null",
                 ));
-                None
+                Err(CallbackFailed)
             }
         }
     }
@@ -1267,7 +1264,7 @@ pub fn sign_stateful(
 ///
 /// A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`, if `secret_key`
 /// is not `secretKeyLen(suite)` bytes, if the stateless budget is spent
-/// (`StatelessBudgetExhausted`), or if the store could not durably record
+/// (`StatelessBudgetExhausted`), or if the store could not read or durably record
 /// (`BudgetStoreFailed`). Any exception a budget method itself threw is
 /// re-thrown unchanged.
 #[wasm_bindgen(js_name = signStateless)]
@@ -1446,7 +1443,7 @@ impl StatefulKey {
     /// # Errors
     ///
     /// A JavaScript `Error` if the stateless budget is spent
-    /// (`StatelessBudgetExhausted`), or if the store could not durably
+    /// (`StatelessBudgetExhausted`), or if the store could not read or durably
     /// record (`BudgetStoreFailed`). Any exception a budget method itself
     /// threw is re-thrown unchanged.
     #[wasm_bindgen(js_name = signStateless)]
@@ -1847,7 +1844,7 @@ impl VrfKey {
     /// # Errors
     ///
     /// A JavaScript `Error` if the stateless budget is spent
-    /// (`StatelessBudgetExhausted`), or if the store could not durably
+    /// (`StatelessBudgetExhausted`), or if the store could not read or durably
     /// record (`BudgetStoreFailed`). Any exception a budget method itself
     /// threw is re-thrown unchanged.
     pub fn prove(&self, budget: &JsValue, input: &[u8]) -> Result<Uint8Array, JsValue> {

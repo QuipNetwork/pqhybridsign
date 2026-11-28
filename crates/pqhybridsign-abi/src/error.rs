@@ -196,7 +196,7 @@ impl fmt::Display for AbiError {
                 "the few-time stateless budget for this key's stateless material is spent"
             }
             Self::BudgetStoreFailed => {
-                "the stateless budget store could not durably record; nothing consumed"
+                "the stateless budget store could not read or durably record; nothing consumed"
             }
             Self::InvalidMnemonic => "not a valid English BIP39 mnemonic phrase",
             Self::InvalidProof => "hybrid VRF proof did not verify; no output derived",

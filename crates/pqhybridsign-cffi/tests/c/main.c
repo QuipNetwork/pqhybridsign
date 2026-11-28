@@ -164,28 +164,32 @@ static int journal_bind_key(void *ctx, const uint8_t *key, size_t key_len) {
  * the few-time bound of specification section 21 be exceeded silently after
  * a restart. One entry is enough here -- these tests use one key at a time.
  *
- * `budget_consumed` returns nonzero only for material it has genuinely never
- * tracked, never for a read it could not perform, because nonzero reads as a
- * full budget. */
+ * `budget_consumed` writes zero for untracked material and returns nonzero
+ * for a read failure. */
 static uint8_t g_budget_key[PQHS_BUDGET_KEY_LEN];
 static uint64_t g_budget_count = 0;
 static int g_have_budget_entry = 0;
 /* When set, `budget_record` reports that nothing was stored. */
 static int g_budget_record_fails = 0;
+static int g_budget_read_fails = 0;
 
 static void budget_reset(void) {
     memset(g_budget_key, 0, sizeof(g_budget_key));
     g_budget_count = 0;
     g_have_budget_entry = 0;
     g_budget_record_fails = 0;
+    g_budget_read_fails = 0;
 }
 
 static int budget_consumed(void *ctx, const uint8_t *key, size_t key_len,
                            uint64_t *out_consumed) {
     (void)ctx;
     if (key == NULL || key_len != PQHS_BUDGET_KEY_LEN || out_consumed == NULL) return 1;
-    if (!g_have_budget_entry) return 1;
-    if (memcmp(key, g_budget_key, key_len) != 0) return 1;
+    if (g_budget_read_fails) return 1;
+    if (!g_have_budget_entry || memcmp(key, g_budget_key, key_len) != 0) {
+        *out_consumed = 0;
+        return 0;
+    }
     *out_consumed = g_budget_count;
     return 0;
 }
@@ -763,6 +767,14 @@ static int check_stateful_error_cases(void) {
                               &sig_len);
     failures += expect_rc("stateless path repeats", rc, PQHS_OK);
     failures += expect_true("stateless path charged a second unit", g_budget_count == 2);
+
+    g_budget_read_fails = 1;
+    rc = pqhs_sign_stateless(5, sk, sk_len, &budget, msg, sizeof(msg), NULL, 0, sig, sig_max_len,
+                             &sig_len);
+    failures += expect_rc("a failed budget read refuses the signature", rc,
+                          PQHS_ERR_BUDGET_STORE_FAILED);
+    failures += expect_true("a failed budget read does not reset the count", g_budget_count == 2);
+    g_budget_read_fails = 0;
 
     /* A store that cannot make the spend durable must refuse the signature
      * and leave the count where it was: a signature released against a

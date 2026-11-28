@@ -73,11 +73,14 @@ pub trait StatelessBudgetStore {
     type Error: fmt::Debug;
 
     /// The number of stateless signatures already consumed for `key`, or
-    /// `None` if this exact material has never been tracked before -- which
+    /// `Ok(None)` if this exact material has never been tracked before -- which
     /// is also what a store reports for material that changed from
     /// whatever it tracked previously: a new [`BudgetKey`] is a fresh entry,
     /// not a continuation of the old one.
-    fn consumed(&self, key: &BudgetKey) -> Option<u64>;
+    /// A read failure must return `Err`; it must never be reported as a
+    /// missing entry. The caller refuses the operation without recording or
+    /// producing a signature when the read fails.
+    fn consumed(&self, key: &BudgetKey) -> Result<Option<u64>, Self::Error>;
 
     /// Durably record that `count` stateless signatures have now been
     /// consumed for `key`.
@@ -103,7 +106,7 @@ pub enum StatelessBudgetRejected {
         /// The budget this material was checked against.
         budget: u64,
     },
-    /// The store failed. Nothing was recorded, so the same unit of budget is
+    /// A store read or write failed. Nothing was recorded, so the same unit of budget is
     /// still available once the storage fault is repaired.
     StoreFailed,
 }
@@ -143,7 +146,7 @@ impl fmt::Display for StatelessBudgetRejected {
             ),
             Self::StoreFailed => write!(
                 f,
-                "stateless budget store could not durably record; nothing consumed"
+                "stateless budget store could not read or durably record; nothing consumed"
             ),
         }
     }
@@ -169,15 +172,18 @@ impl fmt::Display for StatelessBudgetRejected {
 ///
 /// [`StatelessBudgetRejected::BudgetExhausted`] if this material's tracked
 /// consumption is already at or above `budget`. Nothing is recorded.
-/// [`StatelessBudgetRejected::StoreFailed`] if the store could not durably
-/// record the increment. Nothing is recorded.
+/// [`StatelessBudgetRejected::StoreFailed`] if the store could not read the
+/// count or durably record the increment. Nothing is recorded.
 pub fn spend_stateless_budget<S: StatelessBudgetStore>(
     store: &mut S,
     material: &[u8],
     budget: u64,
 ) -> Result<BudgetKey, StatelessBudgetRejected> {
     let key = BudgetKey::from_material(material);
-    let consumed = store.consumed(&key).unwrap_or(0);
+    let consumed = store
+        .consumed(&key)
+        .map_err(|_| StatelessBudgetRejected::StoreFailed)?
+        .unwrap_or(0);
     if consumed >= budget {
         return Err(StatelessBudgetRejected::BudgetExhausted { consumed, budget });
     }
@@ -304,6 +310,8 @@ pub(crate) mod test_store {
         entries: [(Option<BudgetKey>, u64); 8],
         /// When set, `record` reports failure and writes nothing.
         pub(crate) fail: bool,
+        /// When set, `consumed` reports a read failure.
+        pub(crate) fail_read: bool,
     }
 
     impl MemoryStore {
@@ -318,17 +326,22 @@ pub(crate) mod test_store {
         /// The count on record for `material`, or `None` if untracked.
         pub(crate) fn consumed_for(&self, material: &[u8]) -> Option<u64> {
             self.consumed(&BudgetKey::from_material(material))
+                .expect("read")
         }
     }
 
     impl StatelessBudgetStore for MemoryStore {
         type Error = ();
 
-        fn consumed(&self, key: &BudgetKey) -> Option<u64> {
-            self.entries
+        fn consumed(&self, key: &BudgetKey) -> Result<Option<u64>, Self::Error> {
+            if self.fail_read {
+                return Err(());
+            }
+            Ok(self
+                .entries
                 .iter()
                 .find(|(k, _)| *k == Some(*key))
-                .map(|(_, count)| *count)
+                .map(|(_, count)| *count))
         }
 
         fn record(&mut self, key: &BudgetKey, count: u64) -> Result<(), Self::Error> {
@@ -358,6 +371,23 @@ mod tests {
     const MATERIAL_A: [u8; 64] = [0xA1; 64];
     const MATERIAL_B: [u8; 64] = [0xB2; 64];
 
+    #[test]
+    fn a_failed_read_never_records_or_builds_a_signature() {
+        let mut store = MemoryStore::default();
+        store.preload(&MATERIAL_A, 7);
+        store.fail_read = true;
+        let mut called = false;
+        let result: Result<(), StatelessBudgetRejected> =
+            sign_rotation_after_charge(&mut store, &MATERIAL_A, 10, |_| {
+                called = true;
+                Ok(())
+            });
+        assert_eq!(result, Err(StatelessBudgetRejected::StoreFailed));
+        assert!(!called);
+        store.fail_read = false;
+        assert_eq!(store.consumed_for(&MATERIAL_A), Some(7));
+    }
+
     // Rule 1: the budget is keyed to the stateless key material -- nothing
     // else. `spend_stateless_budget` takes no epoch, commitment, or
     // keyVersion parameter at all, so two calls naming the same material
@@ -373,12 +403,12 @@ mod tests {
         let mut store = MemoryStore::default();
         spend_stateless_budget(&mut store, &MATERIAL_A, 10).expect("first spend");
         spend_stateless_budget(&mut store, &MATERIAL_A, 10).expect("second spend");
-        assert_eq!(store.consumed(&key_1), Some(2));
+        assert_eq!(store.consumed(&key_1).expect("read"), Some(2));
 
         // Different material is a different key and an independent count.
         let key_b = BudgetKey::from_material(&MATERIAL_B);
         assert_ne!(key_1, key_b);
-        assert_eq!(store.consumed(&key_b), None);
+        assert_eq!(store.consumed(&key_b).expect("read"), None);
     }
 
     // Rule 2: a stateful-only graft grafts a fresh stateful tree onto
@@ -395,7 +425,7 @@ mod tests {
         // material passed to this module is unchanged, so the next spend
         // against the same material continues the same count.
         let key = spend_stateless_budget(&mut store, &MATERIAL_A, 100).expect("post-graft spend");
-        assert_eq!(store.consumed(&key), Some(3));
+        assert_eq!(store.consumed(&key).expect("read"), Some(3));
     }
 
     // Rule 3: a `FullSwap`-labelled rotation whose stateless material
@@ -416,14 +446,14 @@ mod tests {
         let charged =
             spend_before_rotation(&mut store, &MATERIAL_A, 100).expect("rotation signature charge");
         assert_eq!(
-            store.consumed(&charged.charged_key()),
+            store.consumed(&charged.charged_key()).expect("read"),
             Some(2),
             "a FullSwap label must not reset the count when the material is unchanged"
         );
 
         // Signing continues to draw on the same, still-live count.
         let key = spend_stateless_budget(&mut store, &MATERIAL_A, 100).expect("post-swap spend");
-        assert_eq!(store.consumed(&key), Some(3));
+        assert_eq!(store.consumed(&key).expect("read"), Some(3));
     }
 
     // Rule 4: the budget resets only when the stateless material actually
@@ -438,10 +468,10 @@ mod tests {
         // Material actually changes (a real full swap): the new material's
         // key starts unconsumed, and the old key's count is untouched.
         let key_b = spend_stateless_budget(&mut store, &MATERIAL_B, 100).expect("spend against B");
-        assert_eq!(store.consumed(&key_b), Some(1));
+        assert_eq!(store.consumed(&key_b).expect("read"), Some(1));
 
         let key_a = BudgetKey::from_material(&MATERIAL_A);
-        assert_eq!(store.consumed(&key_a), Some(2));
+        assert_eq!(store.consumed(&key_a).expect("read"), Some(2));
     }
 
     // Rule 5: every stateless signature decrements the budget, including
@@ -456,14 +486,17 @@ mod tests {
 
         let charged = spend_before_rotation(&mut store, &MATERIAL_A, 100)
             .expect("rotation authorization charge");
-        assert_eq!(store.consumed(&charged.charged_key()), Some(2));
+        assert_eq!(
+            store.consumed(&charged.charged_key()).expect("read"),
+            Some(2)
+        );
 
         // Once the rotation installs new material, that material starts
         // fresh -- the charge above landed on the pre-rotation key, not on
         // whatever comes next.
         let key_b = spend_stateless_budget(&mut store, &MATERIAL_B, 100)
             .expect("first spend against the newly installed material");
-        assert_eq!(store.consumed(&key_b), Some(1));
+        assert_eq!(store.consumed(&key_b).expect("read"), Some(1));
     }
 
     // Rule 6: the budget is a component constant, never a literal at the
@@ -500,11 +533,11 @@ mod tests {
             spend_stateless_budget(&mut store, &MATERIAL_A, budget).expect("below the bound");
         }
         let key = BudgetKey::from_material(&MATERIAL_A);
-        assert_eq!(store.consumed(&key), Some(3));
+        assert_eq!(store.consumed(&key).expect("read"), Some(3));
 
         // The fourth spend reaches the bound exactly.
         spend_stateless_budget(&mut store, &MATERIAL_A, budget).expect("reaches the bound");
-        assert_eq!(store.consumed(&key), Some(4));
+        assert_eq!(store.consumed(&key).expect("read"), Some(4));
 
         // At the bound: refused.
         assert_eq!(
@@ -515,7 +548,7 @@ mod tests {
             })
         );
         assert_eq!(
-            store.consumed(&key),
+            store.consumed(&key).expect("read"),
             Some(4),
             "a refused spend records nothing"
         );
@@ -542,13 +575,13 @@ mod tests {
 
         assert_eq!(outcome, Err(StatelessBudgetRejected::StoreFailed));
         let key = BudgetKey::from_material(&MATERIAL_A);
-        assert_eq!(store.consumed(&key), None);
+        assert_eq!(store.consumed(&key).expect("read"), None);
 
         // Once the store recovers, the same unit of budget is still
         // available.
         store.fail = false;
         assert!(spend_stateless_budget(&mut store, &MATERIAL_A, 10).is_ok());
-        assert_eq!(store.consumed(&key), Some(1));
+        assert_eq!(store.consumed(&key).expect("read"), Some(1));
     }
 
     // The ordering helper is the reason `RotationBudgetCharged` is not
@@ -568,7 +601,7 @@ mod tests {
             });
 
         assert_eq!(built, Ok("signature"));
-        assert_eq!(store.consumed(&key), Some(1));
+        assert_eq!(store.consumed(&key).expect("read"), Some(1));
     }
 
     // A refused charge must not run the build closure at all. A rotation

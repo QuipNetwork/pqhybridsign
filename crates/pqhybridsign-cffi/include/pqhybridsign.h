@@ -308,7 +308,7 @@
 
 /**
  * ED-SH/SR-SH only: the caller's [`crate::PqhsStatelessBudget`] reported that it
- * could not durably record the spend, so no stateless signature was
+ * could not read the count or durably record the spend, so no stateless signature was
  * released. The stateless counterpart of `PQHS_ERR_JOURNAL_FAILED`, and
  * transient on the same terms: nothing was recorded, so the same unit of
  * budget is still available once the storage fault is repaired. Mirrors
@@ -652,13 +652,13 @@ typedef struct {
   /**
    * Report how many stateless signatures have already been produced for
    * the `PQHS_BUDGET_KEY_LEN`-byte budget key at `key`. Returns `0` and
-   * writes the count to `out_consumed` if this material is tracked, or
-   * any nonzero value -- writing nothing -- if it has never been tracked.
+   * writes the count to `out_consumed`. For material that has never been
+   * tracked, write zero and return `0`. Any nonzero value reports a read
+   * failure and prevents recording or signing.
    *
-   * Nonzero MUST mean "never tracked", never "could not read". A storage
-   * error reported as "never tracked" is read here as a count of zero,
-   * which hands the caller a full budget for material that may have spent
-   * most of it. Fail before constructing the store instead.
+   * This changes the previous callback contract: callers that returned
+   * nonzero for a missing entry must instead write zero and return zero.
+   * Old callbacks fail closed until migrated.
    */
   int (*consumed)(void *ctx, const uint8_t *key, size_t key_len, uint64_t *out_consumed);
   /**

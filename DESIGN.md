@@ -919,7 +919,7 @@ them apart handles all of them wrongly.
 | `CountersDiverged` | The key counter and the journal no longer agree. | Permanent. Rotate. Never repair the counters by hand. |
 | `JournalKeyMismatch` (ABI 18) | The journal is not this key's journal, whatever its counters say. | Reopen the journal that belongs to this key. Not a reason to rotate. |
 | `StatelessBudgetExhausted` (ABI 19) | The few-time bound for this key's stateless material is spent. Nothing was spent on the refused attempt. | Permanent for this material. Rotate to material that actually differs. Do not raise the bound. |
-| `BudgetStoreFailed` (ABI 20) | The budget store could not durably record the spend. Nothing was recorded. | Transient. Repair the storage fault; the same unit is still available. |
+| `BudgetStoreFailed` (ABI 20) | The budget store could not read or durably record the spend. Nothing was recorded. | Transient. Repair the storage fault; the same unit is still available. |
 
 Library code holds no `unwrap` or `expect` outside tests.
 

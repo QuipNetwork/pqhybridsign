@@ -406,3 +406,32 @@ for (const suite of STATEFUL_SUITES) {
     }
   });
 }
+
+test("budget read failures do not record or sign", async () => {
+  const suite = "ED-SH";
+  const { secretKey } = await pqhs.keygenStatefulFromSeed(suite, seed(0x32), 4);
+  const handle = await pqhs.openStatefulKey(suite, secretKey);
+  const { key: vrfKey } = await pqhs.deriveVrfStatelessKey(suite, seed(0x32));
+  try {
+    for (const invalid of [false, true]) {
+      let count = 42;
+      let writes = 0;
+      const budget = {
+        consumed() {
+          if (invalid) return "invalid count";
+          throw new Error("read failed");
+        },
+        record(_key, next) { writes++; count = next; },
+      };
+      const error = invalid ? /non-negative integer/ : /read failed/;
+      await assert.rejects(() => pqhs.signStateless(suite, secretKey, budget, MSG, CTX), error);
+      await assert.rejects(() => handle.signStateless(budget, MSG, CTX), error);
+      await assert.rejects(() => vrfKey.prove(budget, VRF_INPUT), error);
+      assert.equal(writes, 0);
+      assert.equal(count, 42);
+    }
+  } finally {
+    handle.free();
+    vrfKey.free();
+  }
+});

@@ -321,8 +321,8 @@ fn sign_stateful_suite<S: StatefulSuite>(
 /// if `sk` is not exactly [`crate::secret_key_len`] bytes for `suite`.
 /// [`AbiError::StatelessBudgetExhausted`] if this key's stateless budget is
 /// spent; nothing was recorded and no signature was built.
-/// [`AbiError::BudgetStoreFailed`] if the store could not durably record the
-/// spend; nothing was recorded either. See
+/// [`AbiError::BudgetStoreFailed`] if the store could not read the count or
+/// durably record the spend; nothing was recorded either. See
 /// [`pqhybridsign::stateful::StatefulSignError`] for the rest.
 pub fn sign_stateless(
     suite: Suite,

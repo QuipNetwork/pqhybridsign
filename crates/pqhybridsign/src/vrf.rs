@@ -1952,11 +1952,12 @@ mod stateful_tests {
     impl StatelessBudgetStore for MemoryBudget {
         type Error = ();
 
-        fn consumed(&self, key: &BudgetKey) -> Option<u64> {
-            self.entries
+        fn consumed(&self, key: &BudgetKey) -> core::result::Result<Option<u64>, Self::Error> {
+            Ok(self
+                .entries
                 .iter()
                 .find(|(k, _)| k == key)
-                .map(|(_, count)| *count)
+                .map(|(_, count)| *count))
         }
 
         fn record(&mut self, key: &BudgetKey, count: u64) -> core::result::Result<(), Self::Error> {
@@ -2304,7 +2305,7 @@ mod stateful_tests {
         let proof = evaluate(&dedicated_sk, &mut budget);
 
         assert_eq!(
-            budget.consumed(&identity_budget_key),
+            budget.consumed(&identity_budget_key).expect("read"),
             None,
             "the identity key's rotation/recovery reserve must show no spend at all"
         );

@@ -246,13 +246,13 @@ pub struct PqhsStatelessBudget {
     pub ctx: *mut c_void,
     /// Report how many stateless signatures have already been produced for
     /// the `PQHS_BUDGET_KEY_LEN`-byte budget key at `key`. Returns `0` and
-    /// writes the count to `out_consumed` if this material is tracked, or
-    /// any nonzero value -- writing nothing -- if it has never been tracked.
+    /// writes the count to `out_consumed`. For material that has never been
+    /// tracked, write zero and return `0`. Any nonzero value reports a read
+    /// failure and prevents recording or signing.
     ///
-    /// Nonzero MUST mean "never tracked", never "could not read". A storage
-    /// error reported as "never tracked" is read here as a count of zero,
-    /// which hands the caller a full budget for material that may have spent
-    /// most of it. Fail before constructing the store instead.
+    /// This changes the previous callback contract: callers that returned
+    /// nonzero for a missing entry must instead write zero and return zero.
+    /// Old callbacks fail closed until migrated.
     pub consumed: Option<
         extern "C" fn(
             ctx: *mut c_void,
@@ -285,20 +285,16 @@ impl StatelessBudgetStore for FfiBudget<'_> {
     /// boundary for this path (see [`PqhsStatelessBudget::record`]).
     type Error = ();
 
-    fn consumed(&self, key: &BudgetKey) -> Option<u64> {
-        let consumed = self.0.consumed?;
+    fn consumed(&self, key: &BudgetKey) -> Result<Option<u64>, Self::Error> {
+        let consumed = self.0.consumed.ok_or(())?;
         let bytes = key.as_bytes();
-        let mut out = 0u64;
-        // A missing callback and a nonzero return both read as "never
-        // tracked". That is the permissive answer rather than the
-        // fail-closed one, which is why the callback's contract forbids
-        // reporting a read failure this way: the store, not this crate, is
-        // the only place that can tell a missing entry from an unreadable
-        // one.
+        // A callback that incorrectly returns success without writing must
+        // fail closed rather than make an existing budget look fresh.
+        let mut out = u64::MAX;
         if consumed(self.0.ctx, bytes.as_ptr(), bytes.len(), &mut out) != 0 {
-            return None;
+            return Err(());
         }
-        Some(out)
+        Ok(Some(out))
     }
 
     fn record(&mut self, key: &BudgetKey, count: u64) -> Result<(), Self::Error> {
@@ -1618,9 +1614,11 @@ mod tests {
             .unwrap_or([0u8; PQHS_BUDGET_KEY_LEN]);
         SPENT.with(
             |spent| match spent.borrow().iter().find(|(k, _)| *k == bytes) {
-                // Never tracked: the store has nothing to report for this
-                // material, which is a different answer from "zero spent".
-                None => 1,
+                // Never tracked: report a successful zero count.
+                None => {
+                    unsafe { *out_consumed = 0 };
+                    0
+                }
                 Some((_, count)) => {
                     // SAFETY: `out_consumed` is non-null, checked above, and the
                     // caller passes a live `u64`.
@@ -1661,6 +1659,82 @@ mod tests {
         _count: u64,
     ) -> c_int {
         1
+    }
+
+    extern "C" fn failing_consumed(
+        _ctx: *mut c_void,
+        _key: *const u8,
+        _key_len: usize,
+        _out_consumed: *mut u64,
+    ) -> c_int {
+        1
+    }
+
+    extern "C" fn consumed_without_writing(
+        _ctx: *mut c_void,
+        _key: *const u8,
+        _key_len: usize,
+        _out_consumed: *mut u64,
+    ) -> c_int {
+        0
+    }
+
+    #[test]
+    fn budget_callback_that_does_not_write_fails_closed() {
+        let callbacks = PqhsStatelessBudget {
+            ctx: std::ptr::null_mut(),
+            consumed: Some(consumed_without_writing),
+            record: Some(test_record),
+        };
+        let key = BudgetKey::from_material(&[7u8; 32]);
+        assert_eq!(FfiBudget(&callbacks).consumed(&key), Ok(Some(u64::MAX)));
+    }
+
+    #[test]
+    fn budget_read_failure_does_not_reset_the_count() {
+        let material = [7u8; 32];
+        let key = BudgetKey::from_material(&material);
+        SPENT.with(|spent| *spent.borrow_mut() = vec![(*key.as_bytes(), 42)]);
+        let callbacks = PqhsStatelessBudget {
+            ctx: std::ptr::null_mut(),
+            consumed: Some(failing_consumed),
+            record: Some(test_record),
+        };
+        assert_eq!(FfiBudget(&callbacks).consumed(&key), Err(()));
+        SPENT.with(|spent| assert_eq!(&*spent.borrow(), &[(*key.as_bytes(), 42)]));
+    }
+
+    #[test]
+    fn budget_read_failure_refuses_a_stateless_signature() {
+        let (sk, _) = ed_sh_keypair(0x32);
+        SPENT.with(|spent| *spent.borrow_mut() = vec![([7u8; 32], 42)]);
+        let callbacks = PqhsStatelessBudget {
+            ctx: std::ptr::null_mut(),
+            consumed: Some(failing_consumed),
+            record: Some(test_record),
+        };
+        let mut sig = vec![0xa5; pqhybridsign_abi::signature_len(pqhybridsign_abi::Suite::EdSh)];
+        let mut written = 0;
+        // SAFETY: the pointers refer to live buffers of the stated sizes.
+        let result = unsafe {
+            pqhs_sign_stateless(
+                5,
+                sk.as_ptr(),
+                sk.len(),
+                &callbacks,
+                b"m".as_ptr(),
+                1,
+                std::ptr::null(),
+                0,
+                sig.as_mut_ptr(),
+                sig.len(),
+                &mut written,
+            )
+        };
+        assert_eq!(result, crate::error::PQHS_ERR_BUDGET_STORE_FAILED);
+        assert_eq!(written, 0);
+        assert!(sig.iter().all(|byte| *byte == 0xa5));
+        SPENT.with(|spent| assert_eq!(&*spent.borrow(), &[([7u8; 32], 42)]));
     }
 
     /// The stateless budget store every test below uses: a full vtable over

@@ -301,7 +301,7 @@ pub enum StatefulSignError {
     /// stateless material as it stands does not refill it, by design.
     StatelessBudgetExhausted,
     /// The caller's [`crate::budget::StatelessBudgetStore`] could not
-    /// durably record the spend. No budget was consumed and no signature was
+    /// read the count or durably record the spend. No budget was consumed and no signature was
     /// released, so the same unit is still available once the storage fault
     /// is repaired.
     ///
@@ -342,7 +342,7 @@ impl fmt::Display for StatefulSignError {
             ),
             Self::BudgetStoreFailed => write!(
                 f,
-                "stateless budget store could not durably record; nothing consumed"
+                "stateless budget store could not read or durably record; nothing consumed"
             ),
             Self::SigningFailed => write!(f, "signing failed"),
         }
@@ -445,7 +445,8 @@ pub trait StatefulHybridSignatureScheme {
     /// [`StatefulSignError::StatelessBudgetExhausted`] if the budget for
     /// this key's stateless material is spent; nothing is recorded and no
     /// signature is built. [`StatefulSignError::BudgetStoreFailed`] if the
-    /// store could not durably record the spend; nothing is recorded either.
+    /// store could not read the count or durably record the spend; nothing is
+    /// recorded either.
     /// Otherwise a [`StatefulSignError`] if the primitive rejects the inputs
     /// or fails internally.
     fn sign_stateless(

@@ -85,7 +85,8 @@ pub enum Error {
     /// the underlying few-time scheme, and signing past it degrades it.
     StatelessBudgetExhausted,
     /// The caller's [`crate::budget::StatelessBudgetStore`] could not
-    /// durably record the spend, so no stateless signature was released.
+    /// read the count or durably record the spend, so no stateless signature
+    /// was released.
     /// Nothing was recorded, so the same unit of budget is still available
     /// once the storage fault is repaired.
     BudgetStoreFailed,
@@ -158,7 +159,7 @@ impl fmt::Display for Error {
             ),
             Self::BudgetStoreFailed => write!(
                 f,
-                "stateless budget store could not durably record; nothing consumed"
+                "stateless budget store could not read or durably record; nothing consumed"
             ),
             #[cfg(any(feature = "mnemonic", feature = "quip-hd"))]
             Self::InvalidMnemonic => write!(f, "not a valid English BIP39 mnemonic phrase"),
