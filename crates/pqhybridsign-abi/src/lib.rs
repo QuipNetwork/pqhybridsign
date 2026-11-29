@@ -32,6 +32,12 @@ with [`AbiError::WrongEntryPointForSuite`] rather than doing anything with
 them. [`verify`] is the one function that covers all six suites, because
 verifying never spends anything.
 
+# Signature versions
+
+Select [`SignatureVersion::V2`] for identity-bound signatures. Both versions
+use the same keys, signature encodings, leaf journals and stateless budgets.
+Choose the verifier from protocol state. The unversioned functions use v1.
+
 # Sizes first
 
 [`public_key_len`], [`secret_key_len`] and [`signature_len`] exist because
@@ -72,6 +78,7 @@ behaviour, and every function here is written to be called from one.
 mod error;
 mod handle;
 mod seed;
+mod signature;
 mod sizes;
 mod stateful_suites;
 mod stateless_suites;
@@ -85,6 +92,7 @@ pub use seed::{
     derive_hard_junction, derive_hard_junction_path, hybrid_leaf, master_seed_from_mnemonic,
     CHAIN_CODE_LEN, MASTER_SEED_LEN,
 };
+pub use signature::SignatureVersion;
 pub use sizes::{public_key_len, secret_key_len, signature_len, stored_public_key_len};
 pub use stateful_suites::{
     adopt_key, key_identity, key_identity_from_secret_key, keygen_stateful_from_seed,

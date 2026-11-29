@@ -94,6 +94,22 @@ static int check_ed_ml44(void) {
     failures += expect_rc("ed_ml44 verify (tampered) call", rc, PQHS_OK);
     failures += expect_true("ed_ml44 tampered message rejected", !still_valid);
 
+    rc = pqhs_verify_versioned(PQHS_SIGNATURE_V2, 1, pk, pk_len, msg, sizeof(msg),
+                               ctx, sizeof(ctx), sig, sig_len, &valid);
+    failures += expect_rc("v2 verify call", rc, PQHS_OK);
+    failures += expect_true("v2 rejects a v1 signature", !valid);
+    rc = pqhs_sign_versioned(PQHS_SIGNATURE_V2, 1, sk, sk_len, msg, sizeof(msg),
+                             ctx, sizeof(ctx), sig, sig_max_len, &sig_len);
+    failures += expect_rc("v2 sign", rc, PQHS_OK);
+    rc = pqhs_verify_versioned(PQHS_SIGNATURE_V2, 1, pk, pk_len, msg, sizeof(msg),
+                               ctx, sizeof(ctx), sig, sig_len, &valid);
+    failures += expect_rc("v2 verify", rc, PQHS_OK);
+    failures += expect_true("v2 signature verified", valid);
+    rc = pqhs_verify_versioned(0, 1, pk, pk_len, msg, sizeof(msg), ctx, sizeof(ctx),
+                               sig, sig_len, &valid);
+    failures += expect_rc("unknown version", rc, PQHS_ERR_INVALID_SIGNATURE_VERSION);
+    failures += expect_true("unknown version clears the result", !valid);
+
 done:
     free(sk);
     free(pk);

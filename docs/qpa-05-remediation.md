@@ -1,9 +1,8 @@
 # QPA-05: composite identity binding
 
-This work is in progress. The v2 signing entry points are separate from the
-existing v1 APIs; the default APIs, bindings and SDK have not been
-migrated. QPA-05 must not be considered resolved for those paths or for any
-deployment still accepting v1.
+Rust and the C, Python and JavaScript bindings expose opt-in v2 signatures.
+Unversioned calls use v1. The SDK and deployments that accept v1 for new
+authorizations still require migration.
 
 ## V2 lattice transcript
 
@@ -113,9 +112,29 @@ stateless material. The application remains responsible for activation,
 replay protection and atomic installation of the returned next key. This
 construction requires independent cryptographic and protocol review.
 
+## Selecting a signature version in the bindings
+
+The shared Rust ABI exposes `SignatureVersion::V2.sign` and
+`SignatureVersion::V2.verify` and their deterministic, stateful, stateless,
+handle and stored-key counterparts. Lattice signers derive both public
+components directly from the supplied secret. SHRINCS signers validate the
+cached bundle and share their journal or budget across versions.
+
+| Binding | Sign | Verify |
+|---|---|---|
+| C | `pqhs_sign_versioned(PQHS_SIGNATURE_V2, ...)` | `pqhs_verify_versioned(PQHS_SIGNATURE_V2, ...)` |
+| Python | `sign(suite, sk, msg, ctx, version="v2")` | `verify(suite, pk, msg, ctx, sig, version="v2")` |
+| npm / Wasm | `signVersioned("v2", suite, sk, msg, ctx)` | `verifyVersioned("v2", suite, pk, msg, ctx, sig)` |
+
+The matching selector applies to deterministic signing and both SHRINCS paths.
+For SHRINCS, ordinary verification accepts the stateful path. Use the
+stateless-path verifier for few-time signatures. Both paths have a stored-key
+verifier that authenticates the supplied bundle. Persist the advanced key
+after a stateful signing attempt according to the binding's contract.
+
 ## Remaining work
 
-- Expose explicit version selection through the bindings and SDK, and decide
-  activation and historical-verification rules for each deployment.
+- Migrate SDK signature callers and define activation and historical verification
+  for each deployment. VRF binding APIs still use v1. Rotation remains a core Rust API.
 - Review the transcript and implementation, update interoperability vectors,
   and run the complete release and cross-target validation before closure.

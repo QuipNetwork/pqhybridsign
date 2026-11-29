@@ -18,7 +18,7 @@
 
 use pqhybridsign::budget::StatelessBudgetStore;
 use pqhybridsign::shrincs::{EdSh, SrSh};
-use pqhybridsign::stateful::{KeyIdentity, LeafJournal, StatefulHybridSignatureScheme};
+use pqhybridsign::stateful::{KeyIdentity, LeafJournal};
 use pqhybridsign::stateful_composite::{keygen, CommittedVerifyKey, PublicKey, SecretKey};
 use pqhybridsign::suite::StatefulSuite;
 use zeroize::Zeroize;
@@ -241,56 +241,7 @@ pub fn sign_stateful(
     sk_out: &mut [u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    match suite {
-        Suite::EdSh => sign_stateful_suite::<EdSh>(sk, journal, msg, ctx, sk_out, sig_out),
-        Suite::SrSh => sign_stateful_suite::<SrSh>(sk, journal, msg, ctx, sk_out, sig_out),
-        Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
-            Err(AbiError::WrongEntryPointForSuite)
-        }
-    }
-}
-
-fn sign_stateful_suite<S: StatefulSuite>(
-    sk: &[u8],
-    journal: &mut impl LeafJournal,
-    msg: &[u8],
-    ctx: &[u8],
-    sk_out: &mut [u8],
-    sig_out: &mut [u8],
-) -> Result<usize, AbiError> {
-    // Both key buffers are measured first, before `import` and before the
-    // component signer runs. The signer durably commits a leaf to the
-    // caller's journal before it can fail, so any length rejected after
-    // this point returns `BadLength` for a call that already spent a leaf
-    // and never wrote the advanced key back: the journal moves on, the
-    // caller's key does not, and `stateful_composite` then refuses every
-    // later call because the two counters disagree. An off-by-one in the
-    // caller's buffer arithmetic is enough to reach that, and `BadLength`
-    // reads like a call that was rejected outright, so the caller has no
-    // reason to suspect state moved. `exported_len` is exactly what
-    // `crate::secret_key_len` reports for this suite.
-    let expected_len = SecretKey::<S>::exported_len();
-    if sk.len() != expected_len || sk_out.len() != expected_len {
-        return Err(AbiError::BadLength);
-    }
-
-    let mut sk = SecretKey::<S>::import(sk)?;
-
-    let outcome = <S as StatefulHybridSignatureScheme>::sign_stateful(&mut sk, journal, msg, ctx);
-
-    // Written regardless of `outcome`: see this function's caller-facing
-    // documentation on `sign_stateful` for why a failed attempt can still
-    // have spent a leaf. The temporary is wiped rather than dropped: it is
-    // a full plaintext copy of the composite secret key, produced on every
-    // signing call, and it carries the leaf counter alongside it -- so one
-    // recovered from freed heap is a usable signer, not a fragment.
-    let mut exported = sk.export()?;
-    let written = write_exact(sk_out, &exported);
-    exported.zeroize();
-    written?;
-
-    let sig = outcome.map_err(AbiError::from)?;
-    write_sig(sig_out, sig.as_ref())
+    crate::SignatureVersion::V1.sign_stateful(suite, sk, journal, msg, ctx, sk_out, sig_out)
 }
 
 /// Sign `msg` under `ctx` for `suite` without spending any leaf state,
@@ -332,26 +283,7 @@ pub fn sign_stateless(
     ctx: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    match suite {
-        Suite::EdSh => sign_stateless_suite::<EdSh>(sk, budget, msg, ctx, sig_out),
-        Suite::SrSh => sign_stateless_suite::<SrSh>(sk, budget, msg, ctx, sig_out),
-        Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
-            Err(AbiError::WrongEntryPointForSuite)
-        }
-    }
-}
-
-fn sign_stateless_suite<S: StatefulSuite>(
-    sk: &[u8],
-    budget: &mut impl StatelessBudgetStore,
-    msg: &[u8],
-    ctx: &[u8],
-    sig_out: &mut [u8],
-) -> Result<usize, AbiError> {
-    let sk = SecretKey::<S>::import(sk)?;
-    let sig = <S as StatefulHybridSignatureScheme>::sign_stateless(&sk, budget, msg, ctx)
-        .map_err(AbiError::from)?;
-    write_sig(sig_out, sig.as_ref())
+    crate::SignatureVersion::V1.sign_stateless(suite, sk, budget, msg, ctx, sig_out)
 }
 
 /// Recompute the stored form of a verify-form public key.
@@ -445,27 +377,14 @@ pub fn verify_with_stored_public_key_stateful(
     ctx: &[u8],
     sig: &[u8],
 ) -> Result<bool, AbiError> {
-    match suite {
-        Suite::EdSh => Ok(verify_stored::<EdSh>(
-            stored_public_key,
-            pq_verify_key,
-            msg,
-            ctx,
-            sig,
-            <EdSh as StatefulHybridSignatureScheme>::verify_stateful,
-        )),
-        Suite::SrSh => Ok(verify_stored::<SrSh>(
-            stored_public_key,
-            pq_verify_key,
-            msg,
-            ctx,
-            sig,
-            <SrSh as StatefulHybridSignatureScheme>::verify_stateful,
-        )),
-        Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
-            Err(AbiError::WrongEntryPointForSuite)
-        }
-    }
+    crate::SignatureVersion::V1.verify_with_stored_public_key_stateful(
+        suite,
+        stored_public_key,
+        pq_verify_key,
+        msg,
+        ctx,
+        sig,
+    )
 }
 
 /// Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
@@ -489,46 +408,14 @@ pub fn verify_with_stored_public_key_stateless(
     ctx: &[u8],
     sig: &[u8],
 ) -> Result<bool, AbiError> {
-    match suite {
-        Suite::EdSh => Ok(verify_stored::<EdSh>(
-            stored_public_key,
-            pq_verify_key,
-            msg,
-            ctx,
-            sig,
-            <EdSh as StatefulHybridSignatureScheme>::verify_stateless,
-        )),
-        Suite::SrSh => Ok(verify_stored::<SrSh>(
-            stored_public_key,
-            pq_verify_key,
-            msg,
-            ctx,
-            sig,
-            <SrSh as StatefulHybridSignatureScheme>::verify_stateless,
-        )),
-        Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
-            Err(AbiError::WrongEntryPointForSuite)
-        }
-    }
-}
-
-fn verify_stored<S: StatefulSuite>(
-    stored_public_key: &[u8],
-    pq_verify_key: &[u8],
-    msg: &[u8],
-    ctx: &[u8],
-    sig: &[u8],
-    verify: impl FnOnce(&PublicKey<S>, &[u8], &[u8], &Vec<u8>) -> bool,
-) -> bool
-where
-    S::Pq: CommittedVerifyKey,
-{
-    let Ok(pk) =
-        PublicKey::<S>::from_stored_commitment_and_bundle(stored_public_key, pq_verify_key)
-    else {
-        return false;
-    };
-    verify(&pk, msg, ctx, &sig.to_vec())
+    crate::SignatureVersion::V1.verify_with_stored_public_key_stateless(
+        suite,
+        stored_public_key,
+        pq_verify_key,
+        msg,
+        ctx,
+        sig,
+    )
 }
 
 /// Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
@@ -558,13 +445,7 @@ pub fn verify_stateful(
     ctx: &[u8],
     sig: &[u8],
 ) -> Result<bool, AbiError> {
-    match suite {
-        Suite::EdSh => Ok(verify_stateful_pk::<EdSh>(pk, msg, ctx, sig)),
-        Suite::SrSh => Ok(verify_stateful_pk::<SrSh>(pk, msg, ctx, sig)),
-        Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
-            Err(AbiError::WrongEntryPointForSuite)
-        }
-    }
+    crate::SignatureVersion::V1.verify_stateful(suite, pk, msg, ctx, sig)
 }
 
 /// Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
@@ -585,36 +466,7 @@ pub fn verify_stateless(
     ctx: &[u8],
     sig: &[u8],
 ) -> Result<bool, AbiError> {
-    match suite {
-        Suite::EdSh => Ok(verify_stateless_pk::<EdSh>(pk, msg, ctx, sig)),
-        Suite::SrSh => Ok(verify_stateless_pk::<SrSh>(pk, msg, ctx, sig)),
-        Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
-            Err(AbiError::WrongEntryPointForSuite)
-        }
-    }
-}
-
-/// Shared tail of [`verify_stateful`] and, through [`crate::verify`]'s EdSh/SrSh
-/// arms, the total dispatcher: parse `pk` as a whole verify-form key and
-/// accept only a signature on the stateful path.
-pub(crate) fn verify_stateful_pk<S: StatefulSuite>(
-    pk: &[u8],
-    msg: &[u8],
-    ctx: &[u8],
-    sig: &[u8],
-) -> bool {
-    let Ok(pk) = PublicKey::<S>::from_bytes(pk) else {
-        return false;
-    };
-    <S as StatefulHybridSignatureScheme>::verify_stateful(&pk, msg, ctx, &sig.to_vec())
-}
-
-/// The stateless-path counterpart of [`verify_stateful_pk`].
-fn verify_stateless_pk<S: StatefulSuite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
-    let Ok(pk) = PublicKey::<S>::from_bytes(pk) else {
-        return false;
-    };
-    <S as StatefulHybridSignatureScheme>::verify_stateless(&pk, msg, ctx, &sig.to_vec())
+    crate::SignatureVersion::V1.verify_stateless(suite, pk, msg, ctx, sig)
 }
 
 fn write_exact(out: &mut [u8], src: &[u8]) -> Result<(), AbiError> {

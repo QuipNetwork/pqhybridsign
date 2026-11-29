@@ -5,9 +5,7 @@
 //! select the version through their protocol. V2 verification never falls
 //! back to v1. Key derivation and suite labels remain unchanged.
 //!
-//! These entry points cover the fixed and delta lattice suites only. The
-//! existing APIs and bindings continue to use v1; stateful signing, VRF and
-//! rotation have not been migrated by this module.
+//! These entry points cover the fixed and delta lattice suites.
 //! Without `alloc`, the transcript uses a 512-byte stack buffer; the 32-byte
 //! key commitment reduces the space available for the context and message
 //! by 32 bytes compared with v1.
@@ -30,9 +28,9 @@ const STACK_M_PRIME: usize = 512;
 
 /// Borrowed secret key validated against its complete composite public key.
 ///
-/// Construct with [`fixed_signing_key`] or [`delta_signing_key`]. The secret
-/// remains borrowed, and the commitment to the validated public key is fixed
-/// at construction.
+/// Use [`fixed_signing_key`] or [`delta_signing_key`] to check a supplied public
+/// key. Use [`fixed_signing_key_from_secret`] or [`delta_signing_key_from_secret`]
+/// to derive it. Both forms borrow the secret and commit to the derived key.
 pub struct SigningKey<'a, S> {
     secret: &'a [u8],
     commitment: [u8; 32],
@@ -50,21 +48,16 @@ impl<S> SigningKey<'_, S> {
     }
 }
 
-fn checked_key<'a, S, C: PublicKeyFromSecret, P: PublicKeyFromSecret>(
+fn derived_key<'a, S, C: PublicKeyFromSecret, P: PublicKeyFromSecret>(
     secret: &'a [u8],
-    public: &[u8],
-    scratch: &mut [u8],
+    public: &mut [u8],
     label: &[u8],
     classical_secret_len: usize,
     classical_public_len: usize,
 ) -> Result<SigningKey<'a, S>> {
-    at_least(scratch, public.len())?;
-    let (classical, pq) = scratch[..public.len()].split_at_mut(classical_public_len);
+    let (classical, pq) = public.split_at_mut(classical_public_len);
     C::public_key_from_secret(&secret[..classical_secret_len], classical)?;
     P::public_key_from_secret(&secret[classical_secret_len..], pq)?;
-    if scratch[..public.len()] != *public {
-        return Err(Error::ComponentFailure);
-    }
     Ok(SigningKey {
         secret,
         commitment: public_key_commitment_v2(label, public),
@@ -88,12 +81,32 @@ where
     S::Classical: PublicKeyFromSecret,
     S::Pq: PublicKeyFromSecret,
 {
-    exact(secret, S::SECRET_KEY_LEN)?;
     exact(public, S::PUBLIC_KEY_LEN)?;
-    checked_key::<S, S::Classical, S::Pq>(
+    let key = fixed_signing_key_from_secret::<S>(secret, scratch)?;
+    if scratch[..S::PUBLIC_KEY_LEN] != *public {
+        return Err(Error::ComponentFailure);
+    }
+    Ok(key)
+}
+
+/// Derive both public components and bind their canonical encoding for v2 signing.
+/// `scratch` must hold the suite's complete public key.
+///
+/// # Errors
+/// Returns an error for an invalid secret or undersized scratch buffer.
+pub fn fixed_signing_key_from_secret<'a, S: Suite>(
+    secret: &'a [u8],
+    scratch: &mut [u8],
+) -> Result<SigningKey<'a, S>>
+where
+    S::Classical: PublicKeyFromSecret,
+    S::Pq: PublicKeyFromSecret,
+{
+    exact(secret, S::SECRET_KEY_LEN)?;
+    at_least(scratch, S::PUBLIC_KEY_LEN)?;
+    derived_key::<S, S::Classical, S::Pq>(
         secret,
-        public,
-        scratch,
+        &mut scratch[..S::PUBLIC_KEY_LEN],
         S::LABEL,
         <S::Classical as ClassicalScheme>::SECRET_KEY_LEN,
         <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN,
@@ -115,12 +128,32 @@ where
     S::Classical: PublicKeyFromSecret,
     S::Pq: PublicKeyFromSecret,
 {
-    exact(secret, S::SECRET_KEY_LEN)?;
     exact(public, S::PUBLIC_KEY_LEN)?;
-    checked_key::<S, S::Classical, S::Pq>(
+    let key = delta_signing_key_from_secret::<S>(secret, scratch)?;
+    if scratch[..S::PUBLIC_KEY_LEN] != *public {
+        return Err(Error::ComponentFailure);
+    }
+    Ok(key)
+}
+
+/// Derive both public components and bind their canonical encoding for v2 signing.
+/// `scratch` must hold the suite's complete public key.
+///
+/// # Errors
+/// Returns an error for an invalid secret or undersized scratch buffer.
+pub fn delta_signing_key_from_secret<'a, S: DeltaSuite>(
+    secret: &'a [u8],
+    scratch: &mut [u8],
+) -> Result<SigningKey<'a, S>>
+where
+    S::Classical: PublicKeyFromSecret,
+    S::Pq: PublicKeyFromSecret,
+{
+    exact(secret, S::SECRET_KEY_LEN)?;
+    at_least(scratch, S::PUBLIC_KEY_LEN)?;
+    derived_key::<S, S::Classical, S::Pq>(
         secret,
-        public,
-        scratch,
+        &mut scratch[..S::PUBLIC_KEY_LEN],
         S::LABEL,
         <S::Classical as ClassicalScheme>::SECRET_KEY_LEN,
         <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN,

@@ -1154,3 +1154,48 @@ def test_vrf_stateless_key_derive_rejects_the_suite_before_the_master_length(sui
     BadLengthError; it now raises WrongEntryPointForSuiteError."""
     with pytest.raises(phs.WrongEntryPointForSuiteError):
         phs.VrfStatelessKey.derive(suite, bytes(31))
+
+
+@pytest.mark.parametrize("suite", STATELESS_SUITES)
+def test_lattice_signature_version(suite):
+    sk, pk = phs.keygen_from_seed(suite, bytes(range(32)))
+    msg, ctx = b"qpa-05", b"binding"
+    legacy = phs.sign_deterministic(suite, sk, msg, ctx, b"nonce")
+    assert not phs.verify(suite, pk, msg, ctx, legacy, version="v2")
+    for sig in (
+        phs.sign(suite, sk, msg, ctx, version="v2"),
+        phs.sign_deterministic(suite, sk, msg, ctx, b"nonce", version="v2"),
+    ):
+        assert phs.verify(suite, pk, msg, ctx, sig, version="v2")
+        assert not phs.verify(suite, pk, msg, ctx, sig)
+    with pytest.raises(ValueError, match="version"):
+        phs.verify(suite, pk, msg, ctx, legacy, version="v3")
+
+
+@pytest.mark.parametrize("suite", STATEFUL_SUITES)
+def test_stateful_signature_version(suite):
+    journal, budget = MemoryJournal(), MemoryBudget()
+    key, pk = phs.keygen_stateful_from_seed(suite, bytes(range(32)), 4, journal, budget)
+    msg, ctx = b"qpa-05", b"binding"
+    with pytest.raises(ValueError, match="version"):
+        key.sign_stateful(msg, ctx, version="v3")
+    assert not journal.committed
+    sig = key.sign_stateful(msg, ctx, version="v2")
+    assert journal.committed == [0]
+    assert phs.verify(suite, pk, msg, ctx, sig, version="v2")
+    assert not phs.verify(suite, pk, msg, ctx, sig)
+    legacy = key.sign_stateless(msg, ctx)
+    assert not phs.verify_stateless(suite, pk, msg, ctx, legacy, version="v2")
+    few_time = key.sign_stateless(msg, ctx, version="v2")
+    assert list(budget.spent.values()) == [2]
+    assert journal.committed == [0]
+    assert not phs.verify(suite, pk, msg, ctx, few_time, version="v2")
+    assert phs.verify_stateless(suite, pk, msg, ctx, few_time, version="v2")
+    stored, bundle = _stored_form(suite, pk), _bundle(suite, pk)
+    for check, accepted, rejected in (
+        (phs.verify_with_stored_public_key_stateful, sig, few_time),
+        (phs.verify_with_stored_public_key_stateless, few_time, sig),
+    ):
+        assert check(suite, stored, bundle, msg, ctx, accepted, version="v2")
+        assert not check(suite, stored, bundle, msg, ctx, rejected, version="v2")
+        assert not check(suite, bytes(len(stored)), bundle, msg, ctx, accepted, version="v2")

@@ -435,3 +435,55 @@ test("budget read failures do not record or sign", async () => {
     vrfKey.free();
   }
 });
+
+test("versioned lattice signatures require the matching verifier", async () => {
+  for (const suite of STATELESS_SUITES) {
+    const { secretKey, publicKey } = await pqhs.keygenFromSeed(suite, seed(5));
+    const legacy = await pqhs.signDeterministic(suite, secretKey, MSG, CTX, NONCE);
+    assert.equal(await pqhs.verifyVersioned("v2", suite, publicKey, MSG, CTX, legacy), false);
+    const sig = await pqhs.signVersioned("v2", suite, secretKey, MSG, CTX);
+    const det = await pqhs.signDeterministicVersioned("v2", suite, secretKey, MSG, CTX, NONCE);
+    for (const signed of [sig, det]) {
+      assert.equal(await pqhs.verifyVersioned("v2", suite, publicKey, MSG, CTX, signed), true);
+      assert.equal(await pqhs.verify(suite, publicKey, MSG, CTX, signed), false);
+    }
+  }
+});
+
+test("v2 stateful calls share leaf and budget state across blobs and handles", async () => {
+  const suite = "ED-SH";
+  const { publicKey, secretKey } = await pqhs.keygenStatefulFromSeed(suite, seed(0), 4);
+  const journal = new MemoryLeafJournal();
+  const budget = new MemoryStatelessBudget();
+  await pqhs.adoptKey(journal, await pqhs.keyIdentity(suite, publicKey));
+  const { signature, nextSecretKey } =
+    await pqhs.signStatefulVersioned("v2", suite, secretKey, journal, MSG, CTX);
+  assert.equal(await pqhs.verifyVersioned("v2", suite, publicKey, MSG, CTX, signature), true);
+  assert.equal(await pqhs.verify(suite, publicKey, MSG, CTX, signature), false);
+  const sig = await pqhs.signStatelessVersioned("v2", suite, nextSecretKey, budget, MSG, CTX);
+  assert.equal(await pqhs.verifyStatelessVersioned("v2", suite, publicKey, MSG, CTX, sig), true);
+  assert.equal(await pqhs.verifyStatefulVersioned("v2", suite, publicKey, MSG, CTX, sig), false);
+  // The stored commitment fixture uses this same seed and leaf limit.
+  const fixture = require("../../tests/node/verify_with_stored_public_key.fixture.json");
+  const stored = Buffer.from(fixture.stored, "hex");
+  const bundle = Buffer.from(fixture.bundle, "hex");
+  for (const [verify, accepted, rejected] of [
+    [pqhs.verifyWithStoredPublicKeyStatefulVersioned, signature, sig],
+    [pqhs.verifyWithStoredPublicKeyStatelessVersioned, sig, signature],
+  ]) {
+    assert.equal(await verify("v2", suite, stored, bundle, MSG, CTX, accepted), true);
+    assert.equal(await verify("v2", suite, stored, bundle, MSG, CTX, rejected), false);
+  }
+  const key = await pqhs.openStatefulKey(suite, nextSecretKey);
+  try {
+    await assert.rejects(() => key.signStatefulVersioned("v3", journal, MSG, CTX), /version/);
+    assert.equal(journal.nextLeaf(), 1);
+    const next = await key.signStatefulVersioned("v2", journal, MSG2, CTX);
+    assert.equal(await pqhs.verifyStatefulVersioned("v2", suite, publicKey, MSG2, CTX, next), true);
+    const fewTime = await key.signStatelessVersioned("v2", budget, MSG2, CTX);
+    assert.equal(await pqhs.verifyStatelessVersioned("v2", suite, publicKey, MSG2, CTX, fewTime), true);
+    assert.equal(journal.nextLeaf(), 2);
+  } finally {
+    key.free();
+  }
+});
