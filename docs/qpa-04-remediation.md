@@ -37,6 +37,34 @@ The store must continue to provide durable writes and serialize concurrent
 read-and-record operations across all users of a budget. This change does not
 make an untrusted or incorrectly implemented store durable or atomic.
 
+## Callback migration status
+
+The callback implementations checked into these repositories have been
+migrated. In particular, the in-repository examples and test stores use the
+new conventions:
+
+| Interface | Migrated implementation |
+| --- | --- |
+| Rust | [`MemoryStore`](../crates/pqhybridsign/src/budget.rs) returns `Ok(None)` for a missing entry and `Err` on a failed read. |
+| C | [`budget_consumed`](../crates/pqhybridsign-cffi/tests/c/main.c) writes zero and returns zero for a missing entry; a read failure returns nonzero. |
+| JavaScript | [`MemoryStatelessBudget`](../crates/pqhybridsign-wasm/npm/test/roundtrip.test.mjs) converts a missing `Map` entry to `null`. |
+| Python | [`MemoryBudget`](../crates/pqhybridsign-py/tests/test_pqhybridsign.py) returns `None` for a missing entry and an integer for a stored count. |
+
+These in-memory stores are test examples, not durable production stores. The
+SDK currently has no stateless budget callback to migrate. Callbacks maintained
+outside these repositories must be updated by their owners; this repository
+cannot migrate or verify those deployments.
+
+When migrating a production store, preserve existing counts and distinguish a
+confirmed absent entry from an unavailable or corrupt store. Translate the
+backend's missing-entry result only when its contract identifies that result
+unambiguously; propagate read and conversion failures instead of treating them
+as missing. Test an existing nonzero count, a missing entry, and a read failure
+through both signing and VRF where used. Also check that failed reads neither
+record a new count nor return a signature or complete hybrid proof. JavaScript
+stores should additionally test `undefined`, and Python stores should test
+both boolean values as invalid results.
+
 ## Integration
 
 The SDK pins `86a08bef278b21d96154db1d0c819d0ba154b7bd`, which includes the
