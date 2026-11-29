@@ -31,7 +31,7 @@ use crate::suite::PySuite;
 /// stateless signing budget, duplicated here rather than shared: the two
 /// call sites are independent and the module keeps each entry point's
 /// dependencies local. Callback exceptions are saved for rethrowing, and
-/// read errors abort before recording or producing a proof.
+/// read errors abort before recording or producing the post-quantum binding.
 struct PyBudget<'py> {
     budget: Bound<'py, PyAny>,
     error: RefCell<Option<PyErr>>,
@@ -342,7 +342,7 @@ impl VrfStatelessKey {
     /// # Errors
     ///
     /// `StatelessBudgetExhaustedError` if this key's stateless budget is
-    /// spent; nothing was recorded and no proof was built.
+    /// spent; nothing was recorded and no complete hybrid proof was returned.
     /// `BudgetStoreFailedError` if `budget.consumed` or `budget.record` otherwise
     /// failed to run; nothing was recorded. Any exception `budget.consumed`
     /// or `budget.record` itself raised is re-raised unchanged.

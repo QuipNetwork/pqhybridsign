@@ -126,14 +126,12 @@
 //!
 //! # A failed evaluation may leave bytes in the buffer
 //!
-//! Every evaluation entry point writes the pre-output and the classical proof
-//! before the post-quantum binding exists, so an error raised after that point
-//! leaves those bytes in `proof_out` with no binding after them. **Discard the
-//! buffer on `Err`.** Nothing secret is exposed by it -- a pre-output and its
-//! proof are public, and no post-quantum signature was produced -- but the
-//! partial contents are not a proof and no verifier will accept them. For EdSh
-//! and SrSh in particular, a budget spend that did not land means no SHRINCS
-//! signature was released, which is the property that matters there.
+//! Every evaluation entry point writes the pre-output and classical proof
+//! before producing the post-quantum binding. An error may therefore leave
+//! partial output in `proof_out`; **discard the buffer on `Err`**. For EdSh
+//! and SrSh, a failed budget read occurs after the classical output is written
+//! but before the post-quantum signer runs. No complete hybrid proof is
+//! returned on that error.
 
 use crate::component::{ClassicalScheme, PqScheme};
 use crate::encoding_delta;
@@ -929,13 +927,17 @@ mod stateless {
     /// released before its spend is durable is a signature a restart can
     /// reissue.
     ///
+    /// A budget read failure can leave the classical pre-output and proof in
+    /// `proof_out`. The post-quantum signer has not run, and no complete
+    /// hybrid proof is returned. Discard `proof_out` on any error.
+    ///
     /// # Errors
     ///
     /// [`Error::StatelessBudgetExhausted`] if this key's few-time budget is
-    /// spent, [`Error::BudgetStoreFailed`] if the store could not durably
-    /// record the spend, [`Error::OutputBufferTooSmall`] if `proof_out` is
-    /// shorter than [`proof_len_stateless`], [`Error::ComponentFailure`] if a
-    /// component rejects its key or the message.
+    /// spent, [`Error::BudgetStoreFailed`] if the store could not read the
+    /// count or durably record the spend, [`Error::OutputBufferTooSmall`] if
+    /// `proof_out` is shorter than [`proof_len_stateless`], or
+    /// [`Error::ComponentFailure`] if a component rejects its key or message.
     pub fn sign_stateless<S: StatefulSuite>(
         sk: &DedicatedVrfKey<S>,
         budget: &mut impl StatelessBudgetStore,

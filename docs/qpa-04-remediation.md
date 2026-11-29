@@ -3,8 +3,15 @@
 The stateless budget read distinguishes a missing entry from a read failure.
 `StatelessBudgetStore::consumed` now returns `Result<Option<u64>, Error>`.
 `Ok(None)` means the key has never been tracked; `Err` refuses the operation
-before recording or producing a signature or VRF proof. The existing
+before recording or producing the post-quantum signature. The existing
 `BudgetStoreFailed` error represents both read and write failures.
+
+For a VRF evaluation, the classical pre-output and proof are written before
+the budget read. A read failure can therefore leave partial classical output
+in a caller-provided `proof_out` buffer, but the post-quantum signer is not
+called and no complete hybrid proof is returned. Discard the buffer on error.
+The Python and JavaScript bindings return an error rather than those bytes.
+The C API can leave partial bytes in its caller-provided buffer on failure.
 
 The Python and JavaScript adapters return a read error when a callback throws
 or its value cannot be converted, and rethrow the original exception. A

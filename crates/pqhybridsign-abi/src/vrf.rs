@@ -449,11 +449,15 @@ fn write_exact(out: &mut [u8], src: &[u8]) -> Result<(), AbiError> {
 ///
 /// Returns the number of bytes written into `proof_out`.
 ///
+/// On error, discard `proof_out`: the classical pre-output and proof can be
+/// written before a budget read fails. In that case the post-quantum signer
+/// has not run and no complete hybrid proof is returned.
+///
 /// # Errors
 ///
 /// [`AbiError::StatelessBudgetExhausted`] if this key's few-time budget
-/// is spent. [`AbiError::BudgetStoreFailed`] if the store could not
-/// durably record the spend. [`AbiError::OutputBufferTooSmall`] if
+/// is spent. [`AbiError::BudgetStoreFailed`] if the store could not read the
+/// count or durably record the spend. [`AbiError::OutputBufferTooSmall`] if
 /// `proof_out` is shorter than [`vrf_proof_len`].
 /// [`AbiError::ComponentFailure`] if a component rejects its key.
 pub fn vrf_prove_stateless(
