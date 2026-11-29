@@ -33,10 +33,12 @@ use crate::stateful::{
     sign_after_commit, KeyIdentity, LeafJournal, StatefulHybridSignatureScheme, StatefulSignError,
 };
 use crate::{
-    component::{ClassicalScheme, PqStatefulScheme},
+    component::{
+        ClassicalScheme, PqStatefulScheme, PublicKeyFromSecret, StatefulVerifyKeyFromSecret,
+    },
     derive::derive_component_seeds,
     error::{Error, Result},
-    message::m_prime,
+    message::{m_prime, m_prime_v2_len, public_key_commitment_v2, write_m_prime_v2},
     suite::StatefulSuite,
 };
 
@@ -682,19 +684,89 @@ fn encode_signature<S: StatefulSuite>(
         .map_err(|_| StatefulSignError::SigningFailed)
 }
 
-impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
-    type PublicKey = PublicKey<S>;
-    type SecretKey = SecretKey<S>;
-    type Signature = Vec<u8>;
+impl<S: StatefulSuite> SecretKey<S> {
+    /// Recover and validate the complete public key for identity-bound v2 signing.
+    ///
+    /// The cached post-quantum verify key must match the key derived from the
+    /// component secret. This is checked before any leaf or stateless budget
+    /// is spent, including for secrets restored through [`Self::import`].
+    ///
+    /// # Errors
+    /// Returns an error for a wiped, malformed or mismatched secret key.
+    pub fn validated_public_key_v2(&self) -> Result<PublicKey<S>>
+    where
+        S::Classical: PublicKeyFromSecret,
+        S::Pq: StatefulVerifyKeyFromSecret,
+    {
+        let classical_len = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
+        let mut bytes = alloc::vec![0u8; S::VERIFY_PUBLIC_KEY_LEN];
+        let (classical, pq) = bytes.split_at_mut(classical_len);
+        <S::Classical as PublicKeyFromSecret>::public_key_from_secret(&self.classical, classical)?;
+        <S::Pq as StatefulVerifyKeyFromSecret>::verify_key_from_secret(&self.pq, pq)?;
+        if pq != self.pq_verify_key.as_slice() {
+            return Err(Error::ComponentFailure);
+        }
+        PublicKey::<S>::from_bytes(&bytes)
+    }
 
-    fn sign_stateful(
-        sk: &mut Self::SecretKey,
+    /// Sign with the stateful path using the identity-bound v2 transcript.
+    ///
+    /// The same durable journal and leaf counter are used for v1 and v2.
+    /// The cached public key is validated before committing a leaf.
+    ///
+    /// # Errors
+    /// Returns a signing error for an invalid key, failed journal operation,
+    /// exhausted leaves, invalid context or component signing failure.
+    pub fn sign_stateful_v2(
+        &mut self,
         journal: &mut impl LeafJournal,
         msg: &[u8],
         ctx: &[u8],
-    ) -> core::result::Result<Self::Signature, StatefulSignError> {
-        let m_prime = m_prime(S::LABEL, ctx, msg).map_err(|_| StatefulSignError::SigningFailed)?;
+    ) -> core::result::Result<Vec<u8>, StatefulSignError>
+    where
+        S::Classical: PublicKeyFromSecret,
+        S::Pq: StatefulVerifyKeyFromSecret,
+    {
+        let public = self
+            .validated_public_key_v2()
+            .map_err(|_| StatefulSignError::SigningFailed)?;
+        let transcript =
+            transcript_v2::<S>(&public, msg, ctx).map_err(|_| StatefulSignError::SigningFailed)?;
+        Self::sign_stateful_with_transcript(self, journal, ctx, transcript)
+    }
 
+    /// Sign with the stateless path using the identity-bound v2 transcript.
+    ///
+    /// V1 and v2 use the same durable stateless budget for the same material.
+    /// The cached public key is validated before any budget is charged.
+    ///
+    /// # Errors
+    /// Returns a signing error for invalid input or key, a failed budget
+    /// operation, an exhausted budget or a component signing failure.
+    pub fn sign_stateless_v2(
+        &self,
+        budget: &mut impl StatelessBudgetStore,
+        msg: &[u8],
+        ctx: &[u8],
+    ) -> core::result::Result<Vec<u8>, StatefulSignError>
+    where
+        S::Classical: PublicKeyFromSecret,
+        S::Pq: StatefulVerifyKeyFromSecret,
+    {
+        let public = self
+            .validated_public_key_v2()
+            .map_err(|_| StatefulSignError::SigningFailed)?;
+        let transcript =
+            transcript_v2::<S>(&public, msg, ctx).map_err(|_| StatefulSignError::SigningFailed)?;
+        Self::sign_stateless_with_transcript(self, budget, ctx, transcript)
+    }
+
+    fn sign_stateful_with_transcript(
+        sk: &mut Self,
+        journal: &mut impl LeafJournal,
+        ctx: &[u8],
+        m_prime: Vec<u8>,
+    ) -> core::result::Result<Vec<u8>, StatefulSignError> {
         // No message validation runs here, deliberately. Every attempt to
         // sign burns a leaf, including an attempt that the component will
         // refuse. A signing path that can return without advancing the
@@ -787,13 +859,12 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
         )
     }
 
-    fn sign_stateless(
-        sk: &Self::SecretKey,
+    fn sign_stateless_with_transcript(
+        sk: &Self,
         budget: &mut impl StatelessBudgetStore,
-        msg: &[u8],
         ctx: &[u8],
-    ) -> core::result::Result<Self::Signature, StatefulSignError> {
-        let m_prime = m_prime(S::LABEL, ctx, msg).map_err(|_| StatefulSignError::SigningFailed)?;
+        m_prime: Vec<u8>,
+    ) -> core::result::Result<Vec<u8>, StatefulSignError> {
         if !<S::Pq as PqStatefulScheme>::precheck(&m_prime) {
             return Err(StatefulSignError::SigningFailed);
         }
@@ -830,6 +901,34 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
                 signature: &sig_out,
             },
         )
+    }
+}
+
+impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
+    type PublicKey = PublicKey<S>;
+    type SecretKey = SecretKey<S>;
+    type Signature = Vec<u8>;
+
+    fn sign_stateful(
+        sk: &mut Self::SecretKey,
+        journal: &mut impl LeafJournal,
+        msg: &[u8],
+        ctx: &[u8],
+    ) -> core::result::Result<Self::Signature, StatefulSignError> {
+        let transcript =
+            m_prime(S::LABEL, ctx, msg).map_err(|_| StatefulSignError::SigningFailed)?;
+        SecretKey::<S>::sign_stateful_with_transcript(sk, journal, ctx, transcript)
+    }
+
+    fn sign_stateless(
+        sk: &Self::SecretKey,
+        budget: &mut impl StatelessBudgetStore,
+        msg: &[u8],
+        ctx: &[u8],
+    ) -> core::result::Result<Self::Signature, StatefulSignError> {
+        let transcript =
+            m_prime(S::LABEL, ctx, msg).map_err(|_| StatefulSignError::SigningFailed)?;
+        SecretKey::<S>::sign_stateless_with_transcript(sk, budget, ctx, transcript)
     }
 
     fn verify_stateful(
@@ -901,6 +1000,80 @@ fn decode_for_verify<'a, S: StatefulSuite>(
     sig: &'a [u8],
 ) -> Option<(Vec<u8>, PathSelectedSig<'a>)> {
     let m_prime = m_prime(S::LABEL, ctx, msg).ok()?;
+    decode_transcript_for_verify::<S>(pk, m_prime, sig)
+}
+
+fn transcript_v2<S: StatefulSuite>(pk: &PublicKey<S>, msg: &[u8], ctx: &[u8]) -> Result<Vec<u8>> {
+    let commitment = public_key_commitment_v2(S::LABEL, pk.as_ref());
+    let len = m_prime_v2_len(S::LABEL, ctx, msg)?;
+    let mut transcript = alloc::vec![0u8; len];
+    write_m_prime_v2(&mut transcript, S::LABEL, &commitment, ctx, msg)?;
+    Ok(transcript)
+}
+
+/// Verify a stateful-path v2 signature against the complete verify-form key.
+///
+/// The caller must authenticate that key, including any stored-commitment
+/// check, before calling this method. V1 signatures are not accepted.
+#[must_use]
+pub fn verify_stateful_v2<S: StatefulSuite>(
+    pk: &PublicKey<S>,
+    msg: &[u8],
+    ctx: &[u8],
+    sig: &[u8],
+) -> bool {
+    let Ok(transcript) = transcript_v2::<S>(pk, msg, ctx) else {
+        return false;
+    };
+    let Some((transcript, decoded)) = decode_transcript_for_verify::<S>(pk, transcript, sig) else {
+        return false;
+    };
+    let PathBody::Stateful { signature, .. } = decoded.body else {
+        return false;
+    };
+    verify_components::<S>(
+        pk,
+        &transcript,
+        &decoded,
+        signature,
+        <S::Pq as PqStatefulScheme>::verify_stateful,
+    )
+}
+
+/// Verify a stateless-path v2 signature against the complete verify-form key.
+///
+/// The caller must authenticate that key, including any stored-commitment
+/// check, before calling this method. V1 signatures are not accepted.
+#[must_use]
+pub fn verify_stateless_v2<S: StatefulSuite>(
+    pk: &PublicKey<S>,
+    msg: &[u8],
+    ctx: &[u8],
+    sig: &[u8],
+) -> bool {
+    let Ok(transcript) = transcript_v2::<S>(pk, msg, ctx) else {
+        return false;
+    };
+    let Some((transcript, decoded)) = decode_transcript_for_verify::<S>(pk, transcript, sig) else {
+        return false;
+    };
+    let PathBody::Stateless { signature } = decoded.body else {
+        return false;
+    };
+    verify_components::<S>(
+        pk,
+        &transcript,
+        &decoded,
+        signature,
+        <S::Pq as PqStatefulScheme>::verify_stateless,
+    )
+}
+
+fn decode_transcript_for_verify<'a, S: StatefulSuite>(
+    pk: &PublicKey<S>,
+    m_prime: Vec<u8>,
+    sig: &'a [u8],
+) -> Option<(Vec<u8>, PathSelectedSig<'a>)> {
     if !<S::Pq as PqStatefulScheme>::precheck(&m_prime) {
         return None;
     }

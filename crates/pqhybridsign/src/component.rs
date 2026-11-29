@@ -22,6 +22,19 @@ pub trait PublicKeyFromSecret {
     fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()>;
 }
 
+/// Recover the verify key corresponding to a stateful component secret.
+///
+/// Implementations must return the complete verify form for the exact key,
+/// independent of its current leaf counter. This opt-in trait allows v2
+/// signing to validate cached public material before spending a leaf or budget.
+pub trait StatefulVerifyKeyFromSecret: PqStatefulScheme {
+    /// Write the verify key corresponding to `secret` into `out`.
+    ///
+    /// # Errors
+    /// Returns an error if the output length is wrong or the key is unusable.
+    fn verify_key_from_secret(secret: &Self::SecretKey, out: &mut [u8]) -> Result<()>;
+}
+
 /// A classical signature component, for example ed25519 or sr25519.
 ///
 /// Corresponds to the DH functions abstraction in the Noise Protocol

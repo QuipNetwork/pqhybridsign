@@ -1,9 +1,9 @@
 # QPA-05: composite identity binding
 
-This work is in progress. The v2 lattice entry points are separate from the
-existing v1 APIs; the default APIs, bindings, SDK, stateful signatures,
-rotation and VRFs have not been migrated. QPA-05 must not be considered
-resolved for those paths or for any deployment still accepting v1.
+This work is in progress. The v2 signing entry points are separate from the
+existing v1 APIs; the default APIs, bindings, SDK, rotation and VRFs have not
+been migrated. QPA-05 must not be considered resolved for those paths or for
+any deployment still accepting v1.
 
 ## V2 lattice transcript
 
@@ -32,11 +32,24 @@ The v2 transcript needs 32 more bytes than v1. Without `alloc`, the existing
 message combined. The commitment assumes SHA-256 collision resistance and
 requires protocol and cryptographic review before deployment.
 
+## V2 stateful transcript
+
+Stateful v2 signing uses the same `M_v2` construction above, with the complete
+verify-form composite public key `ClassicalPK || PqVerifyKey`. For SHRINCS,
+the post-quantum part is the full 164-byte bundle, including its commitment,
+not merely the smaller stored commitment. Verification must authenticate that
+bundle against the trusted stored key as before.
+
+Before signing, the implementation derives the classical public key and the
+full post-quantum verify key from the secret components, then checks that the
+derived post-quantum key equals the cached verify key. This check includes
+imported keys and precedes spending a leaf or stateless budget. V1 and v2 use
+the same journals and stateless budgets for the same key material; selecting
+v2 cannot reset either counter. Both v2 verification paths reject v1, and the
+existing v1 verification paths reject v2.
+
 ## Remaining work
 
-- Specify and implement identity binding for stateful signatures, including
-  validation of imported secret and verify-key pairs without disturbing
-  durable leaf and stateless-budget accounting.
 - Specify and implement v2 VRF and rotation behavior, including VRF output
   compatibility. The v1 VRF also admits a new post-quantum binding over an
   observed classical proof.
