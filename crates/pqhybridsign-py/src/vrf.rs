@@ -11,8 +11,9 @@
 
 use std::cell::RefCell;
 
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyType};
+use pyo3::types::{PyBool, PyBytes, PyType};
 use rand_core::OsRng;
 use zeroize::Zeroizing;
 
@@ -70,6 +71,12 @@ impl pqhybridsign_abi::StatelessBudgetStore for PyBudget<'_> {
         };
         if value.is_none() {
             return Ok(None);
+        }
+        if value.is_instance_of::<PyBool>() {
+            self.record_error(PyTypeError::new_err(
+                "consumed() must return a non-negative integer or None, not a boolean",
+            ));
+            return Err(BudgetCallFailed);
         }
         match value.extract::<u64>() {
             Ok(count) => Ok(Some(count)),

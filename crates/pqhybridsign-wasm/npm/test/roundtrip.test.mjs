@@ -413,17 +413,17 @@ test("budget read failures do not record or sign", async () => {
   const handle = await pqhs.openStatefulKey(suite, secretKey);
   const { key: vrfKey } = await pqhs.deriveVrfStatelessKey(suite, seed(0x32));
   try {
-    for (const invalid of [false, true]) {
+    for (const invalid of ["exception", undefined, "invalid count", -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
       let count = 42;
       let writes = 0;
       const budget = {
         consumed() {
-          if (invalid) return "invalid count";
-          throw new Error("read failed");
+          if (invalid === "exception") throw new Error("read failed");
+          return invalid;
         },
         record(_key, next) { writes++; count = next; },
       };
-      const error = invalid ? /non-negative integer/ : /read failed/;
+      const error = invalid === "exception" ? /read failed/ : /non-negative integer/;
       await assert.rejects(() => pqhs.signStateless(suite, secretKey, budget, MSG, CTX), error);
       await assert.rejects(() => handle.signStateless(budget, MSG, CTX), error);
       await assert.rejects(() => vrfKey.prove(budget, VRF_INPUT), error);

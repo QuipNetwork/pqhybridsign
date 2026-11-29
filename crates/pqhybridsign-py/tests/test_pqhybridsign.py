@@ -223,7 +223,9 @@ def test_a_budget_store_that_cannot_record_refuses_the_signature():
         sk.sign_stateless(b"message", b"context")
 
 
-@pytest.mark.parametrize("failure", ["exception", "invalid"])
+@pytest.mark.parametrize(
+    "failure", ["exception", "invalid", "false", "true", "negative", "overflow", "float"]
+)
 def test_budget_read_failure_does_not_record_or_sign(failure):
     class ReadFailure(MemoryBudget):
         def __init__(self):
@@ -234,6 +236,16 @@ def test_budget_read_failure_does_not_record_or_sign(failure):
         def consumed(self, key):
             if failure == "exception":
                 raise RuntimeError("read failed")
+            if failure == "false":
+                return False
+            if failure == "true":
+                return True
+            if failure == "negative":
+                return -1
+            if failure == "overflow":
+                return 1 << 64
+            if failure == "float":
+                return 0.5
             return "invalid count"
 
         def record(self, key, count):
@@ -244,7 +256,11 @@ def test_budget_read_failure_does_not_record_or_sign(failure):
     sk, _ = phs.keygen_stateful_from_seed(
         phs.Suite.ED_SH, bytes(range(32)), 4, MemoryJournal(), budget
     )
-    expected = RuntimeError if failure == "exception" else TypeError
+    expected = (
+        RuntimeError if failure == "exception"
+        else OverflowError if failure in ("negative", "overflow")
+        else TypeError
+    )
     with pytest.raises(expected):
         sk.sign_stateless(b"message", b"context")
     assert budget.record_calls == 0

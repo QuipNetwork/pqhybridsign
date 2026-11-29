@@ -7,10 +7,14 @@ before recording or producing a signature or VRF proof. The existing
 `BudgetStoreFailed` error represents both read and write failures.
 
 The Python and JavaScript adapters return a read error when a callback throws
-or its value cannot be converted, and rethrow the original exception. Their
-caller-facing signatures are unchanged. The Rust trait change is a breaking
+or its value cannot be converted, and rethrow the original exception. A
+JavaScript callback must return `null` for a confirmed missing entry: returning
+`undefined` is an error. Earlier versions accepted `undefined`, so callbacks
+that relied on it must be migrated to `null`. The Rust trait change is a breaking
 source change for custom stores: implementers must return `Ok(None)` only for
 a confirmed missing entry and `Err` for read or conversion failures.
+Python callbacks must return an integer count or `None`; booleans are rejected
+even though Python normally treats `bool` as a subtype of `int`.
 
 ## C callback migration
 
@@ -28,10 +32,13 @@ make an untrusted or incorrectly implemented store durable or atomic.
 
 ## Integration
 
-The SDK currently pins an older library revision. Its checked-in source does
-not implement `StatelessBudgetStore`; it must be tested and repinned to a
-committed, reachable library revision containing this change before SDK users
-consume it. No SDK dependency pin should reference an uncommitted working tree.
+The SDK pins `86a08bef278b21d96154db1d0c819d0ba154b7bd`, which includes the
+initial read-error remediation. Its checked-in source does not implement
+`StatelessBudgetStore` or enable the stateful budget path in its current crypto
+wrapper. The JavaScript and Python follow-ups change binding crates that the
+SDK does not consume, so they do not require a further SDK code or dependency
+change. A later repin can align repository revisions if desired; it must point
+to a committed, reachable revision.
 
 Regression tests cover failed reads and unchanged counts in Rust and C, and
 exceptions and invalid read results in Python and JavaScript signing and VRF

@@ -177,6 +177,7 @@ class StatelessBudgetStore(Protocol):
     those exceed the bound with nothing reporting it. `consumed` must
     return `None` only for material it has genuinely never tracked, never
     for a read it could not perform: `None` reads as a full budget.
+    Return an integer count, not `True` or `False`; boolean results are rejected.
     """
 
     def consumed(self, key: bytes) -> Optional[int]: ...

@@ -6,6 +6,10 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- QPA-04 follow-up: reject an `undefined` JavaScript budget read rather than
+  treating it as an untracked key. Callbacks must return `null` for a confirmed
+  missing entry; callbacks relying on `undefined` must be updated. Python
+  callbacks must return an integer count rather than `True` or `False`.
 - QPA-04: fail closed on budget read failures before recording or signing.
   `StatelessBudgetStore::consumed` now returns `Result<Option<u64>, Error>`;
   implementers must distinguish a missing entry from a read error. C budget

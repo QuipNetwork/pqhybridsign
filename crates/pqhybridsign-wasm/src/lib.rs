@@ -980,7 +980,7 @@ impl StatelessBudgetStore for JsBudget<'_> {
                 return Err(CallbackFailed);
             }
         };
-        if value.is_null() || value.is_undefined() {
+        if value.is_null() {
             return Ok(None);
         }
         match js_to_u64(&value) {

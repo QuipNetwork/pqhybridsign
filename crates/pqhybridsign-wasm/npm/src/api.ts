@@ -73,7 +73,7 @@ export interface LeafJournal {
  * {@link LeafJournal}: `record` must be durable before it returns.
  */
 export interface StatelessBudgetStore {
-  /** Units already spent for `key`, or `null` if this key was never tracked. */
+  /** Units already spent for `key`, or `null` if never tracked; `undefined` is an error. */
   consumed(key: Uint8Array): number | null;
   /** Durably record `count` units spent for `key`. Throw on failure. */
   record(key: Uint8Array, count: number): void;
