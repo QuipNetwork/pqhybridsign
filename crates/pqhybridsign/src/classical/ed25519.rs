@@ -6,7 +6,7 @@ use crate::{
 use curve25519_dalek::edwards::CompressedEdwardsY;
 use ed25519_zebra::{SigningKey, VerificationKey};
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Ed25519 classical component of suites EdMl44, EdFn512, EdSh.
 ///
@@ -38,6 +38,23 @@ use zeroize::Zeroize;
 /// [ZIP-215]: https://zips.z.cash/zip-0215
 #[derive(Clone, Copy, Debug)]
 pub struct Ed25519;
+
+impl crate::component::PublicKeyFromSecret for Ed25519 {
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
+        check_len(secret, 64)?;
+        check_len(out, 32)?;
+        let mut seed = Zeroizing::new([0u8; 32]);
+        seed.copy_from_slice(&secret[..32]);
+        let mut signing = SigningKey::from(*seed);
+        let public: [u8; 32] = VerificationKey::from(&signing).into();
+        signing.zeroize();
+        if secret[32..] != public {
+            return Err(Error::ComponentFailure);
+        }
+        out.copy_from_slice(&public);
+        Ok(())
+    }
+}
 
 impl ClassicalScheme for Ed25519 {
     const NAME: &'static str = "ed25519";

@@ -6,9 +6,74 @@
 use alloc::vec::Vec;
 
 use crate::error::{Error, Result};
+use sha2::{Digest, Sha256};
 
 /// Hybrid construction version prefix, specification section 7.
 pub const PREFIX: u8 = 0x01;
+
+/// Identity-bound hybrid construction prefix, distinct from [`PREFIX`].
+pub const PREFIX_V2: u8 = 0x02;
+
+/// Number of bytes in the v2 composite public-key commitment.
+pub const KEY_COMMITMENT_LEN: usize = 32;
+
+const KEY_COMMITMENT_DOMAIN: &[u8] = b"pqhybridsign/composite-public-key/v2\0";
+
+/// Commit to the exact serialized complete public key for the given suite.
+///
+/// The input is the classical public key followed by the post-quantum public
+/// key, using the suite's canonical public-key encoding. The caller must check
+/// the key's length and validity before using the commitment for signing or
+/// verification. SHA-256 is used with a distinct domain and 64-bit big-endian
+/// length prefixes for both inputs.
+#[must_use]
+pub fn public_key_commitment_v2(label: &[u8], public_key: &[u8]) -> [u8; KEY_COMMITMENT_LEN] {
+    let mut hasher = Sha256::new();
+    hasher.update(KEY_COMMITMENT_DOMAIN);
+    hasher.update((label.len() as u64).to_be_bytes());
+    hasher.update(label);
+    hasher.update((public_key.len() as u64).to_be_bytes());
+    hasher.update(public_key);
+    hasher.finalize().into()
+}
+
+/// Length of an identity-bound v2 transcript.
+///
+/// Returns [`Error::ContextTooLong`] when `ctx` exceeds 255 bytes.
+pub fn m_prime_v2_len(label: &[u8], ctx: &[u8], msg: &[u8]) -> Result<usize> {
+    Ok(m_prime_len(label, ctx, msg)? + KEY_COMMITMENT_LEN)
+}
+
+/// Write `0x02 || label || key_commitment || len(ctx) || ctx || msg`.
+///
+/// `key_commitment` must be computed from the verified composite public key
+/// and this same suite label using [`public_key_commitment_v2`]. `label` must
+/// include its trailing null byte. A short buffer is rejected without writing.
+pub fn write_m_prime_v2(
+    out: &mut [u8],
+    label: &[u8],
+    key_commitment: &[u8; KEY_COMMITMENT_LEN],
+    ctx: &[u8],
+    msg: &[u8],
+) -> Result<usize> {
+    let needed = m_prime_v2_len(label, ctx, msg)?;
+    if out.len() < needed {
+        return Err(Error::OutputBufferTooSmall {
+            needed,
+            actual: out.len(),
+        });
+    }
+    let after_label = 1 + label.len();
+    let after_key = after_label + KEY_COMMITMENT_LEN;
+    out[0] = PREFIX_V2;
+    out[1..after_label].copy_from_slice(label);
+    out[after_label..after_key].copy_from_slice(key_commitment);
+    out[after_key] = ctx.len() as u8;
+    let after_ctx = after_key + 1 + ctx.len();
+    out[after_key + 1..after_ctx].copy_from_slice(ctx);
+    out[after_ctx..needed].copy_from_slice(msg);
+    Ok(needed)
+}
 
 /// Length in bytes of `M'` for these inputs.
 ///
@@ -62,6 +127,49 @@ mod tests {
     use super::*;
 
     const ED_ML44: &[u8] = b"hybrid-ed25519-mldsa44-v1\0";
+
+    #[test]
+    fn v2_key_commitment_layout_is_pinned() {
+        let commitment =
+            public_key_commitment_v2(ED_ML44, b"classical-public-key||post-quantum-public-key");
+        assert_eq!(
+            hex::encode(commitment),
+            "6a11626160111212c80e9e8e07a539817bbc18a1203a06e9dd9bc6fba0b22e7a"
+        );
+        assert_ne!(
+            public_key_commitment_v2(b"ab", b"c"),
+            public_key_commitment_v2(b"a", b"bc")
+        );
+    }
+
+    #[test]
+    fn v2_frame_binds_key_context_and_message_without_partial_writes() {
+        let first_key = public_key_commitment_v2(ED_ML44, b"key A");
+        let second_key = public_key_commitment_v2(ED_ML44, b"key B");
+        assert_ne!(first_key, second_key);
+        let len = m_prime_v2_len(ED_ML44, b"ctx", b"msg").unwrap();
+        let mut output = [0u8; 100];
+        assert_eq!(
+            write_m_prime_v2(&mut output[..len], ED_ML44, &first_key, b"ctx", b"msg"),
+            Ok(len)
+        );
+        assert_eq!(output[0], PREFIX_V2);
+        assert_eq!(&output[1..1 + ED_ML44.len()], ED_ML44);
+        assert_eq!(
+            &output[1 + ED_ML44.len()..1 + ED_ML44.len() + KEY_COMMITMENT_LEN],
+            &first_key
+        );
+        assert_eq!(&output[len - 7..len], b"\x03ctxmsg");
+        let mut short = [0xa5; 100];
+        assert!(
+            write_m_prime_v2(&mut short[..len - 1], ED_ML44, &first_key, b"ctx", b"msg").is_err()
+        );
+        assert!(short.iter().all(|byte| *byte == 0xa5));
+        assert_eq!(
+            m_prime_v2_len(ED_ML44, &[0; 256], b""),
+            Err(Error::ContextTooLong)
+        );
+    }
 
     // Uses the allocating `m_prime` wrapper.
     #[cfg(feature = "alloc")]

@@ -59,6 +59,7 @@ pub mod budget;
 pub mod component;
 pub mod composite;
 pub mod composite_delta;
+pub mod composite_v2;
 pub mod derive;
 pub mod encoding_delta;
 pub mod encoding_path;

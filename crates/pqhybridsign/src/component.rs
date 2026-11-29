@@ -6,6 +6,22 @@ use crate::error::Result;
 use crate::rotation::RotationPayload;
 use subtle::Choice;
 
+/// Derive a component's public key from its encoded secret key.
+///
+/// Implementations must reject secrets their component cannot decode and
+/// require an output buffer of exactly the component's public-key length.
+/// This is a separate trait so existing third-party components are not
+/// required to implement it unless they opt into identity-bound signing.
+pub trait PublicKeyFromSecret {
+    /// Write the public key corresponding to `secret` into `out`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if either buffer has the wrong length or the secret
+    /// cannot be decoded as a component key.
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()>;
+}
+
 /// A classical signature component, for example ed25519 or sr25519.
 ///
 /// Corresponds to the DH functions abstraction in the Noise Protocol

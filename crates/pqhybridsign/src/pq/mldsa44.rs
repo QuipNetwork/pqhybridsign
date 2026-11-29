@@ -6,11 +6,24 @@ use crate::{
 use fips204::ml_dsa_44;
 use fips204::traits::{KeyGen, SerDes, Signer, Verifier};
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// ML-DSA-44 post-quantum component, FIPS 204.
 #[derive(Clone, Copy, Debug)]
 pub struct MlDsa44;
+
+impl crate::component::PublicKeyFromSecret for MlDsa44 {
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
+        check_len(secret, Self::SECRET_KEY_LEN)?;
+        check_len(out, Self::PUBLIC_KEY_LEN)?;
+        let mut bytes = Zeroizing::new([0u8; ml_dsa_44::SK_LEN]);
+        bytes.copy_from_slice(secret);
+        let private =
+            ml_dsa_44::PrivateKey::try_from_bytes(*bytes).map_err(|_| Error::ComponentFailure)?;
+        out.copy_from_slice(&private.get_public_key().into_bytes());
+        Ok(())
+    }
+}
 
 /// The `ctx` argument to `fips204`. Always empty: the hybrid layer already
 /// binds every suite through its own message construction (`M'`), and using

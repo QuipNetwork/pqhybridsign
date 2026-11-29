@@ -30,6 +30,16 @@ use zeroize::Zeroize;
 #[derive(Clone, Copy, Debug)]
 pub struct Sr25519;
 
+impl crate::component::PublicKeyFromSecret for Sr25519 {
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
+        check_len(secret, 64)?;
+        check_len(out, 32)?;
+        let key = Wiped(SecretKey::from_bytes(secret).map_err(|_| Error::ComponentFailure)?);
+        out.copy_from_slice(&key.0.to_public().to_bytes());
+        Ok(())
+    }
+}
+
 /// Domain separator for the deterministic nonce seed. Distinct from the
 /// FN-DSA one so a seed derived for one component can never be mistaken
 /// for the other's. Trailing NUL follows the suite-label convention

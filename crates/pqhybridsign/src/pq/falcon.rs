@@ -22,6 +22,16 @@ use zeroize::Zeroize;
 #[derive(Clone, Copy, Debug)]
 pub struct Falcon512;
 
+impl crate::component::PublicKeyFromSecret for Falcon512 {
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
+        check_len(secret, Self::SECRET_KEY_LEN)?;
+        check_len(out, Self::PUBLIC_KEY_LEN)?;
+        let key = SigningKey512::decode(secret).ok_or(Error::ComponentFailure)?;
+        key.to_verifying_key(out);
+        Ok(())
+    }
+}
+
 /// FN-DSA's domain-separation context. Empty: `M'` already binds the suite
 /// label, and using the FN-DSA context as well would add a second,
 /// unspecified separation layer, mirroring `MlDsa44::EMPTY_CTX`.
