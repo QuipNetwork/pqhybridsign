@@ -851,6 +851,14 @@ mod stateless {
             Self(sk)
         }
 
+        pub(crate) fn validated_public_key_v2(&self) -> Result<stateful_composite::PublicKey<S>>
+        where
+            S::Classical: crate::component::PublicKeyFromSecret,
+            S::Pq: crate::component::StatefulVerifyKeyFromSecret,
+        {
+            self.0.validated_public_key_v2()
+        }
+
         /// The post-quantum verify key cached inside the wrapped key.
         ///
         /// Public data, not the secret material [`sign_stateless`] needs.
@@ -948,19 +956,33 @@ mod stateless {
     where
         S::Classical: ClassicalVrf,
     {
+        sign_with_label::<S>(sk, budget, S::LABEL, input, rng, proof_out)
+    }
+
+    pub(crate) fn sign_with_label<S: StatefulSuite>(
+        sk: &DedicatedVrfKey<S>,
+        budget: &mut impl StatelessBudgetStore,
+        label: &'static [u8],
+        input: &[u8],
+        rng: &mut impl rand_core::CryptoRngCore,
+        proof_out: &mut [u8],
+    ) -> Result<usize>
+    where
+        S::Classical: ClassicalVrf,
+    {
         let binding_len = <S::Pq as PqStatefulScheme>::STATELESS_SIG_LEN;
         let (pre_output, classical, binding) =
             split_proof_out::<S::Classical>(proof_out, binding_len)?;
 
         <S::Classical as ClassicalVrf>::vrf_evaluate(
             sk.0.classical_bytes(),
-            S::LABEL,
+            label,
             input,
             rng,
             pre_output,
             classical,
         )?;
-        let message = binding_message(S::LABEL, input, pre_output);
+        let message = binding_message(label, input, pre_output);
         if !<S::Pq as PqStatefulScheme>::precheck(&message) {
             return Err(Error::ComponentFailure);
         }
@@ -999,6 +1021,18 @@ mod stateless {
     where
         S::Classical: ClassicalVrf,
     {
+        verify_with_label::<S>(pk, S::LABEL, input, proof)
+    }
+
+    pub(crate) fn verify_with_label<S: StatefulSuite>(
+        pk: &[u8],
+        label: &'static [u8],
+        input: &[u8],
+        proof: &[u8],
+    ) -> bool
+    where
+        S::Classical: ClassicalVrf,
+    {
         if pk.len() != S::VERIFY_PUBLIC_KEY_LEN {
             return false;
         }
@@ -1011,12 +1045,12 @@ mod stateless {
 
         let classical_ok = <S::Classical as ClassicalVrf>::vrf_verify(
             &pk[..c_pk],
-            S::LABEL,
+            label,
             input,
             pre_output,
             classical,
         );
-        let message = binding_message(S::LABEL, input, pre_output);
+        let message = binding_message(label, input, pre_output);
         let binding_ok =
             <S::Pq as PqStatefulScheme>::verify_stateless(&pk[c_pk..], &message, binding);
         bool::from(classical_ok & binding_ok)
@@ -1042,12 +1076,25 @@ mod stateless {
     where
         S::Classical: ClassicalVrf,
     {
+        make_bytes_with_label::<S, B>(pk, S::LABEL, input, proof, context)
+    }
+
+    pub(crate) fn make_bytes_with_label<S: StatefulSuite, B: Default + AsMut<[u8]>>(
+        pk: &[u8],
+        label: &'static [u8],
+        input: &[u8],
+        proof: &[u8],
+        context: &[u8],
+    ) -> Result<B>
+    where
+        S::Classical: ClassicalVrf,
+    {
         check_len(pk, S::VERIFY_PUBLIC_KEY_LEN)?;
         check_len(proof, proof_len_stateless::<S>())?;
-        if !verify_stateless::<S>(pk, input, proof) {
+        if !verify_with_label::<S>(pk, label, input, proof) {
             return Err(Error::InvalidProof);
         }
-        derive_output::<S::Classical, B>(S::LABEL, pk, input, proof, context)
+        derive_output::<S::Classical, B>(label, pk, input, proof, context)
     }
 
     /// Derive a stateless-only key dedicated to this suite's hybrid VRF
@@ -1136,6 +1183,9 @@ pub use stateless::{
     derive_stateless_key, make_bytes_stateless, proof_len_stateless, sign_stateless,
     verify_stateless, DedicatedVrfKey,
 };
+
+#[cfg(feature = "alloc")]
+pub(crate) use stateless::{make_bytes_with_label, sign_with_label, verify_with_label};
 
 #[cfg(test)]
 mod tests {

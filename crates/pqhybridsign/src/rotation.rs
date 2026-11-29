@@ -34,7 +34,9 @@ use crate::{
 use crate::budget::{sign_rotation_after_charge, StatelessBudgetStore};
 #[cfg(feature = "alloc")]
 use crate::{
-    component::{ClassicalScheme, PqStatefulScheme},
+    component::{
+        ClassicalScheme, PqStatefulScheme, PublicKeyFromSecret, StatefulVerifyKeyFromSecret,
+    },
     encoding_path, stateful_composite,
 };
 
@@ -379,6 +381,21 @@ pub fn sign_rotation<S: StatefulSuite>(
 
     let m_prime_rotation = m_prime_rotation::<S>(payload, ctx)?;
 
+    sign_rotation_frame::<S>(sk, budget, ctx, payload, sig_out, &m_prime_rotation)
+}
+
+#[cfg(feature = "alloc")]
+fn sign_rotation_frame<S: StatefulSuite>(
+    sk: &stateful_composite::SecretKey<S>,
+    budget: &mut impl StatelessBudgetStore,
+    ctx: &[u8],
+    payload: &RotationPayload,
+    sig_out: &mut [u8],
+    m_prime_rotation: &[u8],
+) -> Result<usize> {
+    let stateless_len = <S::Pq as PqStatefulScheme>::STATELESS_SIG_LEN;
+    let needed = rotation_signature_len::<S>();
+
     // Everything that can fail without costing a unit of budget has now
     // run. `sign_rotation_after_charge` will not call the closure below
     // until the charge against the pre-rotation material is durable, and
@@ -394,14 +411,14 @@ pub fn sign_rotation<S: StatefulSuite>(
             write_classical_half::<S>(
                 sk,
                 ctx,
-                &m_prime_rotation,
+                m_prime_rotation,
                 &mut sig_out[..encoding_path::CLASSICAL_SIG_LEN],
             )?;
 
             let written = <S::Pq as PqStatefulScheme>::sign_stateless_rotation(
                 sk.pq_secret_key(),
                 payload,
-                &m_prime_rotation,
+                m_prime_rotation,
                 &mut sig_out[encoding_path::CLASSICAL_SIG_LEN..needed],
             )?;
             // The component contract is to fill exactly `STATELESS_SIG_LEN`
@@ -415,6 +432,66 @@ pub fn sign_rotation<S: StatefulSuite>(
             Ok(needed)
         },
     )
+}
+
+/// Sign a v2 rotation authorization bound to the complete current public key.
+///
+/// The public components are derived from the secrets and the cached PQ key
+/// is checked before charging the same pre-rotation budget used by v1. The
+/// payload's current commitment must match that key. The signature encoding
+/// is unchanged, so the enclosing protocol must select v1 or v2 explicitly.
+/// Discard `sig_out` after any error.
+///
+/// # Errors
+/// Returns an error for invalid keys or payload, invalid context, a short
+/// output buffer, an exhausted or failed budget, or a component failure.
+#[cfg(feature = "alloc")]
+pub fn sign_rotation_v2<S: StatefulSuite>(
+    sk: &stateful_composite::SecretKey<S>,
+    budget: &mut impl StatelessBudgetStore,
+    ctx: &[u8],
+    payload: &RotationPayload,
+    sig_out: &mut [u8],
+) -> Result<usize>
+where
+    S::Classical: PublicKeyFromSecret,
+    S::Pq: StatefulVerifyKeyFromSecret + stateful_composite::CommittedVerifyKey,
+{
+    let needed = rotation_signature_len::<S>();
+    if sig_out.len() < needed {
+        return Err(Error::OutputBufferTooSmall {
+            needed,
+            actual: sig_out.len(),
+        });
+    }
+    let public = sk.validated_public_key_v2()?;
+    <S::Pq as stateful_composite::CommittedVerifyKey>::verify_committed_key(
+        &payload.current_commitment,
+        public.pq_verify_key(),
+    )?;
+    let frame = m_prime_rotation_v2::<S>(&public, payload, ctx)?;
+    sign_rotation_frame::<S>(sk, budget, ctx, payload, sig_out, &frame)
+}
+
+#[cfg(feature = "alloc")]
+fn m_prime_rotation_v2<S: StatefulSuite>(
+    public: &stateful_composite::PublicKey<S>,
+    payload: &RotationPayload,
+    ctx: &[u8],
+) -> Result<Vec<u8>> {
+    let mut payload_bytes = [0; ROTATION_PAYLOAD_LEN];
+    payload.encode(&mut payload_bytes)?;
+    let commitment = message::public_key_commitment_v2(S::LABEL, public.as_ref());
+    let len = message::m_prime_v2_len(S::ROTATE_LABEL, ctx, &payload_bytes)?;
+    let mut frame = alloc::vec![0; len];
+    message::write_m_prime_v2(
+        &mut frame,
+        S::ROTATE_LABEL,
+        &commitment,
+        ctx,
+        &payload_bytes,
+    )?;
+    Ok(frame)
 }
 
 /// Verify a rotation authorization and, on success, hand back the complete
@@ -484,6 +561,45 @@ where
     }
 
     let m_prime_rotation = m_prime_rotation::<S>(payload, ctx).ok()?;
+    verify_rotation_frame::<S>(current_pk, payload, sig, &m_prime_rotation)
+}
+
+/// Verify a v2 rotation against the complete authenticated current key.
+///
+/// The PQ verify bundle must be authenticated against the trusted stored key,
+/// for example with `PublicKey::from_stored_commitment_and_bundle`. This
+/// verifier never falls back to v1 and returns the next stored key only after
+/// both signatures, the current commitment, and the next classical key pass.
+#[cfg(feature = "alloc")]
+pub fn verify_rotation_v2<S: StatefulSuite>(
+    current_pk: &stateful_composite::PublicKey<S>,
+    ctx: &[u8],
+    payload: &RotationPayload,
+    sig: &[u8],
+) -> Option<NextStoredPublicKey>
+where
+    S::Pq: stateful_composite::CommittedVerifyKey,
+{
+    if sig.len() != rotation_signature_len::<S>() {
+        return None;
+    }
+    const { assert!(FIELD_LEN == <S::Pq as PqStatefulScheme>::PUBLIC_KEY_LEN) };
+    <S::Pq as stateful_composite::CommittedVerifyKey>::verify_committed_key(
+        &payload.current_commitment,
+        current_pk.pq_verify_key(),
+    )
+    .ok()?;
+    let frame = m_prime_rotation_v2::<S>(current_pk, payload, ctx).ok()?;
+    verify_rotation_frame::<S>(current_pk, payload, sig, &frame)
+}
+
+#[cfg(feature = "alloc")]
+fn verify_rotation_frame<S: StatefulSuite>(
+    current_pk: &stateful_composite::PublicKey<S>,
+    payload: &RotationPayload,
+    sig: &[u8],
+    m_prime_rotation: &[u8],
+) -> Option<NextStoredPublicKey> {
     let (classical_sig, stateless_sig) = sig.split_at(encoding_path::CLASSICAL_SIG_LEN);
 
     // `S::ROTATE_LABEL`, matching `write_classical_half`: the classical
@@ -491,14 +607,14 @@ where
     // layer between a rotation co-signature and an ordinary signature.
     let classical_ok = <S::Classical as ClassicalScheme>::verify(
         current_pk.classical(),
-        &m_prime_rotation,
+        m_prime_rotation,
         S::ROTATE_LABEL,
         classical_sig,
     );
     let stateless_ok = <S::Pq as PqStatefulScheme>::verify_stateless_rotation(
         current_pk.pq_verify_key(),
         payload,
-        &m_prime_rotation,
+        m_prime_rotation,
         stateless_sig,
     );
 

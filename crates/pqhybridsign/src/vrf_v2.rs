@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Identity-bound v2 VRFs for fixed and delta lattice suites.
+//! Identity-bound v2 VRFs for lattice and stateful suites.
 //!
 //! The classical VRF input commits to the complete composite public key, so a
 //! proof under one composite identity cannot be rebound to another PQ key.
@@ -12,8 +12,8 @@
 //! predictable: choosing among PQ keys permits choosing among VRF outputs.
 //! The construction requires protocol and cryptographic review before use.
 //!
-//! These entry points do not change the existing v1 APIs, stateful VRFs, or
-//! bindings. A caller-provided proof buffer may contain partial output on
+//! These entry points do not change the existing v1 APIs or bindings.
+//! A caller-provided proof buffer may contain partial output on
 //! error and must be discarded.
 
 use core::marker::PhantomData;
@@ -28,7 +28,7 @@ use crate::{
     vrf::{self, ClassicalVrf},
 };
 
-/// Classical VRF and binding domain used by v2 lattice VRFs.
+/// Classical VRF and binding domain used by v2 VRFs.
 pub const VRF_DOMAIN_V2: &[u8] = b"pqhybridsign/hybrid-vrf/v2\0";
 const INPUT_DOMAIN: &[u8] = b"pqhybridsign/hybrid-vrf-input/v2\0";
 
@@ -214,4 +214,83 @@ where
     let commitment = public_key_commitment_v2(S::LABEL, public);
     let input = bound_input(S::LABEL, &commitment, input);
     vrf::make_bytes_delta::<DeltaV2<S>, B>(public, &input, proof, context)
+}
+
+/// Evaluate a stateful-suite v2 VRF using its dedicated stateless VRF key.
+///
+/// Both public components are derived from the secret and the cached PQ key
+/// is checked before producing a proof or spending budget. V1 and v2 share
+/// the same stateless budget for the same material; no leaf is spent. As in
+/// [`vrf::sign_stateless`], use a key dedicated to VRF evaluation and discard
+/// `proof_out` after any error.
+///
+/// # Errors
+/// Returns an error for an inconsistent key, a short buffer, a component
+/// failure, an exhausted budget or a budget-store failure.
+#[cfg(feature = "alloc")]
+pub fn sign_stateless<S: crate::suite::StatefulSuite>(
+    key: &vrf::DedicatedVrfKey<S>,
+    budget: &mut impl crate::budget::StatelessBudgetStore,
+    input: &[u8],
+    rng: &mut impl rand_core::CryptoRngCore,
+    proof_out: &mut [u8],
+) -> Result<usize>
+where
+    S::Classical: ClassicalVrf + crate::component::PublicKeyFromSecret,
+    S::Pq: crate::component::StatefulVerifyKeyFromSecret,
+{
+    let public = key.validated_public_key_v2()?;
+    let commitment = public_key_commitment_v2(S::LABEL, public.as_ref());
+    let input = bound_input(S::LABEL, &commitment, input);
+    vrf::sign_with_label::<S>(key, budget, VRF_DOMAIN_V2, &input, rng, proof_out)
+}
+
+/// Verify a stateful-suite v2 proof against its complete verify-form key.
+///
+/// The key must be trusted, or its PQ bundle authenticated against the
+/// trusted stored key using `PublicKey::from_stored_commitment_and_bundle`.
+#[cfg(feature = "alloc")]
+#[must_use]
+pub fn verify_stateless<S: crate::suite::StatefulSuite>(
+    public: &[u8],
+    input: &[u8],
+    proof: &[u8],
+) -> bool
+where
+    S::Classical: ClassicalVrf,
+{
+    if public.len() != S::VERIFY_PUBLIC_KEY_LEN {
+        return false;
+    }
+    let commitment = public_key_commitment_v2(S::LABEL, public);
+    let input = bound_input(S::LABEL, &commitment, input);
+    vrf::verify_with_label::<S>(public, VRF_DOMAIN_V2, &input, proof)
+}
+
+/// Verify a stateful-suite v2 proof and derive classical VRF output bytes.
+///
+/// The complete verify-form key must be authenticated as in
+/// [`verify_stateless`].
+///
+/// # Errors
+/// Returns an error if the key or proof is invalid or output derivation fails.
+#[cfg(feature = "alloc")]
+pub fn make_bytes_stateless<S: crate::suite::StatefulSuite, B: Default + AsMut<[u8]>>(
+    public: &[u8],
+    input: &[u8],
+    proof: &[u8],
+    context: &[u8],
+) -> Result<B>
+where
+    S::Classical: ClassicalVrf,
+{
+    if public.len() != S::VERIFY_PUBLIC_KEY_LEN {
+        return Err(Error::BadLength {
+            expected: S::VERIFY_PUBLIC_KEY_LEN,
+            actual: public.len(),
+        });
+    }
+    let commitment = public_key_commitment_v2(S::LABEL, public);
+    let input = bound_input(S::LABEL, &commitment, input);
+    vrf::make_bytes_with_label::<S, B>(public, VRF_DOMAIN_V2, &input, proof, context)
 }

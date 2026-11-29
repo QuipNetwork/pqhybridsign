@@ -1,9 +1,9 @@
 # QPA-05: composite identity binding
 
 This work is in progress. The v2 signing entry points are separate from the
-existing v1 APIs; the default APIs, bindings, SDK, rotation and stateful VRFs
-have not been migrated. QPA-05 must not be considered resolved for those paths
-or for any deployment still accepting v1.
+existing v1 APIs; the default APIs, bindings and SDK have not been
+migrated. QPA-05 must not be considered resolved for those paths or for any
+deployment still accepting v1.
 
 ## V2 lattice transcript
 
@@ -48,10 +48,11 @@ the same journals and stateless budgets for the same key material; selecting
 v2 cannot reset either counter. Both v2 verification paths reject v1, and the
 existing v1 verification paths reject v2.
 
-## V2 lattice VRF
+## V2 VRF
 
-The opt-in `vrf_v2` API covers fixed and delta lattice suites. With `label`
-and `key_commitment` defined above, it constructs the classical VRF input as:
+The opt-in `vrf_v2` API covers fixed and delta lattice suites and the
+stateless path of stateful suites. With `label` and `key_commitment` defined
+above, it constructs the classical VRF input as:
 
 ```text
 bound_input = SHA-256(
@@ -82,10 +83,38 @@ before the relevant input becomes predictable. Activation, historical proof
 verification and the key registration rules require protocol review. This
 construction also requires independent cryptographic review before deployment.
 
+Stateful suites commit to the complete verify-form key, including the full
+SHRINCS bundle. Verification must authenticate that bundle against the trusted
+stored key, as for v1. Signing requires a dedicated VRF key and re-derives its
+complete verify key to validate the cached bundle before any proof is produced
+or budget is spent. It uses the same stateless budget and no stateful leaf;
+switching between v1 and v2 must not reset the budget. Key validation can be
+costly for the 128s profiles.
+
+## V2 rotation
+
+`rotation::sign_rotation_v2` and `verify_rotation_v2` bind the current
+complete verify-form public key using the same commitment as ordinary v2
+signatures, with the suite's ordinary `LABEL`. The signed frame is:
+
+```text
+0x02 || ROTATE_LABEL || key_commitment || u8(len(ctx)) || ctx || RotationPayload
+```
+
+The rotation label remains the classical component's domain, and the PQ
+component continues to use its rotation-specific action context. The
+payload and signature encodings are unchanged; a protocol must explicitly
+select v1 or v2 and must authenticate the current verify bundle against its
+trusted stored key. V2 does not fall back to v1. Before charging the existing
+pre-rotation stateless budget, the signer derives the complete public key,
+checks the cached PQ bundle and checks the payload's current commitment.
+V1 and v2 rotation and stateless signing share the same budget for the same
+stateless material. The application remains responsible for activation,
+replay protection and atomic installation of the returned next key. This
+construction requires independent cryptographic and protocol review.
+
 ## Remaining work
 
-- Specify and implement v2 stateful VRF and rotation behavior. The v1 VRF also
-  admits a new post-quantum binding over an observed classical proof.
 - Expose explicit version selection through the bindings and SDK, and decide
   activation and historical-verification rules for each deployment.
 - Review the transcript and implementation, update interoperability vectors,
