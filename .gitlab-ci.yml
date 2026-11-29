@@ -267,11 +267,11 @@ wasm-npm:
       node tests/node/sign_and_verify.mjs
 
 deny:
-  extends: .everywhere
+  extends: [.everywhere, .native-amd64]
   stage: check
   script:
     - cargo install cargo-deny --version 0.20.2
-    - cargo deny check
+    - bash scripts/check-cargo-deny.sh
 
 doc:
   extends: .everywhere

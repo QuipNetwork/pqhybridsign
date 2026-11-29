@@ -1,8 +1,9 @@
 # QPA-05: composite identity binding
 
-Rust and the C, Python and JavaScript bindings expose opt-in v2 signatures.
-Unversioned calls use v1. The SDK and deployments that accept v1 for new
-authorizations still require migration.
+The opt-in v2 signature implementation is complete in `pqhybridsign` and the
+Polkadot SDK crypto primitives. QPA-05 remains open. Unversioned signing and
+verification still use v1. See [Remaining work](#remaining-work) for the
+deployment and validation steps required for closure.
 
 ## V2 lattice transcript
 
@@ -132,9 +133,42 @@ stateless-path verifier for few-time signatures. Both paths have a stored-key
 verifier that authenticates the supplied bundle. Persist the advanced key
 after a stateful signing attempt according to the binding's contract.
 
+## SDK runtime activation
+
+Polkadot SDK commit `c2fd204d47` exposes opt-in v2 signing and verification
+through `HybridSignatureSchemeV2` for the four lattice suites. Existing
+hybrid `Pair` callers still sign and verify with v1.
+
+Each deployment must define an activation boundary. Starting at that boundary,
+sign new authorizations with v2 and require v2 for verification. Retain v1
+for historical verification of authorizations governed by pre-activation
+rules. Select the verifier from trusted runtime history. A failed v2 check
+must reject the authorization without retrying v1.
+
+## Verification on 2026-11-29
+
+The SDK manifest and lockfile at `c2fd204d47` both pin the reviewed library
+revision `bb395ac6471d`. The SDK's hybrid `Pair` implementation calls the
+unversioned `sign_deterministic` and `verify` methods.
+
+| Check | Result |
+|---|---|
+| Library QPA-05 regression tests, default features plus `vrf` | All 14 passed, covering lattice and stateful signatures, VRFs and rotation. The lattice tests confirmed v2 rejects mixed identities. |
+| V2 lattice regression tests in the audited `alloc,std,vrf` configuration and with all default features disabled | All 3 passed in each configuration. |
+| Signature bindings | The C ABI harness, all 6 Python signature-version cases and all 79 npm tests passed. |
+| SDK crypto primitives and Substrate wrappers | All 77 tests passed, including bidirectional library/SDK interoperability and cross-version rejection for all four lattice suites. Both crates built for `wasm32-unknown-unknown` with default features disabled and `--cfg substrate_runtime`. |
+
 ## Remaining work
 
-- Migrate SDK signature callers and define activation and historical verification
-  for each deployment. VRF binding APIs still use v1. Rotation remains a core Rust API.
-- Review the transcript and implementation, update interoperability vectors,
-  and run the complete release and cross-target validation before closure.
+- Define and implement the activation boundary in each deployment. Migrate
+  authorization signers and verifiers, including callers of the unversioned
+  bindings. Test the last pre-activation and first post-activation cases,
+  rejection of v1 for new authorizations, and verification of historical v1
+  data after activation.
+- Complete independent cryptographic and protocol review of the transcript
+  and implementation, update the published interoperability vectors and run
+  the full release and cross-target validation.
+
+Related integrations also retain legacy behavior. The external VRF bindings
+and the SDK's sr25519 VRF adapters use v1 (see QPA-06). V2 rotation is
+available through the core Rust API.

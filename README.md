@@ -475,6 +475,13 @@ ships to. The SHRINCS suites need `std`.
 
 The minimum supported Rust version is 1.95, set by `hashsigs-rs`.
 
+For x86-64 builds that resolve `curve25519-dalek` 4.1.3, use stable Rust
+or select the serial backend when building with nightly. To select it, add
+`--cfg curve25519_dalek_backend="serial"` to the consuming workspace's
+Rust compiler flags so it also applies to dependencies. The GitLab dependency
+check verifies the locked version and the native release backend before
+applying its exception. [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0620)
+
 ## Testing
 
 ```bash
