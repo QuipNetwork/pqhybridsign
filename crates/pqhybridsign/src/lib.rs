@@ -82,6 +82,9 @@ pub mod suite;
 // schnorrkel's VRF code or the ed25519 ECVRF.
 #[cfg(feature = "vrf")]
 pub mod vrf;
+/// Explicit identity-bound v2 VRF entry points for lattice suites.
+#[cfg(feature = "vrf")]
+pub mod vrf_v2;
 
 // Lattice suites EdMl44 through SrFn512, over `ed25519-zebra`, `schnorrkel`,
 // `fips204`, and `fn-dsa`. Always compiled.

@@ -39,6 +39,17 @@ pub struct SigningKey<'a, S> {
     suite: PhantomData<S>,
 }
 
+#[cfg(feature = "vrf")]
+impl<S> SigningKey<'_, S> {
+    pub(crate) fn secret(&self) -> &[u8] {
+        self.secret
+    }
+
+    pub(crate) fn commitment(&self) -> &[u8; 32] {
+        &self.commitment
+    }
+}
+
 fn checked_key<'a, S, C: PublicKeyFromSecret, P: PublicKeyFromSecret>(
     secret: &'a [u8],
     public: &[u8],

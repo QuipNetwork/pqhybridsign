@@ -1,9 +1,9 @@
 # QPA-05: composite identity binding
 
 This work is in progress. The v2 signing entry points are separate from the
-existing v1 APIs; the default APIs, bindings, SDK, rotation and VRFs have not
-been migrated. QPA-05 must not be considered resolved for those paths or for
-any deployment still accepting v1.
+existing v1 APIs; the default APIs, bindings, SDK, rotation and stateful VRFs
+have not been migrated. QPA-05 must not be considered resolved for those paths
+or for any deployment still accepting v1.
 
 ## V2 lattice transcript
 
@@ -48,11 +48,44 @@ the same journals and stateless budgets for the same key material; selecting
 v2 cannot reset either counter. Both v2 verification paths reject v1, and the
 existing v1 verification paths reject v2.
 
+## V2 lattice VRF
+
+The opt-in `vrf_v2` API covers fixed and delta lattice suites. With `label`
+and `key_commitment` defined above, it constructs the classical VRF input as:
+
+```text
+bound_input = SHA-256(
+    "pqhybridsign/hybrid-vrf-input/v2\0" ||
+    u64_be(len(label)) || label || key_commitment ||
+    u64_be(len(input)) || input
+)
+vrf_label = "pqhybridsign/hybrid-vrf/v2\0"
+```
+
+The existing classical VRF is evaluated with `vrf_label` and `bound_input`.
+The post-quantum signature binds its pre-output and `bound_input` using the
+existing `vrf::binding_message(vrf_label, bound_input, pre_output)` framing;
+that function retains its internal `pqhybridsign/hybrid-vrf/v1\0` hash
+domain, in addition to the explicitly supplied v2 label. Proof encoding is
+unchanged, so the surrounding protocol must select v1 or v2 explicitly. The
+signing API requires a validated v2 signing key and the verifier computes the
+commitment from the supplied complete public key. V1 and v2 proofs are not
+interchangeable.
+
+Output bytes still come from the verified classical VRF pre-output, not from
+the potentially grindable post-quantum signature. V2 changes the classical
+domain and input, so its outputs are incompatible with v1, and changing the
+post-quantum key changes the output even when the classical key is unchanged.
+Choosing among composite keys after the input is known can therefore provide
+additional output choices; consensus integrations must fix the complete key
+before the relevant input becomes predictable. Activation, historical proof
+verification and the key registration rules require protocol review. This
+construction also requires independent cryptographic review before deployment.
+
 ## Remaining work
 
-- Specify and implement v2 VRF and rotation behavior, including VRF output
-  compatibility. The v1 VRF also admits a new post-quantum binding over an
-  observed classical proof.
+- Specify and implement v2 stateful VRF and rotation behavior. The v1 VRF also
+  admits a new post-quantum binding over an observed classical proof.
 - Expose explicit version selection through the bindings and SDK, and decide
   activation and historical-verification rules for each deployment.
 - Review the transcript and implementation, update interoperability vectors,
