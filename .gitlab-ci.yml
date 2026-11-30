@@ -502,6 +502,21 @@ regenerate-v2-stateful-vectors:
         cmp "$expected/$file" "$generated/$file"
       done
 
+regenerate-v2-shrincs-vrf-vectors:
+  extends: regenerate-fixtures
+  script:
+    - |
+      set -euo pipefail
+      generated=$(mktemp -d)
+      trap 'rm -rf "$generated"' EXIT
+      PQHS_VECTOR_OUT_DIR="$generated" cargo test --locked -p pqhybridsign --release \
+        --no-default-features --features "vrf,$PROFILE" --test vrf_v2_vectors \
+        -- shrincs:: --include-ignored --test-threads=2
+      profile="shrincs-${PROFILE#profile-}"
+      for file in h5.json h6.json; do
+        cmp "crates/pqhybridsign/tests/vectors/vrf/v2/$profile/$file" "$generated/$profile/$file"
+      done
+
 # Single-profile by construction: pqhybridsign-wasm builds against one
 # SHRINCS profile, so unlike the matrix above there is one file to
 # regenerate, and it records which profile made it.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Deterministic H1–H4 interoperability vectors for the v2 hybrid VRF.
+//! Interoperability vectors for the v2 hybrid VRF.
 #![cfg(feature = "vrf")]
 #![allow(clippy::expect_used)]
 
@@ -13,17 +13,26 @@ use pqhybridsign::{
     vrf::{self, ClassicalVrf},
     vrf_v2, EdFn512, EdMl44, SrFn512, SrMl44,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+#[cfg(any(
+    feature = "profile-256s",
+    feature = "profile-256s-sha2",
+    feature = "profile-128s-q18",
+    feature = "profile-128s-q20"
+))]
+#[path = "vrf_v2_vectors/shrincs.rs"]
+mod shrincs;
 
 // Reuse the public H1–H4 signature-vector seed so consumers can compare the keys.
 const MASTER_SEED: [u8; 32] = [0x2a; 32];
 const INPUT: &[u8] = b"epoch-7/slot-42/randomness";
 const OUTPUT_CONTEXT: &[u8] = b"leadership-score";
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 struct Vector {
-    vrf_version: &'static str,
-    suite: &'static str,
+    vrf_version: String,
+    suite: String,
     label_hex: String,
     vrf_domain_hex: String,
     master_seed_hex: String,
@@ -51,8 +60,8 @@ impl Vector {
         let pre_output = &proof[..vrf::PRE_OUTPUT_LEN];
         let binding = vrf::binding_message(vrf_v2::VRF_DOMAIN_V2, &bound_input, pre_output);
         Self {
-            vrf_version: "v2",
-            suite,
+            vrf_version: "v2".into(),
+            suite: suite.into(),
             label_hex: hex::encode(label),
             vrf_domain_hex: hex::encode(vrf_v2::VRF_DOMAIN_V2),
             master_seed_hex: hex::encode(MASTER_SEED),
@@ -67,11 +76,11 @@ impl Vector {
             output_hex: hex::encode(output),
         }
     }
+}
 
-    fn json(&self) -> String {
-        let json = serde_json::to_string_pretty(self).expect("serialize VRF vector");
-        format!("{json}\n")
-    }
+fn vector_json(vector: &impl Serialize) -> String {
+    let json = serde_json::to_string_pretty(vector).expect("serialize VRF vector");
+    format!("{json}\n")
 }
 
 fn fixed<S: Suite>(name: &'static str) -> Vector
@@ -133,7 +142,7 @@ fn lattice_vrf_v2_matches_published_bytes() -> io::Result<()> {
     for (file, vector) in lattice_vectors() {
         let stored = fs::read_to_string(fixture_dir().join(file))?;
         assert!(
-            stored == vector.json(),
+            stored == vector_json(&vector),
             "{} VRF vector differs from {file}",
             vector.suite
         );
@@ -147,7 +156,7 @@ fn generate_lattice_vrf_v2_vectors() -> io::Result<()> {
     let directory = std::env::var_os("PQHS_VECTOR_OUT_DIR").map_or_else(fixture_dir, PathBuf::from);
     fs::create_dir_all(&directory)?;
     for (file, vector) in lattice_vectors() {
-        fs::write(directory.join(file), vector.json())?;
+        fs::write(directory.join(file), vector_json(&vector))?;
     }
     Ok(())
 }
