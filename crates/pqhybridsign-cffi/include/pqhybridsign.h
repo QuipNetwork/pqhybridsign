@@ -25,6 +25,14 @@
  * same signature encoding. SHRINCS uses the same leaf journal and stateless
  * budget across versions.
  *
+ * For hybrid VRFs, pass PQHS_VRF_V1 or PQHS_VRF_V2 to the _versioned
+ * functions for proving, verification and output derivation. Unversioned
+ * VRF functions use v1. The proof bytes carry no version. Select it from
+ * trusted protocol state. V2 binds the complete public key and changes the
+ * derived output. For ED-SH and SR-SH, use a trusted verify-form key or
+ * authenticate its SHRINCS bundle against the stored key before use. Both
+ * versions use the same dedicated VRF key and stateless budget.
+ *
  * --- Every entry point returns an error code ---
  *
  * `0` (PQHS_OK) is success. A nonzero return is one of the PQHS_ERR_*
@@ -388,6 +396,11 @@
 #define PQHS_ERR_INVALID_SIGNATURE_VERSION 103
 
 /**
+ * The VRF transcript selector is unknown.
+ */
+#define PQHS_ERR_INVALID_VRF_VERSION 104
+
+/**
  * Width in bytes of a master seed, everywhere one crosses this boundary:
  * [`pqhs_master_seed_from_mnemonic`]'s and [`pqhs_hybrid_leaf`]'s `out`,
  * [`pqhs_derive_hard_junction`]'s `parent` and `out`, and
@@ -446,6 +459,16 @@
  * in step with the library.
  */
 #define PQHS_BUDGET_KEY_LEN 32
+
+/**
+ * Original hybrid VRF transcript.
+ */
+#define PQHS_VRF_V1 1
+
+/**
+ * Hybrid VRF transcript bound to the complete composite public key.
+ */
+#define PQHS_VRF_V2 2
 
 /**
  * Width in bytes of the output [`pqhs_vrf_make_bytes`] writes.
@@ -2043,6 +2066,24 @@ int pqhs_vrf_prove(uint8_t suite,
                    size_t *proof_written);
 
 /**
+ * Version-selected counterpart of [`pqhs_vrf_prove`].
+ * Pass `PQHS_VRF_V1` or `PQHS_VRF_V2`. Other values return `PQHS_ERR_INVALID_VRF_VERSION`.
+ * On error, discard the proof buffer.
+ *
+ * # Safety
+ * The pointer, lifetime and aliasing requirements of [`pqhs_vrf_prove`] apply.
+ */
+int pqhs_vrf_prove_versioned(uint8_t version,
+                             uint8_t suite,
+                             const uint8_t *sk,
+                             size_t sk_len,
+                             const uint8_t *input,
+                             size_t input_len,
+                             uint8_t *proof_out,
+                             size_t proof_out_len,
+                             size_t *proof_written);
+
+/**
  * Evaluate the hybrid VRF for `suite` with a reproducible classical proof.
  * Writes the proof into `proof_out` and the number of bytes written into
  * `*proof_written`.
@@ -2066,6 +2107,24 @@ int pqhs_vrf_prove_deterministic(uint8_t suite,
                                  uint8_t *proof_out,
                                  size_t proof_out_len,
                                  size_t *proof_written);
+
+/**
+ * Version-selected counterpart of [`pqhs_vrf_prove_deterministic`].
+ * Pass `PQHS_VRF_V1` or `PQHS_VRF_V2`. Other values return `PQHS_ERR_INVALID_VRF_VERSION`.
+ * On error, discard the proof buffer.
+ *
+ * # Safety
+ * The pointer, lifetime and aliasing requirements of [`pqhs_vrf_prove_deterministic`] apply.
+ */
+int pqhs_vrf_prove_deterministic_versioned(uint8_t version,
+                                           uint8_t suite,
+                                           const uint8_t *sk,
+                                           size_t sk_len,
+                                           const uint8_t *input,
+                                           size_t input_len,
+                                           uint8_t *proof_out,
+                                           size_t proof_out_len,
+                                           size_t *proof_written);
 
 /**
  * Verify a hybrid VRF `proof` over `input` for `suite`, against `pk`.
@@ -2117,6 +2176,24 @@ int pqhs_vrf_verify(uint8_t suite,
                     bool *valid_out);
 
 /**
+ * Version-selected counterpart of [`pqhs_vrf_verify`].
+ * Pass `PQHS_VRF_V1` or `PQHS_VRF_V2`. Other values return `PQHS_ERR_INVALID_VRF_VERSION`.
+ * Writes false to a valid result pointer on error.
+ *
+ * # Safety
+ * The pointer, lifetime and aliasing requirements of [`pqhs_vrf_verify`] apply.
+ */
+int pqhs_vrf_verify_versioned(uint8_t version,
+                              uint8_t suite,
+                              const uint8_t *pk,
+                              size_t pk_len,
+                              const uint8_t *input,
+                              size_t input_len,
+                              const uint8_t *proof,
+                              size_t proof_len,
+                              bool *valid_out);
+
+/**
  * Derive `PQHS_VRF_OUTPUT_LEN` output bytes from a verified `proof`.
  *
  * This verifies the proof first, the same check [`pqhs_vrf_verify`] makes,
@@ -2164,6 +2241,27 @@ int pqhs_vrf_make_bytes(uint8_t suite,
                         size_t context_len,
                         uint8_t *out,
                         size_t out_len);
+
+/**
+ * Version-selected counterpart of [`pqhs_vrf_make_bytes`].
+ * Pass `PQHS_VRF_V1` or `PQHS_VRF_V2`. Other values return `PQHS_ERR_INVALID_VRF_VERSION`.
+ * Writes output bytes only after successful verification.
+ *
+ * # Safety
+ * The pointer, lifetime and aliasing requirements of [`pqhs_vrf_make_bytes`] apply.
+ */
+int pqhs_vrf_make_bytes_versioned(uint8_t version,
+                                  uint8_t suite,
+                                  const uint8_t *pk,
+                                  size_t pk_len,
+                                  const uint8_t *input,
+                                  size_t input_len,
+                                  const uint8_t *proof,
+                                  size_t proof_len,
+                                  const uint8_t *context,
+                                  size_t context_len,
+                                  uint8_t *out,
+                                  size_t out_len);
 
 /**
  * Derive a dedicated VRF key from `master` for `suite`, writing its public
@@ -2276,6 +2374,23 @@ int pqhs_vrf_prove_stateless(const PqhsVrfKey *key,
                              uint8_t *proof_out,
                              size_t proof_out_len,
                              size_t *proof_written);
+
+/**
+ * Version-selected counterpart of [`pqhs_vrf_prove_stateless`].
+ * Pass `PQHS_VRF_V1` or `PQHS_VRF_V2`. Other values return `PQHS_ERR_INVALID_VRF_VERSION`.
+ * An unknown version returns before either budget callback runs. Discard the proof buffer on error.
+ *
+ * # Safety
+ * The pointer, lifetime and aliasing requirements of [`pqhs_vrf_prove_stateless`] apply.
+ */
+int pqhs_vrf_prove_stateless_versioned(uint8_t version,
+                                       const PqhsVrfKey *key,
+                                       const PqhsStatelessBudget *budget,
+                                       const uint8_t *input,
+                                       size_t input_len,
+                                       uint8_t *proof_out,
+                                       size_t proof_out_len,
+                                       size_t *proof_written);
 
 #ifdef __cplusplus
 }  // extern "C"

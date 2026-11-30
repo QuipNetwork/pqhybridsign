@@ -56,10 +56,10 @@ pub use error::{
     PQHS_ERR_CONTEXT_TOO_LONG, PQHS_ERR_COUNTERS_DIVERGED, PQHS_ERR_DELTA_LENGTH_OUT_OF_RANGE,
     PQHS_ERR_GRIND_ABORT, PQHS_ERR_HD_INDEX_OUT_OF_RANGE, PQHS_ERR_HD_SEED_TOO_SHORT,
     PQHS_ERR_INVALID_MNEMONIC, PQHS_ERR_INVALID_PROOF, PQHS_ERR_INVALID_SIGNATURE_VERSION,
-    PQHS_ERR_INVALID_SUITE, PQHS_ERR_JOURNAL_FAILED, PQHS_ERR_JOURNAL_KEY_MISMATCH,
-    PQHS_ERR_LEAF_COUNT_OUT_OF_RANGE, PQHS_ERR_LEAVES_EXHAUSTED, PQHS_ERR_NULL_POINTER,
-    PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL, PQHS_ERR_PANIC, PQHS_ERR_SIGNING_FAILED,
-    PQHS_ERR_STATELESS_BUDGET_EXHAUSTED, PQHS_ERR_TRAILING_BYTES,
+    PQHS_ERR_INVALID_SUITE, PQHS_ERR_INVALID_VRF_VERSION, PQHS_ERR_JOURNAL_FAILED,
+    PQHS_ERR_JOURNAL_KEY_MISMATCH, PQHS_ERR_LEAF_COUNT_OUT_OF_RANGE, PQHS_ERR_LEAVES_EXHAUSTED,
+    PQHS_ERR_NULL_POINTER, PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL, PQHS_ERR_PANIC,
+    PQHS_ERR_SIGNING_FAILED, PQHS_ERR_STATELESS_BUDGET_EXHAUSTED, PQHS_ERR_TRAILING_BYTES,
     PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE, PQHS_OK,
 };
 pub use keygen::{pqhs_keygen_from_seed, pqhs_keygen_stateful_from_seed};
@@ -89,7 +89,9 @@ pub use stateful::{
     PqhsStatelessBudget, PQHS_BUDGET_KEY_LEN, PQHS_KEY_IDENTITY_LEN,
 };
 pub use vrf::{
-    pqhs_vrf_key_derive, pqhs_vrf_key_free, pqhs_vrf_make_bytes, pqhs_vrf_proof_len,
-    pqhs_vrf_prove, pqhs_vrf_prove_deterministic, pqhs_vrf_prove_stateless, pqhs_vrf_verify,
-    PqhsVrfKey, PQHS_VRF_OUTPUT_LEN,
+    pqhs_vrf_key_derive, pqhs_vrf_key_free, pqhs_vrf_make_bytes, pqhs_vrf_make_bytes_versioned,
+    pqhs_vrf_proof_len, pqhs_vrf_prove, pqhs_vrf_prove_deterministic,
+    pqhs_vrf_prove_deterministic_versioned, pqhs_vrf_prove_stateless,
+    pqhs_vrf_prove_stateless_versioned, pqhs_vrf_prove_versioned, pqhs_vrf_verify,
+    pqhs_vrf_verify_versioned, PqhsVrfKey, PQHS_VRF_OUTPUT_LEN, PQHS_VRF_V1, PQHS_VRF_V2,
 };

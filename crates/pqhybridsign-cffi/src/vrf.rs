@@ -5,12 +5,25 @@ use std::os::raw::c_int;
 
 use rand_core::OsRng;
 
-use pqhybridsign_abi::{VrfStatelessKey, VRF_OUTPUT_LEN};
+use pqhybridsign_abi::{VrfStatelessKey, VrfVersion, VRF_OUTPUT_LEN};
 
 use crate::error::{code_of, PQHS_ERR_BAD_LENGTH, PQHS_ERR_NULL_POINTER, PQHS_OK};
 use crate::ffi::{borrow_slice, borrow_slice_mut, guard, guard_infallible, write_out};
 use crate::stateful::{FfiBudget, PqhsStatelessBudget};
 use crate::suite::suite_from_code;
+
+/// Original hybrid VRF transcript.
+pub const PQHS_VRF_V1: u8 = 1;
+/// Hybrid VRF transcript bound to the complete composite public key.
+pub const PQHS_VRF_V2: u8 = 2;
+
+fn vrf_version_from_code(code: u8) -> Result<VrfVersion, c_int> {
+    match code {
+        PQHS_VRF_V1 => Ok(VrfVersion::V1),
+        PQHS_VRF_V2 => Ok(VrfVersion::V2),
+        _ => Err(crate::error::PQHS_ERR_INVALID_VRF_VERSION),
+    }
+}
 
 /// Width in bytes of the output [`pqhs_vrf_make_bytes`] writes.
 ///
@@ -88,7 +101,45 @@ pub unsafe extern "C" fn pqhs_vrf_prove(
     proof_out_len: usize,
     proof_written: *mut usize,
 ) -> c_int {
+    // SAFETY: the versioned call has the same pointer and lifetime requirements.
+    unsafe {
+        pqhs_vrf_prove_versioned(
+            PQHS_VRF_V1,
+            suite,
+            sk,
+            sk_len,
+            input,
+            input_len,
+            proof_out,
+            proof_out_len,
+            proof_written,
+        )
+    }
+}
+
+/// Version-selected counterpart of [`pqhs_vrf_prove`].
+/// Pass `PQHS_VRF_V1` or `PQHS_VRF_V2`. Other values return `PQHS_ERR_INVALID_VRF_VERSION`.
+/// On error, discard the proof buffer.
+///
+/// # Safety
+/// The pointer, lifetime and aliasing requirements of [`pqhs_vrf_prove`] apply.
+#[no_mangle]
+pub unsafe extern "C" fn pqhs_vrf_prove_versioned(
+    version: u8,
+    suite: u8,
+    sk: *const u8,
+    sk_len: usize,
+    input: *const u8,
+    input_len: usize,
+    proof_out: *mut u8,
+    proof_out_len: usize,
+    proof_written: *mut usize,
+) -> c_int {
     guard(move || {
+        let version = match vrf_version_from_code(version) {
+            Ok(version) => version,
+            Err(error) => return error,
+        };
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -111,7 +162,7 @@ pub unsafe extern "C" fn pqhs_vrf_prove(
             Ok(s) => s,
             Err(e) => return e,
         };
-        match pqhybridsign_abi::vrf_prove(suite, sk, input, &mut OsRng, proof_out) {
+        match version.prove(suite, sk, input, &mut OsRng, proof_out) {
             Ok(n) => match unsafe { write_out(proof_written, n) } {
                 Ok(()) => PQHS_OK,
                 Err(e) => e,
@@ -146,7 +197,45 @@ pub unsafe extern "C" fn pqhs_vrf_prove_deterministic(
     proof_out_len: usize,
     proof_written: *mut usize,
 ) -> c_int {
+    // SAFETY: the versioned call has the same pointer and lifetime requirements.
+    unsafe {
+        pqhs_vrf_prove_deterministic_versioned(
+            PQHS_VRF_V1,
+            suite,
+            sk,
+            sk_len,
+            input,
+            input_len,
+            proof_out,
+            proof_out_len,
+            proof_written,
+        )
+    }
+}
+
+/// Version-selected counterpart of [`pqhs_vrf_prove_deterministic`].
+/// Pass `PQHS_VRF_V1` or `PQHS_VRF_V2`. Other values return `PQHS_ERR_INVALID_VRF_VERSION`.
+/// On error, discard the proof buffer.
+///
+/// # Safety
+/// The pointer, lifetime and aliasing requirements of [`pqhs_vrf_prove_deterministic`] apply.
+#[no_mangle]
+pub unsafe extern "C" fn pqhs_vrf_prove_deterministic_versioned(
+    version: u8,
+    suite: u8,
+    sk: *const u8,
+    sk_len: usize,
+    input: *const u8,
+    input_len: usize,
+    proof_out: *mut u8,
+    proof_out_len: usize,
+    proof_written: *mut usize,
+) -> c_int {
     guard(move || {
+        let version = match vrf_version_from_code(version) {
+            Ok(version) => version,
+            Err(error) => return error,
+        };
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -166,7 +255,7 @@ pub unsafe extern "C" fn pqhs_vrf_prove_deterministic(
             Ok(s) => s,
             Err(e) => return e,
         };
-        match pqhybridsign_abi::vrf_prove_deterministic(suite, sk, input, proof_out) {
+        match version.prove_deterministic(suite, sk, input, proof_out) {
             Ok(n) => match unsafe { write_out(proof_written, n) } {
                 Ok(()) => PQHS_OK,
                 Err(e) => e,
@@ -225,6 +314,40 @@ pub unsafe extern "C" fn pqhs_vrf_verify(
     proof_len: usize,
     valid_out: *mut bool,
 ) -> c_int {
+    // SAFETY: the versioned call has the same pointer and lifetime requirements.
+    unsafe {
+        pqhs_vrf_verify_versioned(
+            PQHS_VRF_V1,
+            suite,
+            pk,
+            pk_len,
+            input,
+            input_len,
+            proof,
+            proof_len,
+            valid_out,
+        )
+    }
+}
+
+/// Version-selected counterpart of [`pqhs_vrf_verify`].
+/// Pass `PQHS_VRF_V1` or `PQHS_VRF_V2`. Other values return `PQHS_ERR_INVALID_VRF_VERSION`.
+/// Writes false to a valid result pointer on error.
+///
+/// # Safety
+/// The pointer, lifetime and aliasing requirements of [`pqhs_vrf_verify`] apply.
+#[no_mangle]
+pub unsafe extern "C" fn pqhs_vrf_verify_versioned(
+    version: u8,
+    suite: u8,
+    pk: *const u8,
+    pk_len: usize,
+    input: *const u8,
+    input_len: usize,
+    proof: *const u8,
+    proof_len: usize,
+    valid_out: *mut bool,
+) -> c_int {
     guard(move || {
         if valid_out.is_null() {
             return PQHS_ERR_NULL_POINTER;
@@ -232,6 +355,10 @@ pub unsafe extern "C" fn pqhs_vrf_verify(
         if let Err(e) = unsafe { write_out(valid_out, false) } {
             return e;
         }
+        let version = match vrf_version_from_code(version) {
+            Ok(version) => version,
+            Err(error) => return error,
+        };
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -248,7 +375,7 @@ pub unsafe extern "C" fn pqhs_vrf_verify(
             Ok(s) => s,
             Err(e) => return e,
         };
-        let valid = pqhybridsign_abi::vrf_verify(suite, pk, input, proof);
+        let valid = version.verify(suite, pk, input, proof);
         match unsafe { write_out(valid_out, valid) } {
             Ok(()) => PQHS_OK,
             Err(e) => e,
@@ -305,7 +432,51 @@ pub unsafe extern "C" fn pqhs_vrf_make_bytes(
     out: *mut u8,
     out_len: usize,
 ) -> c_int {
+    // SAFETY: the versioned call has the same pointer and lifetime requirements.
+    unsafe {
+        pqhs_vrf_make_bytes_versioned(
+            PQHS_VRF_V1,
+            suite,
+            pk,
+            pk_len,
+            input,
+            input_len,
+            proof,
+            proof_len,
+            context,
+            context_len,
+            out,
+            out_len,
+        )
+    }
+}
+
+/// Version-selected counterpart of [`pqhs_vrf_make_bytes`].
+/// Pass `PQHS_VRF_V1` or `PQHS_VRF_V2`. Other values return `PQHS_ERR_INVALID_VRF_VERSION`.
+/// Writes output bytes only after successful verification.
+///
+/// # Safety
+/// The pointer, lifetime and aliasing requirements of [`pqhs_vrf_make_bytes`] apply.
+#[no_mangle]
+pub unsafe extern "C" fn pqhs_vrf_make_bytes_versioned(
+    version: u8,
+    suite: u8,
+    pk: *const u8,
+    pk_len: usize,
+    input: *const u8,
+    input_len: usize,
+    proof: *const u8,
+    proof_len: usize,
+    context: *const u8,
+    context_len: usize,
+    out: *mut u8,
+    out_len: usize,
+) -> c_int {
     guard(move || {
+        let version = match vrf_version_from_code(version) {
+            Ok(version) => version,
+            Err(error) => return error,
+        };
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -334,7 +505,7 @@ pub unsafe extern "C" fn pqhs_vrf_make_bytes(
             Ok(a) => a,
             Err(_) => return PQHS_ERR_BAD_LENGTH,
         };
-        match pqhybridsign_abi::vrf_make_bytes(suite, pk, input, proof, context, out) {
+        match version.make_bytes(suite, pk, input, proof, context, out) {
             Ok(()) => PQHS_OK,
             Err(e) => code_of(e),
         }
@@ -547,7 +718,43 @@ pub unsafe extern "C" fn pqhs_vrf_prove_stateless(
     proof_out_len: usize,
     proof_written: *mut usize,
 ) -> c_int {
+    // SAFETY: the versioned call has the same pointer and lifetime requirements.
+    unsafe {
+        pqhs_vrf_prove_stateless_versioned(
+            PQHS_VRF_V1,
+            key,
+            budget,
+            input,
+            input_len,
+            proof_out,
+            proof_out_len,
+            proof_written,
+        )
+    }
+}
+
+/// Version-selected counterpart of [`pqhs_vrf_prove_stateless`].
+/// Pass `PQHS_VRF_V1` or `PQHS_VRF_V2`. Other values return `PQHS_ERR_INVALID_VRF_VERSION`.
+/// An unknown version returns before either budget callback runs. Discard the proof buffer on error.
+///
+/// # Safety
+/// The pointer, lifetime and aliasing requirements of [`pqhs_vrf_prove_stateless`] apply.
+#[no_mangle]
+pub unsafe extern "C" fn pqhs_vrf_prove_stateless_versioned(
+    version: u8,
+    key: *const PqhsVrfKey,
+    budget: *const PqhsStatelessBudget,
+    input: *const u8,
+    input_len: usize,
+    proof_out: *mut u8,
+    proof_out_len: usize,
+    proof_written: *mut usize,
+) -> c_int {
     guard(move || {
+        let version = match vrf_version_from_code(version) {
+            Ok(version) => version,
+            Err(error) => return error,
+        };
         if key.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
@@ -579,7 +786,7 @@ pub unsafe extern "C" fn pqhs_vrf_prove_stateless(
         // SAFETY: `key` is non-null, checked above; the caller guarantees
         // it is a live handle from [`pqhs_vrf_key_derive`].
         let key_ref = unsafe { &*key };
-        match pqhybridsign_abi::vrf_prove_stateless(
+        match version.prove_stateless(
             &key_ref.inner,
             &mut ffi_budget,
             input,
@@ -628,6 +835,38 @@ mod tests {
         };
         assert_eq!(rc, PQHS_OK);
         (sk, pk)
+    }
+
+    #[test]
+    fn c_version_codes_produce_the_shared_abi_proof_bytes() {
+        let suite = pqhybridsign_abi::Suite::EdMl44;
+        let (sk, _) = ed_ml44_keypair();
+        let capacity = pqhybridsign_abi::vrf_proof_len(suite).unwrap();
+        for (code, version) in [(1, VrfVersion::V1), (2, VrfVersion::V2)] {
+            let mut expected = vec![0; capacity];
+            let expected_len = version
+                .prove_deterministic(suite, &sk, INPUT, &mut expected)
+                .unwrap();
+            let mut proof = vec![0; capacity];
+            let mut written = 0;
+            // SAFETY: each pointer refers to a distinct live buffer of the supplied length.
+            let rc = unsafe {
+                pqhs_vrf_prove_deterministic_versioned(
+                    code,
+                    suite.code(),
+                    sk.as_ptr(),
+                    sk.len(),
+                    INPUT.as_ptr(),
+                    INPUT.len(),
+                    proof.as_mut_ptr(),
+                    proof.len(),
+                    &mut written,
+                )
+            };
+            assert_eq!(rc, PQHS_OK);
+            assert_eq!(written, expected_len);
+            assert_eq!(proof[..written], expected[..expected_len]);
+        }
     }
 
     #[test]

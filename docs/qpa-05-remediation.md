@@ -250,6 +250,6 @@ that SDK commit.
 - Complete independent cryptographic and protocol review of the transcript
   and implementation. Validate activation on each remaining runtime target.
 
-Related integrations also retain legacy behavior. The external VRF bindings
-and the SDK's sr25519 VRF adapters use v1 (see QPA-06). V2 rotation is
-available through the core Rust API.
+The C binding exposes v2 VRFs through its versioned functions. Unversioned
+VRF binding calls and the SDK's sr25519 VRF adapters use v1 (see QPA-06).
+V2 rotation is available through the core Rust API.
