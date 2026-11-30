@@ -35,6 +35,9 @@
 //! to bytes, so a binding must hold it. [`VrfStatelessKey`] is that
 //! holder, built the same way [`crate::StatefulKeyHandle`] is.
 
+mod version;
+pub use version::VrfVersion;
+
 use pqhybridsign::budget::StatelessBudgetStore;
 use pqhybridsign::shrincs::{EdSh, SrSh};
 use pqhybridsign::stateful_composite::SecretKey;
@@ -490,7 +493,7 @@ where
 mod tests {
     use super::*;
     use crate::{keygen_from_seed, public_key_len, secret_key_len, AbiError, Suite};
-    use pqhybridsign::component::ClassicalScheme;
+    use pqhybridsign::{component::ClassicalScheme, vrf_v2};
     use pqhybridsign_test_support::MemoryBudget;
     use rand_core::OsRng;
 
@@ -505,6 +508,137 @@ mod tests {
         let mut pk = vec![0u8; public_key_len(suite)];
         keygen_from_seed(suite, &[11u8; 32], &mut sk, &mut pk).unwrap();
         (sk, pk)
+    }
+
+    fn assert_invalid_proof(
+        version: VrfVersion,
+        suite: Suite,
+        pk: &[u8],
+        input: &[u8],
+        proof: &[u8],
+    ) {
+        assert!(!version.verify(suite, pk, input, proof));
+        let mut out = [0xa5; VRF_OUTPUT_LEN];
+        assert_eq!(
+            version.make_bytes(suite, pk, input, proof, OUT_CTX, &mut out),
+            Err(AbiError::InvalidProof)
+        );
+        assert_eq!(out, [0xa5; VRF_OUTPUT_LEN]);
+    }
+
+    fn check_versioned_proofs(suite: Suite, pk: &[u8], v1: &[u8], v2: &[u8]) {
+        assert!(vrf_verify(suite, pk, INPUT, v1));
+        assert!(!vrf_verify(suite, pk, INPUT, v2));
+        let mut legacy = [0; VRF_OUTPUT_LEN];
+        vrf_make_bytes(suite, pk, INPUT, v1, OUT_CTX, &mut legacy).unwrap();
+
+        for (version, valid, other) in [(VrfVersion::V1, v1, v2), (VrfVersion::V2, v2, v1)] {
+            assert!(version.verify(suite, pk, INPUT, valid));
+            let mut out = [0; VRF_OUTPUT_LEN];
+            version
+                .make_bytes(suite, pk, INPUT, valid, OUT_CTX, &mut out)
+                .unwrap();
+            match version {
+                VrfVersion::V1 => assert_eq!(out, legacy),
+                VrfVersion::V2 => assert_ne!(out, legacy),
+            }
+            assert_invalid_proof(version, suite, pk, INPUT, other);
+            assert_invalid_proof(version, suite, pk, OTHER, valid);
+        }
+    }
+
+    #[test]
+    fn versioned_lattice_proofs_select_the_requested_transcript() {
+        for suite in STATELESS {
+            let (sk, pk) = keypair(suite);
+            let mut v1 = vec![0; vrf_proof_len(suite).unwrap()];
+            let mut v2 = v1.clone();
+            let mut randomized = v1.clone();
+            let n1 = VrfVersion::V1
+                .prove_deterministic(suite, &sk, INPUT, &mut v1)
+                .unwrap();
+            let n2 = VrfVersion::V2
+                .prove_deterministic(suite, &sk, INPUT, &mut v2)
+                .unwrap();
+            check_versioned_proofs(suite, &pk, &v1[..n1], &v2[..n2]);
+            let mut other_pk = vec![0; public_key_len(suite)];
+            keygen_from_seed(
+                suite,
+                &[12; 32],
+                &mut vec![0; secret_key_len(suite)],
+                &mut other_pk,
+            )
+            .unwrap();
+            assert_invalid_proof(VrfVersion::V2, suite, &other_pk, INPUT, &v2[..n2]);
+
+            let n = VrfVersion::V2
+                .prove(suite, &sk, INPUT, &mut OsRng, &mut randomized)
+                .unwrap();
+            let mut output = [0; VRF_OUTPUT_LEN];
+            VrfVersion::V2
+                .make_bytes(suite, &pk, INPUT, &randomized[..n], OUT_CTX, &mut output)
+                .unwrap();
+            // The typed core API must accept the ABI proof and derive the same
+            // bytes, even when the prover uses different proof randomness.
+            let proof = &v2[..n2];
+            let expected: [u8; VRF_OUTPUT_LEN] = match suite {
+                Suite::EdMl44 => vrf_v2::make_bytes_fixed::<EdMl44, _>(&pk, INPUT, proof, OUT_CTX),
+                Suite::SrMl44 => vrf_v2::make_bytes_fixed::<SrMl44, _>(&pk, INPUT, proof, OUT_CTX),
+                Suite::EdFn512 => {
+                    vrf_v2::make_bytes_delta::<EdFn512, _>(&pk, INPUT, proof, OUT_CTX)
+                }
+                Suite::SrFn512 => {
+                    vrf_v2::make_bytes_delta::<SrFn512, _>(&pk, INPUT, proof, OUT_CTX)
+                }
+                Suite::EdSh | Suite::SrSh => unreachable!(),
+            }
+            .unwrap();
+            assert_eq!(output, expected);
+        }
+    }
+
+    #[test]
+    fn v2_lattice_provers_refuse_stateful_suites() {
+        for suite in [Suite::EdSh, Suite::SrSh] {
+            assert_eq!(
+                VrfVersion::V2.prove(suite, &[], INPUT, &mut OsRng, &mut []),
+                Err(AbiError::WrongEntryPointForSuite)
+            );
+            assert_eq!(
+                VrfVersion::V2.prove_deterministic(suite, &[], INPUT, &mut []),
+                Err(AbiError::WrongEntryPointForSuite)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "derive_stateless_key runs keygen; 47s at 128s"]
+    fn versioned_stateless_proofs_share_the_dedicated_key_budget() {
+        use pqhybridsign::{component::PqStatefulScheme, shrincs::ShrincsScheme};
+        for suite in [Suite::EdSh, Suite::SrSh] {
+            let mut pk = vec![0; public_key_len(suite)];
+            let key = VrfStatelessKey::derive(suite, &[13; 32], &mut pk).unwrap();
+            let bundle = &pk[pk.len() - ShrincsScheme::VERIFY_KEY_LEN..];
+            let material = ShrincsScheme::stateless_key_material(bundle).unwrap();
+            let budget_key = crate::BudgetKey::from_material(material);
+            let mut budget = MemoryBudget::default();
+            let mut v1 = vec![0; vrf_proof_len(suite).unwrap()];
+            let mut v2 = v1.clone();
+            let n1 = VrfVersion::V1
+                .prove_stateless(&key, &mut budget, INPUT, &mut OsRng, &mut v1)
+                .unwrap();
+            assert_eq!(budget.consumed(&budget_key).unwrap(), Some(1));
+            let n2 = VrfVersion::V2
+                .prove_stateless(&key, &mut budget, INPUT, &mut OsRng, &mut v2)
+                .unwrap();
+            assert_eq!(budget.consumed(&budget_key).unwrap(), Some(2));
+            check_versioned_proofs(suite, &pk, &v1[..n1], &v2[..n2]);
+            let mut spent = MemoryBudget::exhausted();
+            assert_eq!(
+                VrfVersion::V2.prove_stateless(&key, &mut spent, INPUT, &mut OsRng, &mut v2),
+                Err(AbiError::StatelessBudgetExhausted)
+            );
+        }
     }
 
     #[test]

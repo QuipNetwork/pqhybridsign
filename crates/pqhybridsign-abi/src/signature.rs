@@ -20,7 +20,7 @@ pub enum SignatureVersion {
     V2,
 }
 
-enum LatticeKey<'a> {
+pub(crate) enum LatticeKey<'a> {
     EdMl44(SigningKey<'a, EdMl44>),
     SrMl44(SigningKey<'a, SrMl44>),
     EdFn512(SigningKey<'a, EdFn512>),
@@ -28,7 +28,7 @@ enum LatticeKey<'a> {
 }
 
 impl<'a> LatticeKey<'a> {
-    fn derive(suite: Suite, sk: &'a [u8]) -> Result<Self, AbiError> {
+    pub(crate) fn derive(suite: Suite, sk: &'a [u8]) -> Result<Self, AbiError> {
         let mut public = vec![0; crate::public_key_len(suite)];
         Ok(match suite {
             Suite::EdMl44 => Self::EdMl44(composite_v2::fixed_signing_key_from_secret(

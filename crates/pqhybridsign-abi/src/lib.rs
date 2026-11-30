@@ -38,6 +38,13 @@ Select [`SignatureVersion::V2`] for identity-bound signatures. Both versions
 use the same keys, signature encodings, leaf journals and stateless budgets.
 Choose the verifier from protocol state. The unversioned functions use v1.
 
+# VRF versions
+
+Select [`VrfVersion::V2`] for proofs bound to the complete composite public
+key. The protocol selects the VRF version independently of the ordinary
+signature version. Both proving and verified output derivation must use that
+selection. Unversioned VRF functions use v1.
+
 # Sizes first
 
 [`public_key_len`], [`secret_key_len`] and [`signature_len`] exist because
@@ -105,7 +112,7 @@ pub use suite::Suite;
 pub use verify::verify;
 pub use vrf::{
     vrf_make_bytes, vrf_proof_len, vrf_prove, vrf_prove_deterministic, vrf_prove_stateless,
-    vrf_verify, VrfStatelessKey, VRF_OUTPUT_LEN,
+    vrf_verify, VrfStatelessKey, VrfVersion, VRF_OUTPUT_LEN,
 };
 
 /// Re-exported so a caller can implement [`LeafJournal`] for
