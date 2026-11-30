@@ -14,72 +14,133 @@
 )]
 // Generator for the checked-in golden vectors. These tests are ignored by
 // default: run them explicitly and capture the output into
-// tests/vectors/*.json only when a format change is intended.
+// tests/vectors/*.json only when a format change is intended. The v2
+// generator writes its four JSON files directly into tests/vectors/v2/.
 #[path = "support/mod.rs"]
 mod support;
 
 use pqhybridsign::classical::Ed25519;
 use pqhybridsign::composite::{keypair_from_seed, sign_deterministic};
 use pqhybridsign::{
-    component::ClassicalScheme,
-    composite_delta,
+    component::{ClassicalScheme, PublicKeyFromSecret},
+    composite_delta, composite_v2,
     suite::{DeltaSuite, Suite},
 };
 use pqhybridsign::{EdFn512, EdMl44, SrFn512, SrMl44};
 use support::{strict, weak_classical_forgery};
 
+const MASTER_SEED: [u8; 32] = [0x2a; 32];
+const CTX: &[u8] = b"quip-testnet";
+const MSG: &[u8] = b"golden vector";
+const NONCE: &[u8] = b"nonce-0";
+
 fn emit<S: Suite>(name: &str) {
-    let master = [0x2au8; 32];
-    let (ctx, msg, nonce) = (
-        b"quip-testnet".as_slice(),
-        b"golden vector".as_slice(),
-        b"nonce-0".as_slice(),
-    );
     let mut sk = vec![0u8; S::SECRET_KEY_LEN];
     let mut pk = vec![0u8; S::PUBLIC_KEY_LEN];
-    keypair_from_seed::<S>(&master, &mut sk, &mut pk).expect("keygen");
+    keypair_from_seed::<S>(&MASTER_SEED, &mut sk, &mut pk).expect("keygen");
     let mut sig = vec![0u8; S::SIGNATURE_LEN];
-    sign_deterministic::<S>(&sk, msg, ctx, nonce, &mut sig).expect("sign");
-    println!("{{");
-    println!("  \"suite\": \"{name}\",");
-    println!("  \"label_hex\": \"{}\",", hex::encode(S::LABEL));
-    println!("  \"hkdf_info_includes_label_null_byte\": true,");
-    println!("  \"master_seed_hex\": \"{}\",", hex::encode(master));
-    println!("  \"ctx_hex\": \"{}\",", hex::encode(ctx));
-    println!("  \"msg_hex\": \"{}\",", hex::encode(msg));
-    println!("  \"nonce_hex\": \"{}\",", hex::encode(nonce));
-    println!("  \"public_key_hex\": \"{}\",", hex::encode(&pk));
-    println!("  \"signature_hex\": \"{}\"", hex::encode(&sig));
-    println!("}}");
+    sign_deterministic::<S>(&sk, MSG, CTX, NONCE, &mut sig).expect("sign");
+    println!("{}", vector_json(name, S::LABEL, &pk, &sig, None));
 }
 
 /// Same shape as [`emit`], for a [`DeltaSuite`] (EdFn512, SrFn512), whose signature
 /// length is not known ahead of signing.
 fn emit_delta<S: DeltaSuite>(name: &str) {
-    let master = [0x2au8; 32];
-    let (ctx, msg, nonce) = (
-        b"quip-testnet".as_slice(),
-        b"golden vector".as_slice(),
-        b"nonce-0".as_slice(),
-    );
     let mut sk = vec![0u8; S::SECRET_KEY_LEN];
     let mut pk = vec![0u8; S::PUBLIC_KEY_LEN];
-    composite_delta::keypair_from_seed::<S>(&master, &mut sk, &mut pk).expect("keygen");
+    composite_delta::keypair_from_seed::<S>(&MASTER_SEED, &mut sk, &mut pk).expect("keygen");
     let mut sig = vec![0u8; S::MAX_SIGNATURE_LEN];
     let written =
-        composite_delta::sign_deterministic::<S>(&sk, msg, ctx, nonce, &mut sig).expect("sign");
-    sig.truncate(written);
-    println!("{{");
-    println!("  \"suite\": \"{name}\",");
-    println!("  \"label_hex\": \"{}\",", hex::encode(S::LABEL));
-    println!("  \"hkdf_info_includes_label_null_byte\": true,");
-    println!("  \"master_seed_hex\": \"{}\",", hex::encode(master));
-    println!("  \"ctx_hex\": \"{}\",", hex::encode(ctx));
-    println!("  \"msg_hex\": \"{}\",", hex::encode(msg));
-    println!("  \"nonce_hex\": \"{}\",", hex::encode(nonce));
-    println!("  \"public_key_hex\": \"{}\",", hex::encode(&pk));
-    println!("  \"signature_hex\": \"{}\"", hex::encode(&sig));
-    println!("}}");
+        composite_delta::sign_deterministic::<S>(&sk, MSG, CTX, NONCE, &mut sig).expect("sign");
+    println!(
+        "{}",
+        vector_json(name, S::LABEL, &pk, &sig[..written], None)
+    );
+}
+
+#[derive(serde::Serialize)]
+struct LatticeVector<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signature_version: Option<&'a str>,
+    suite: &'a str,
+    label_hex: String,
+    hkdf_info_includes_label_null_byte: bool,
+    master_seed_hex: String,
+    ctx_hex: String,
+    msg_hex: String,
+    nonce_hex: String,
+    public_key_hex: String,
+    signature_hex: String,
+}
+
+fn vector_json(name: &str, label: &[u8], pk: &[u8], sig: &[u8], version: Option<&str>) -> String {
+    serde_json::to_string_pretty(&LatticeVector {
+        signature_version: version,
+        suite: name,
+        label_hex: hex::encode(label),
+        hkdf_info_includes_label_null_byte: true,
+        master_seed_hex: hex::encode(MASTER_SEED),
+        ctx_hex: hex::encode(CTX),
+        msg_hex: hex::encode(MSG),
+        nonce_hex: hex::encode(NONCE),
+        public_key_hex: hex::encode(pk),
+        signature_hex: hex::encode(sig),
+    })
+    .expect("serialize lattice vector")
+}
+
+fn fixed_v2<S: Suite>(name: &str) -> String
+where
+    S::Classical: PublicKeyFromSecret,
+    S::Pq: PublicKeyFromSecret,
+{
+    let mut sk = vec![0; S::SECRET_KEY_LEN];
+    let mut pk = vec![0; S::PUBLIC_KEY_LEN];
+    keypair_from_seed::<S>(&MASTER_SEED, &mut sk, &mut pk).expect("keygen");
+    let mut scratch = vec![0; S::PUBLIC_KEY_LEN];
+    let key = composite_v2::fixed_signing_key::<S>(&sk, &pk, &mut scratch).expect("validate key");
+    let mut sig = vec![0; S::SIGNATURE_LEN];
+    composite_v2::sign_fixed(&key, MSG, CTX, NONCE, &mut sig).expect("v2 signing");
+    assert!(composite_v2::verify_fixed::<S>(&pk, MSG, CTX, &sig));
+    vector_json(name, S::LABEL, &pk, &sig, Some("v2"))
+}
+
+fn delta_v2<S: DeltaSuite>(name: &str) -> String
+where
+    S::Classical: PublicKeyFromSecret,
+    S::Pq: PublicKeyFromSecret,
+{
+    let mut sk = vec![0; S::SECRET_KEY_LEN];
+    let mut pk = vec![0; S::PUBLIC_KEY_LEN];
+    composite_delta::keypair_from_seed::<S>(&MASTER_SEED, &mut sk, &mut pk).expect("keygen");
+    let mut scratch = vec![0; S::PUBLIC_KEY_LEN];
+    let key = composite_v2::delta_signing_key::<S>(&sk, &pk, &mut scratch).expect("validate key");
+    let mut sig = vec![0; S::MAX_SIGNATURE_LEN];
+    let written = composite_v2::sign_delta(&key, MSG, CTX, NONCE, &mut sig).expect("v2 signing");
+    let signature = &sig[..written];
+    assert!(composite_v2::verify_delta::<S>(&pk, MSG, CTX, signature));
+    vector_json(name, S::LABEL, &pk, signature, Some("v2"))
+}
+
+/// Regenerate from the repository root with
+/// `cargo test --locked -p pqhybridsign --test generate_vectors -- --ignored --exact generate_v2_lattice_vectors`.
+#[test]
+#[ignore = "generator, writes the four H1–H4 v2 fixtures"]
+fn generate_v2_lattice_vectors() -> std::io::Result<()> {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/v2");
+    let vectors = [
+        ("h1.json", fixed_v2::<EdMl44>("ED-ML-44")),
+        ("h2.json", delta_v2::<EdFn512>("ED-FN-512")),
+        ("h3.json", fixed_v2::<SrMl44>("SR-ML-44")),
+        ("h4.json", delta_v2::<SrFn512>("SR-FN-512")),
+    ];
+    std::fs::create_dir_all(&directory)?;
+    for (file, json) in vectors {
+        let path = directory.join(file);
+        std::fs::write(&path, format!("{json}\n"))?;
+        eprintln!("wrote {}", path.display());
+    }
+    Ok(())
 }
 
 #[test]
