@@ -23,7 +23,7 @@ use pqhybridsign::classical::Ed25519;
 use pqhybridsign::composite::{keypair_from_seed, sign_deterministic};
 use pqhybridsign::{
     component::{ClassicalScheme, PublicKeyFromSecret},
-    composite_delta, composite_v2,
+    composite_delta, composite_v2, message,
     suite::{DeltaSuite, Suite},
 };
 use pqhybridsign::{EdFn512, EdMl44, SrFn512, SrMl44};
@@ -59,9 +59,16 @@ fn emit_delta<S: DeltaSuite>(name: &str) {
 }
 
 #[derive(serde::Serialize)]
+struct V2Transcript {
+    signature_version: &'static str,
+    key_commitment_hex: String,
+    transcript_hex: String,
+}
+
+#[derive(serde::Serialize)]
 struct LatticeVector<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    signature_version: Option<&'a str>,
+    #[serde(flatten)]
+    v2: Option<V2Transcript>,
     suite: &'a str,
     label_hex: String,
     hkdf_info_includes_label_null_byte: bool,
@@ -73,9 +80,15 @@ struct LatticeVector<'a> {
     signature_hex: String,
 }
 
-fn vector_json(name: &str, label: &[u8], pk: &[u8], sig: &[u8], version: Option<&str>) -> String {
+fn vector_json(
+    name: &str,
+    label: &[u8],
+    pk: &[u8],
+    sig: &[u8],
+    v2: Option<V2Transcript>,
+) -> String {
     serde_json::to_string_pretty(&LatticeVector {
-        signature_version: version,
+        v2,
         suite: name,
         label_hex: hex::encode(label),
         hkdf_info_includes_label_null_byte: true,
@@ -87,6 +100,21 @@ fn vector_json(name: &str, label: &[u8], pk: &[u8], sig: &[u8], version: Option<
         signature_hex: hex::encode(sig),
     })
     .expect("serialize lattice vector")
+}
+
+fn v2_vector_json(name: &str, label: &[u8], pk: &[u8], sig: &[u8]) -> String {
+    let commitment = message::public_key_commitment_v2(label, pk);
+    let len = message::m_prime_v2_len(label, CTX, MSG).expect("v2 transcript length");
+    let mut transcript = vec![0; len];
+    let written = message::write_m_prime_v2(&mut transcript, label, &commitment, CTX, MSG)
+        .expect("encode v2 transcript");
+    assert_eq!(written, len);
+    let v2 = V2Transcript {
+        signature_version: "v2",
+        key_commitment_hex: hex::encode(commitment),
+        transcript_hex: hex::encode(transcript),
+    };
+    vector_json(name, label, pk, sig, Some(v2))
 }
 
 fn fixed_v2<S: Suite>(name: &str) -> String
@@ -102,7 +130,7 @@ where
     let mut sig = vec![0; S::SIGNATURE_LEN];
     composite_v2::sign_fixed(&key, MSG, CTX, NONCE, &mut sig).expect("v2 signing");
     assert!(composite_v2::verify_fixed::<S>(&pk, MSG, CTX, &sig));
-    vector_json(name, S::LABEL, &pk, &sig, Some("v2"))
+    v2_vector_json(name, S::LABEL, &pk, &sig)
 }
 
 fn delta_v2<S: DeltaSuite>(name: &str) -> String
@@ -119,7 +147,7 @@ where
     let written = composite_v2::sign_delta(&key, MSG, CTX, NONCE, &mut sig).expect("v2 signing");
     let signature = &sig[..written];
     assert!(composite_v2::verify_delta::<S>(&pk, MSG, CTX, signature));
-    vector_json(name, S::LABEL, &pk, signature, Some("v2"))
+    v2_vector_json(name, S::LABEL, &pk, signature)
 }
 
 /// Regenerate from the repository root with
