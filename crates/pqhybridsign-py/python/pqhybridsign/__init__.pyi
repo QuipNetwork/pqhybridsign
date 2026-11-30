@@ -3,6 +3,7 @@ from typing import Any, Literal, Optional, Protocol, Union
 
 ReadableBuffer = Union[bytes, bytearray]
 _SignatureVersion = Literal["v1", "v2"]
+_VrfVersion = Literal["v1", "v2"]
 
 class PqHybridSignError(Exception):
     """Base class for every exception this module raises."""
@@ -544,17 +545,22 @@ def vrf_proof_len(suite: Suite) -> int:
     this is the maximum a delta-length binding can occupy. For ED_SH and
     SR_SH this is exact."""
 
-def vrf_prove(suite: Suite, secret_key: ReadableBuffer, input: ReadableBuffer) -> bytes:
+def vrf_prove(
+    suite: Suite, secret_key: ReadableBuffer, input: ReadableBuffer,
+    *, version: _VrfVersion = "v1",
+) -> bytes:
     """Evaluate the hybrid VRF for `suite`.
 
     The four stateless suites only: ED_SH and SR_SH spend one unit of a
     few-time stateless budget per evaluation and prove through
     `VrfStatelessKey.prove` instead.
 
+    V2 binds the proof to the complete composite public key.
     Raises `WrongEntryPointForSuiteError` for ED_SH and SR_SH."""
 
 def vrf_prove_deterministic(
-    suite: Suite, secret_key: ReadableBuffer, input: ReadableBuffer
+    suite: Suite, secret_key: ReadableBuffer, input: ReadableBuffer,
+    *, version: _VrfVersion = "v1",
 ) -> bytes:
     """Evaluate the hybrid VRF for `suite` with a reproducible classical
     proof. The same suite restriction and errors as `vrf_prove`."""
@@ -564,8 +570,11 @@ def vrf_verify(
     public_key: ReadableBuffer,
     input: ReadableBuffer,
     proof: ReadableBuffer,
+    *, version: _VrfVersion = "v1",
 ) -> bool:
     """Verify a hybrid VRF proof for `suite`. Covers all six suites.
+    Select the version from trusted protocol state. ED_SH and SR_SH
+    require the trusted verify-form public key.
     Returns `False`, never raises, for malformed `bytes`/`bytearray`
     `public_key` or `proof` input. A `public_key`, `input`, or `proof`
     argument that is neither `bytes` nor `bytearray` still raises
@@ -577,8 +586,10 @@ def vrf_make_bytes(
     input: ReadableBuffer,
     proof: ReadableBuffer,
     context: ReadableBuffer,
+    *, version: _VrfVersion = "v1",
 ) -> bytes:
     """Verify a VRF proof for `suite` and derive 32 output bytes from it.
+    Use the same version for proving, verifying and deriving the output.
 
     The proof is verified first, the same check `vrf_verify` makes, and
     bytes are derived only on success. Raises `InvalidProofError` if the
@@ -615,13 +626,17 @@ class VrfStatelessKey:
         suites.
         Raises `BadLengthError` if `master` is not 32 bytes."""
 
-    def prove(self, budget: StatelessBudgetStore, input: ReadableBuffer) -> bytes:
+    def prove(
+        self, budget: StatelessBudgetStore, input: ReadableBuffer,
+        *, version: _VrfVersion = "v1",
+    ) -> bytes:
         """Evaluate the VRF on `input`, spending one unit of this key's
         few-time stateless budget through `budget`.
 
-        Pass the same durable store on every call for this key. A fresh
-        store on each call restarts the count from empty, so the few-time
-        bound never advances and is exceeded with nothing reporting it.
+        Pass the same durable store on every call for this key across both
+        versions. A fresh store on each call restarts the count from empty,
+        so the few-time bound never advances and is exceeded with nothing
+        reporting it.
 
         Raises `StatelessBudgetExhaustedError` if this key's stateless
         budget is spent. Raises `BudgetStoreFailedError` if `budget.record`

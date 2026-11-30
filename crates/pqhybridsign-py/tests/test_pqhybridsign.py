@@ -1112,6 +1112,70 @@ def test_vrf_prove_deterministic_repeats_byte_for_byte(suite):
     assert a == b
 
 
+def _check_vrf_versions(suite, pk, vrf_input, legacy, bound):
+    context = b"randomness"
+    assert phs.vrf_verify(suite, pk, vrf_input, legacy)
+    assert phs.vrf_verify(suite, pk, vrf_input, legacy, version="v1")
+    assert phs.vrf_verify(suite, pk, vrf_input, bound, version="v2")
+    assert not phs.vrf_verify(suite, pk, vrf_input, bound)
+    assert not phs.vrf_verify(suite, pk, vrf_input, bound, version="v1")
+    assert not phs.vrf_verify(suite, pk, vrf_input, legacy, version="v2")
+
+    legacy_output = phs.vrf_make_bytes(suite, pk, vrf_input, legacy, context)
+    assert phs.vrf_make_bytes(suite, pk, vrf_input, legacy, context, version="v1") == legacy_output
+    bound_output = phs.vrf_make_bytes(suite, pk, vrf_input, bound, context, version="v2")
+    assert len(bound_output) == 32
+    assert bound_output != legacy_output
+    with pytest.raises(phs.InvalidProofError):
+        phs.vrf_make_bytes(suite, pk, vrf_input, bound, context)
+    with pytest.raises(phs.InvalidProofError):
+        phs.vrf_make_bytes(suite, pk, vrf_input, legacy, context, version="v2")
+
+
+@pytest.mark.parametrize("suite", STATELESS_SUITES)
+def test_lattice_vrf_version(suite):
+    sk, pk = phs.keygen_from_seed(suite, bytes(range(32)))
+    vrf_input = b"epoch-7/slot-42"
+    legacy = phs.vrf_prove_deterministic(suite, sk, vrf_input)
+    assert phs.vrf_prove_deterministic(suite, sk, vrf_input, version="v1") == legacy
+    bound = phs.vrf_prove_deterministic(suite, sk, vrf_input, version="v2")
+    assert phs.vrf_prove_deterministic(suite, sk, vrf_input, version="v2") == bound
+    _check_vrf_versions(suite, pk, vrf_input, legacy, bound)
+
+    hedged = phs.vrf_prove(suite, sk, vrf_input, version="v2")
+    assert phs.vrf_verify(suite, pk, vrf_input, hedged, version="v2")
+    assert phs.vrf_make_bytes(suite, pk, vrf_input, hedged, b"score", version="v2") == (
+        phs.vrf_make_bytes(suite, pk, vrf_input, bound, b"score", version="v2")
+    )
+
+
+@pytest.mark.parametrize("suite", STATEFUL_SUITES)
+def test_dedicated_vrf_key_shares_one_budget_across_versions(suite):
+    key, pk = phs.VrfStatelessKey.derive(suite, bytes(range(32)))
+    budget = MemoryBudget()
+    vrf_input = b"epoch-7/slot-42"
+    legacy = key.prove(budget, vrf_input)
+    budget_key, = budget.spent
+    assert budget.spent == {budget_key: 1}
+    with pytest.raises(ValueError, match="version"):
+        key.prove(budget, vrf_input, version="v3")
+    assert budget.spent == {budget_key: 1}
+    bound = key.prove(budget, vrf_input, version="v2")
+    assert budget.spent == {budget_key: 2}
+    _check_vrf_versions(suite, pk, vrf_input, legacy, bound)
+
+
+@pytest.mark.parametrize(("operation", "args"), [
+    (phs.vrf_prove, (b"", b"input")),
+    (phs.vrf_prove_deterministic, (b"", b"input")),
+    (phs.vrf_verify, (b"", b"input", b"")),
+    (phs.vrf_make_bytes, (b"", b"input", b"", b"context")),
+])
+def test_vrf_rejects_an_unknown_version(operation, args):
+    with pytest.raises(ValueError, match="version"):
+        operation(phs.Suite.ED_ML_44, *args, version="v3")
+
+
 @pytest.mark.parametrize("suite", STATEFUL_SUITES)
 def test_vrf_prove_rejects_the_stateful_suites(suite):
     """ED_SH and SR_SH spend a few-time budget unit per evaluation and prove
@@ -1128,23 +1192,11 @@ def test_vrf_prove_rejects_the_stateful_suites(suite):
 
 @pytest.mark.parametrize("suite", STATELESS_SUITES)
 def test_vrf_stateless_key_derive_rejects_the_stateless_suites(suite):
-    """`VrfStatelessKey.derive` has no Python test that runs a real keygen:
-    a successful call costs about 47 seconds at a 128s profile. This
-    reject path returns before that work, so it is the cheap way to prove
-    `suite` and `master` genuinely reach `pqhybridsign_abi::VrfStatelessKey::derive`
-    and that the error is mapped correctly at this call site, rather than
-    somewhere else in the module that happens to be tested. Do not delete
-    this as redundant reject-path noise: it is the only coverage `derive`
-    has."""
     with pytest.raises(phs.WrongEntryPointForSuiteError):
         phs.VrfStatelessKey.derive(suite, bytes(32))
 
 
 def test_vrf_stateless_key_derive_rejects_a_wrong_length_master():
-    """The companion to the suite-rejection test above: proves the 32-byte
-    length check on `master` fires, and fires before the expensive keygen,
-    for the same reason -- this is the only coverage `derive` has, and it
-    is deliberately kept even though it looks like boilerplate."""
     with pytest.raises(phs.BadLengthError):
         phs.VrfStatelessKey.derive(phs.Suite.ED_SH, bytes(31))
 

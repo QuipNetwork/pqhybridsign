@@ -19,6 +19,16 @@ pub enum VrfVersion {
 }
 
 impl VrfVersion {
+    /// Parse the VRF transcript name selected by the enclosing protocol.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "v1" => Some(Self::V1),
+            "v2" => Some(Self::V2),
+            _ => None,
+        }
+    }
+
     /// Evaluate a lattice VRF with caller-supplied proof randomness.
     /// V2 derives the complete public key from the secret.
     /// Returns the number of bytes written. Discard `proof_out` on error.
