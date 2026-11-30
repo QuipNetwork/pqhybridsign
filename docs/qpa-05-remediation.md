@@ -50,17 +50,29 @@ existing v1 verification paths reject v2.
 
 ## Signature interoperability vectors
 
-The [v2 signature vectors](../crates/pqhybridsign/tests/vectors/v2/) contain
-H1–H4 at the top level. For H5 (ED-SH) and H6 (SR-SH), select the profile
-compiled into the verifier. Each file includes a stateful signature and a
-stateless signature, each with its own message, context and signed transcript.
+The published H1–H6 v2 signature vectors are pinned to commit
+`d4aaddfc`. The four lattice vectors (H1–H4) are at the top level.
+[Browse the pinned vectors.](https://gitlab.com/quip.network/pqhybridsign/-/tree/d4aaddfcbaab10fb28207685fc0af82068521776/crates/pqhybridsign/tests/vectors/v2)
+
+For H5 (ED-SH) and H6 (SR-SH), select the profile compiled into the verifier.
+Each file contains a stateful signature and a stateless signature, each
+with its own message, context and signed transcript.
 
 | SHRINCS profile | H5 (ED-SH) | H6 (SR-SH) |
 |---|---|---|
-| 128s-q18 | [H5](../crates/pqhybridsign/tests/vectors/v2/shrincs-128s-q18/h5.json) | [H6](../crates/pqhybridsign/tests/vectors/v2/shrincs-128s-q18/h6.json) |
-| 128s-q20 | [H5](../crates/pqhybridsign/tests/vectors/v2/shrincs-128s-q20/h5.json) | [H6](../crates/pqhybridsign/tests/vectors/v2/shrincs-128s-q20/h6.json) |
-| 256s | [H5](../crates/pqhybridsign/tests/vectors/v2/shrincs-256s/h5.json) | [H6](../crates/pqhybridsign/tests/vectors/v2/shrincs-256s/h6.json) |
-| 256s-sha2 | [H5](../crates/pqhybridsign/tests/vectors/v2/shrincs-256s-sha2/h5.json) | [H6](../crates/pqhybridsign/tests/vectors/v2/shrincs-256s-sha2/h6.json) |
+| 128s-q18 | [H5][h5-128s-q18] | [H6][h6-128s-q18] |
+| 128s-q20 | [H5][h5-128s-q20] | [H6][h6-128s-q20] |
+| 256s | [H5][h5-256s] | [H6][h6-256s] |
+| 256s-sha2 | [H5][h5-256s-sha2] | [H6][h6-256s-sha2] |
+
+[h5-128s-q18]: https://gitlab.com/quip.network/pqhybridsign/-/blob/d4aaddfcbaab10fb28207685fc0af82068521776/crates/pqhybridsign/tests/vectors/v2/shrincs-128s-q18/h5.json
+[h6-128s-q18]: https://gitlab.com/quip.network/pqhybridsign/-/blob/d4aaddfcbaab10fb28207685fc0af82068521776/crates/pqhybridsign/tests/vectors/v2/shrincs-128s-q18/h6.json
+[h5-128s-q20]: https://gitlab.com/quip.network/pqhybridsign/-/blob/d4aaddfcbaab10fb28207685fc0af82068521776/crates/pqhybridsign/tests/vectors/v2/shrincs-128s-q20/h5.json
+[h6-128s-q20]: https://gitlab.com/quip.network/pqhybridsign/-/blob/d4aaddfcbaab10fb28207685fc0af82068521776/crates/pqhybridsign/tests/vectors/v2/shrincs-128s-q20/h6.json
+[h5-256s]: https://gitlab.com/quip.network/pqhybridsign/-/blob/d4aaddfcbaab10fb28207685fc0af82068521776/crates/pqhybridsign/tests/vectors/v2/shrincs-256s/h5.json
+[h6-256s]: https://gitlab.com/quip.network/pqhybridsign/-/blob/d4aaddfcbaab10fb28207685fc0af82068521776/crates/pqhybridsign/tests/vectors/v2/shrincs-256s/h6.json
+[h5-256s-sha2]: https://gitlab.com/quip.network/pqhybridsign/-/blob/d4aaddfcbaab10fb28207685fc0af82068521776/crates/pqhybridsign/tests/vectors/v2/shrincs-256s-sha2/h5.json
+[h6-256s-sha2]: https://gitlab.com/quip.network/pqhybridsign/-/blob/d4aaddfcbaab10fb28207685fc0af82068521776/crates/pqhybridsign/tests/vectors/v2/shrincs-256s-sha2/h6.json
 
 To verify H5 or H6, authenticate the SHRINCS bundle in `public_key_hex`
 against `stored_public_key_hex`. Compute `key_commitment_hex` from the full
@@ -235,8 +247,6 @@ that SDK commit.
   bindings. Test the last pre-activation and first post-activation cases,
   rejection of v1 for new authorizations, and verification of historical v1
   data after activation.
-- Publish an immutable commit or release link to the complete H1–H6 v2
-  signature vectors for independent implementers.
 - Complete independent cryptographic and protocol review of the transcript
   and implementation. Validate activation on each remaining runtime target.
 
