@@ -48,6 +48,41 @@ the same journals and stateless budgets for the same key material; selecting
 v2 cannot reset either counter. Both v2 verification paths reject v1, and the
 existing v1 verification paths reject v2.
 
+## Signature interoperability vectors
+
+The [v2 signature vectors](../crates/pqhybridsign/tests/vectors/v2/) contain
+H1–H4 at the top level. For H5 (ED-SH) and H6 (SR-SH), select the profile
+compiled into the verifier. Each file includes a stateful signature and a
+stateless signature, each with its own message, context and signed transcript.
+
+| SHRINCS profile | H5 (ED-SH) | H6 (SR-SH) |
+|---|---|---|
+| 128s-q18 | [H5](../crates/pqhybridsign/tests/vectors/v2/shrincs-128s-q18/h5.json) | [H6](../crates/pqhybridsign/tests/vectors/v2/shrincs-128s-q18/h6.json) |
+| 128s-q20 | [H5](../crates/pqhybridsign/tests/vectors/v2/shrincs-128s-q20/h5.json) | [H6](../crates/pqhybridsign/tests/vectors/v2/shrincs-128s-q20/h6.json) |
+| 256s | [H5](../crates/pqhybridsign/tests/vectors/v2/shrincs-256s/h5.json) | [H6](../crates/pqhybridsign/tests/vectors/v2/shrincs-256s/h6.json) |
+| 256s-sha2 | [H5](../crates/pqhybridsign/tests/vectors/v2/shrincs-256s-sha2/h5.json) | [H6](../crates/pqhybridsign/tests/vectors/v2/shrincs-256s-sha2/h6.json) |
+
+To verify H5 or H6, authenticate the SHRINCS bundle in `public_key_hex`
+against `stored_public_key_hex`. Compute `key_commitment_hex` from the full
+196-byte verify-form key, then reconstruct `transcript_hex` for each path
+using the v2 construction above. For reproducible signing, start with the
+file's public test seed, an empty journal and an empty stateless budget.
+The first stateful signature reserves journal index 0 and encodes the
+one-based `stateful_leaf_index` of 1. Stateless signing consumes one budget
+unit and leaves the journal cursor at 1.
+
+Run these commands from the repository root with the desired profile.
+The first verifies the checked-in signatures. The second regenerates both
+files. CI regenerates them in a temporary directory and compares the bytes.
+
+```sh
+PROFILE=profile-256s
+cargo test --locked -p pqhybridsign --release --no-default-features \
+  --features "$PROFILE" --test stateful_v2_vectors
+cargo test --locked -p pqhybridsign --release --no-default-features \
+  --features "$PROFILE" --test stateful_v2_vectors -- --ignored --test-threads=2
+```
+
 ## V2 VRF
 
 The opt-in `vrf_v2` API covers fixed and delta lattice suites and the
@@ -200,9 +235,10 @@ that SDK commit.
   bindings. Test the last pre-activation and first post-activation cases,
   rejection of v1 for new authorizations, and verification of historical v1
   data after activation.
+- Publish an immutable commit or release link to the complete H1–H6 v2
+  signature vectors for independent implementers.
 - Complete independent cryptographic and protocol review of the transcript
-  and implementation, and publish the v2 interoperability vectors. Validate
-  the activation change on the deployed runtime targets when it lands.
+  and implementation. Validate activation on each remaining runtime target.
 
 Related integrations also retain legacy behavior. The external VRF bindings
 and the SDK's sr25519 VRF adapters use v1 (see QPA-06). V2 rotation is
