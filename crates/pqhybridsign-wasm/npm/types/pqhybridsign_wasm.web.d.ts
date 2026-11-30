@@ -232,6 +232,11 @@ export class VrfKey {
      * threw is re-thrown unchanged.
      */
     prove(budget: any, input: Uint8Array): Uint8Array;
+    /**
+     * Prove with the selected VRF version. Both versions share this key's
+     * durable budget. An unknown version is rejected before accessing the store.
+     */
+    proveVersioned(version: string, budget: any, input: Uint8Array): Uint8Array;
 }
 
 /**
@@ -816,6 +821,12 @@ export function verifyWithStoredPublicKeyStatelessVersioned(version: string, sui
 export function vrfMakeBytes(suite: string, public_key: Uint8Array, input: Uint8Array, proof: Uint8Array, context: Uint8Array): Uint8Array;
 
 /**
+ * Verify under the selected VRF version and derive 32 bytes for `context`.
+ * Changing to v2 changes the output for the same key, input and context.
+ */
+export function vrfMakeBytesVersioned(version: string, suite: string, public_key: Uint8Array, input: Uint8Array, proof: Uint8Array, context: Uint8Array): Uint8Array;
+
+/**
  * Length in bytes of a hybrid VRF proof for `suite`.
  *
  * For ED-ML-44 and SR-ML-44 this is exact. For ED-FN-512 and SR-FN-512 this is the maximum a
@@ -854,6 +865,17 @@ export function vrfProve(suite: string, secret_key: Uint8Array, input: Uint8Arra
 export function vrfProveDeterministic(suite: string, secret_key: Uint8Array, input: Uint8Array): Uint8Array;
 
 /**
+ * Deterministic counterpart of `vrfProveVersioned` for the four lattice suites.
+ */
+export function vrfProveDeterministicVersioned(version: string, suite: string, secret_key: Uint8Array, input: Uint8Array): Uint8Array;
+
+/**
+ * Prove using the VRF version selected by the enclosing protocol.
+ * Pass "v2" to bind the proof to the complete composite public key.
+ */
+export function vrfProveVersioned(version: string, suite: string, secret_key: Uint8Array, input: Uint8Array): Uint8Array;
+
+/**
  * Verify a hybrid VRF proof against `publicKey`. Total over all six
  * suites: verifying never spends anything, so there is nothing to keep
  * apart by statefulness.
@@ -865,6 +887,12 @@ export function vrfProveDeterministic(suite: string, secret_key: Uint8Array, inp
  * A JavaScript `Error` if `suite` is not one of `"ED-ML-44"` through `"SR-SH"`.
  */
 export function vrfVerify(suite: string, public_key: Uint8Array, input: Uint8Array, proof: Uint8Array): boolean;
+
+/**
+ * Verify under the version selected by trusted protocol state. Proofs carry no
+ * version tag. For ED-SH and SR-SH, supply the trusted verify-form public key.
+ */
+export function vrfVerifyVersioned(version: string, suite: string, public_key: Uint8Array, input: Uint8Array, proof: Uint8Array): boolean;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
@@ -932,11 +960,16 @@ export interface InitOutput {
     readonly verifyWithStoredPublicKeyStateless: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number];
     readonly verifyWithStoredPublicKeyStatelessVersioned: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];
     readonly vrfMakeBytes: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
+    readonly vrfMakeBytesVersioned: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number];
     readonly vrfProofLen: (a: number, b: number) => [number, number, number];
     readonly vrfProve: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly vrfProveDeterministic: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+    readonly vrfProveDeterministicVersioned: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
+    readonly vrfProveVersioned: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly vrfVerify: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
+    readonly vrfVerifyVersioned: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly vrfkey_prove: (a: number, b: any, c: number, d: number) => [number, number, number];
+    readonly vrfkey_proveVersioned: (a: number, b: number, c: number, d: any, e: number, f: number) => [number, number, number];
 }
 
 export type SyncInitInput = BufferSource | WebAssembly.Module;

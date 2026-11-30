@@ -16,6 +16,9 @@
 /** Signature transcript selected by the enclosing protocol. */
 export type SignatureVersion = "v1" | "v2";
 
+/** VRF transcript selected by the enclosing protocol. The proof carries no version tag. */
+export type VrfVersion = "v1" | "v2";
+
 /** One of the six hybrid suites in this build. */
 export type Suite =
   | "ED-ML-44"
@@ -180,6 +183,8 @@ export interface RawKeyPair {
  */
 export interface VrfKeyHandle {
   prove(budget: StatelessBudgetStore, input: Uint8Array): Promise<Uint8Array>;
+  /** Use the same durable budget store for this key across versions. */
+  proveVersioned(version: VrfVersion, budget: StatelessBudgetStore, input: Uint8Array): Promise<Uint8Array>;
   free(): void;
 }
 
@@ -190,6 +195,7 @@ export interface VrfKeyHandle {
  */
 export interface RawVrfKey {
   prove(budget: StatelessBudgetStore, input: Uint8Array): Uint8Array;
+  proveVersioned(version: VrfVersion, budget: StatelessBudgetStore, input: Uint8Array): Uint8Array;
   free(): void;
 }
 
@@ -268,6 +274,33 @@ export interface RawModule {
   vrfProveDeterministic(suite: string, secretKey: Uint8Array, input: Uint8Array): Uint8Array;
   vrfVerify(suite: string, publicKey: Uint8Array, input: Uint8Array, proof: Uint8Array): boolean;
   vrfMakeBytes(
+    suite: string,
+    publicKey: Uint8Array,
+    input: Uint8Array,
+    proof: Uint8Array,
+    context: Uint8Array,
+  ): Uint8Array;
+  vrfProveVersioned(
+    version: VrfVersion,
+    suite: string,
+    secretKey: Uint8Array,
+    input: Uint8Array,
+  ): Uint8Array;
+  vrfProveDeterministicVersioned(
+    version: VrfVersion,
+    suite: string,
+    secretKey: Uint8Array,
+    input: Uint8Array,
+  ): Uint8Array;
+  vrfVerifyVersioned(
+    version: VrfVersion,
+    suite: string,
+    publicKey: Uint8Array,
+    input: Uint8Array,
+    proof: Uint8Array,
+  ): boolean;
+  vrfMakeBytesVersioned(
+    version: VrfVersion,
     suite: string,
     publicKey: Uint8Array,
     input: Uint8Array,
@@ -442,6 +475,9 @@ export interface RawModule {
  * `vrfMakeBytes` verifies the proof first, the same check `vrfVerify`
  * makes, and derives bytes only on success; a proof that does not verify
  * rejects with an `Error` whose message says so.
+ * The VRF methods ending in `Versioned` take "v1" or "v2" as the first argument.
+ * Select the version from trusted protocol state for proving, verification and
+ * output derivation. The unversioned methods use v1.
  *
  * The stateful signing methods are `async` only because loading the wasm
  * module is; the {@link LeafJournal} and {@link StatelessBudgetStore} a
@@ -490,6 +526,33 @@ export interface PqHybridSignApi {
     proof: Uint8Array,
   ): Promise<boolean>;
   vrfMakeBytes(
+    suite: Suite,
+    publicKey: Uint8Array,
+    input: Uint8Array,
+    proof: Uint8Array,
+    context: Uint8Array,
+  ): Promise<Uint8Array>;
+  vrfProveVersioned(
+    version: VrfVersion,
+    suite: Suite,
+    secretKey: Uint8Array,
+    input: Uint8Array,
+  ): Promise<Uint8Array>;
+  vrfProveDeterministicVersioned(
+    version: VrfVersion,
+    suite: Suite,
+    secretKey: Uint8Array,
+    input: Uint8Array,
+  ): Promise<Uint8Array>;
+  vrfVerifyVersioned(
+    version: VrfVersion,
+    suite: Suite,
+    publicKey: Uint8Array,
+    input: Uint8Array,
+    proof: Uint8Array,
+  ): Promise<boolean>;
+  vrfMakeBytesVersioned(
+    version: VrfVersion,
     suite: Suite,
     publicKey: Uint8Array,
     input: Uint8Array,
@@ -742,6 +805,22 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
       return guard((raw) => raw.vrfMakeBytes(suite, publicKey, input, proof, context));
     },
 
+    async vrfProveVersioned(version, suite, secretKey, input) {
+      return guard((raw) => raw.vrfProveVersioned(version, suite, secretKey, input));
+    },
+
+    async vrfProveDeterministicVersioned(version, suite, secretKey, input) {
+      return guard((raw) => raw.vrfProveDeterministicVersioned(version, suite, secretKey, input));
+    },
+
+    async vrfVerifyVersioned(version, suite, publicKey, input, proof) {
+      return guard((raw) => raw.vrfVerifyVersioned(version, suite, publicKey, input, proof));
+    },
+
+    async vrfMakeBytesVersioned(version, suite, publicKey, input, proof, context) {
+      return guard((raw) => raw.vrfMakeBytesVersioned(version, suite, publicKey, input, proof, context));
+    },
+
     async deriveVrfStatelessKey(suite, master) {
       return guard((raw) => {
         const { key: inner, publicKey } = raw.deriveVrfStatelessKey(suite, master);
@@ -771,6 +850,9 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
           key: {
             async prove(budget, input) {
               return guardHandle(() => inner.prove(budget, input));
+            },
+            async proveVersioned(version, budget, input) {
+              return guardHandle(() => inner.proveVersioned(version, budget, input));
             },
             free() {
               // Poisoned already: the underlying instance is gone (guard

@@ -191,7 +191,7 @@ use std::cell::RefCell;
 use js_sys::{Array, Function, Object, Reflect, Uint8Array};
 use pqhybridsign_abi::{
     BudgetKey, KeyIdentity, LeafJournal, SignatureVersion, StatefulKeyHandle, StatelessBudgetStore,
-    KEY_IDENTITY_LEN,
+    VrfVersion, KEY_IDENTITY_LEN,
 };
 use rand_core::OsRng;
 use wasm_bindgen::prelude::*;
@@ -252,8 +252,8 @@ fn vrf_stateless_suite(name: &str) -> Result<pqhybridsign_abi::Suite, String> {
             "{name} is a stateful suite: this entry point would spend one \
              unit of a few-time stateless budget without recording it, so \
              it is refused. Evaluate the VRF for ED-SH/SR-SH with \
-             deriveVrfStatelessKey and the returned key's prove(budget, \
-             input), which takes a durable budget store."
+             deriveVrfStatelessKey and the returned key's prove or \
+             proveVersioned method, using a durable budget store."
         )),
         Ok(suite) => Ok(suite),
         Err(_) => Err(format!(
@@ -334,6 +334,10 @@ fn js_error(message: impl core::fmt::Display) -> JsValue {
 
 fn signature_version(name: &str) -> Result<SignatureVersion, JsValue> {
     SignatureVersion::from_name(name).ok_or_else(|| js_error("version must be v1 or v2"))
+}
+
+fn vrf_version(name: &str) -> Result<VrfVersion, JsValue> {
+    VrfVersion::from_name(name).ok_or_else(|| js_error("version must be v1 or v2"))
 }
 
 /// Copy `bytes` into a fixed-size array, or report a JavaScript `Error`
@@ -1907,14 +1911,25 @@ pub fn vrf_proof_len(suite: &str) -> Result<u32, JsValue> {
 /// length, or if either component rejects its key.
 #[wasm_bindgen(js_name = vrfProve)]
 pub fn vrf_prove(suite: &str, secret_key: Vec<u8>, input: &[u8]) -> Result<Uint8Array, JsValue> {
+    vrf_prove_versioned("v1", suite, secret_key, input)
+}
+
+/// Prove using the VRF version selected by the enclosing protocol.
+/// Pass "v2" to bind the proof to the complete composite public key.
+#[wasm_bindgen(js_name = vrfProveVersioned)]
+pub fn vrf_prove_versioned(
+    version: &str,
+    suite: &str,
+    secret_key: Vec<u8>,
+    input: &[u8],
+) -> Result<Uint8Array, JsValue> {
+    let secret_key = Zeroizing::new(secret_key);
+    let version = vrf_version(version)?;
     let suite = vrf_stateless_suite(suite).map_err(js_error)?;
-    let mut secret_key = secret_key;
     let mut proof = vec![0u8; pqhybridsign_abi::vrf_proof_len(suite).map_err(js_error)?];
-
-    let result = pqhybridsign_abi::vrf_prove(suite, &secret_key, input, &mut OsRng, &mut proof);
-    secret_key.zeroize();
-
-    let n = result.map_err(js_error)?;
+    let n = version
+        .prove(suite, &secret_key, input, &mut OsRng, &mut proof)
+        .map_err(js_error)?;
     Ok(Uint8Array::from(&proof[..n]))
 }
 
@@ -1931,14 +1946,24 @@ pub fn vrf_prove_deterministic(
     secret_key: Vec<u8>,
     input: &[u8],
 ) -> Result<Uint8Array, JsValue> {
+    vrf_prove_deterministic_versioned("v1", suite, secret_key, input)
+}
+
+/// Deterministic counterpart of `vrfProveVersioned` for the four lattice suites.
+#[wasm_bindgen(js_name = vrfProveDeterministicVersioned)]
+pub fn vrf_prove_deterministic_versioned(
+    version: &str,
+    suite: &str,
+    secret_key: Vec<u8>,
+    input: &[u8],
+) -> Result<Uint8Array, JsValue> {
+    let secret_key = Zeroizing::new(secret_key);
+    let version = vrf_version(version)?;
     let suite = vrf_stateless_suite(suite).map_err(js_error)?;
-    let mut secret_key = secret_key;
     let mut proof = vec![0u8; pqhybridsign_abi::vrf_proof_len(suite).map_err(js_error)?];
-
-    let result = pqhybridsign_abi::vrf_prove_deterministic(suite, &secret_key, input, &mut proof);
-    secret_key.zeroize();
-
-    let n = result.map_err(js_error)?;
+    let n = version
+        .prove_deterministic(suite, &secret_key, input, &mut proof)
+        .map_err(js_error)?;
     Ok(Uint8Array::from(&proof[..n]))
 }
 
@@ -1958,10 +1983,22 @@ pub fn vrf_verify(
     input: &[u8],
     proof: &[u8],
 ) -> Result<bool, JsValue> {
+    vrf_verify_versioned("v1", suite, public_key, input, proof)
+}
+
+/// Verify under the version selected by trusted protocol state. Proofs carry no
+/// version tag. For ED-SH and SR-SH, supply the trusted verify-form public key.
+#[wasm_bindgen(js_name = vrfVerifyVersioned)]
+pub fn vrf_verify_versioned(
+    version: &str,
+    suite: &str,
+    public_key: &[u8],
+    input: &[u8],
+    proof: &[u8],
+) -> Result<bool, JsValue> {
+    let version = vrf_version(version)?;
     let suite = any_suite(suite).map_err(js_error)?;
-    Ok(pqhybridsign_abi::vrf_verify(
-        suite, public_key, input, proof,
-    ))
+    Ok(version.verify(suite, public_key, input, proof))
 }
 
 /// Derive 32 output bytes from a verified hybrid VRF proof.
@@ -1987,9 +2024,25 @@ pub fn vrf_make_bytes(
     proof: &[u8],
     context: &[u8],
 ) -> Result<Uint8Array, JsValue> {
+    vrf_make_bytes_versioned("v1", suite, public_key, input, proof, context)
+}
+
+/// Verify under the selected VRF version and derive 32 bytes for `context`.
+/// Changing to v2 changes the output for the same key, input and context.
+#[wasm_bindgen(js_name = vrfMakeBytesVersioned)]
+pub fn vrf_make_bytes_versioned(
+    version: &str,
+    suite: &str,
+    public_key: &[u8],
+    input: &[u8],
+    proof: &[u8],
+    context: &[u8],
+) -> Result<Uint8Array, JsValue> {
+    let version = vrf_version(version)?;
     let suite = any_suite(suite).map_err(js_error)?;
     let mut out = [0u8; pqhybridsign_abi::VRF_OUTPUT_LEN];
-    pqhybridsign_abi::vrf_make_bytes(suite, public_key, input, proof, context, &mut out)
+    version
+        .make_bytes(suite, public_key, input, proof, context, &mut out)
         .map_err(js_error)?;
     Ok(Uint8Array::from(&out[..]))
 }
@@ -2038,17 +2091,25 @@ impl VrfKey {
     /// record (`BudgetStoreFailed`). Any exception a budget method itself
     /// threw is re-thrown unchanged.
     pub fn prove(&self, budget: &JsValue, input: &[u8]) -> Result<Uint8Array, JsValue> {
+        self.prove_versioned("v1", budget, input)
+    }
+
+    /// Prove with the selected VRF version. Both versions share this key's
+    /// durable budget. An unknown version is rejected before accessing the store.
+    #[wasm_bindgen(js_name = proveVersioned)]
+    pub fn prove_versioned(
+        &self,
+        version: &str,
+        budget: &JsValue,
+        input: &[u8],
+    ) -> Result<Uint8Array, JsValue> {
+        let version = vrf_version(version)?;
         let mut proof =
             vec![0u8; pqhybridsign_abi::vrf_proof_len(self.inner.suite()).map_err(js_error)?];
         let mut budget = JsBudget::new(budget);
 
-        let result = pqhybridsign_abi::vrf_prove_stateless(
-            &self.inner,
-            &mut budget,
-            input,
-            &mut OsRng,
-            &mut proof,
-        );
+        let result =
+            version.prove_stateless(&self.inner, &mut budget, input, &mut OsRng, &mut proof);
 
         if let Some(err) = budget.take_error() {
             return Err(err);

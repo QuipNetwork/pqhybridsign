@@ -184,6 +184,7 @@ test("a poisoned VRF key handle rejects every later call, including free()", asy
   // asserted to throw -- a second call that itself traps independently
   // would also satisfy "it threw" without proving containment.
   await assert.rejects(() => key.prove(budget, new Uint8Array(1)), PqHybridSignPanic);
+  await assert.rejects(() => key.proveVersioned("v2", budget, new Uint8Array(1)), PqHybridSignPanic);
   assert.equal(proveCalls, 1, "a later call must not call into the trapped instance again");
 
   assert.throws(() => key.free(), PqHybridSignPanic);

@@ -59,6 +59,19 @@ through SR-FN-512. ED-SH and SR-SH use it through `deriveVrfStatelessKey`
 and the returned key's `prove`, which spend a caller-tracked few-time
 stateless budget instead of a signing leaf.
 
+For a VRF bound to the complete composite public key, pass `"v2"` as the
+first argument to `vrfProveVersioned` or `vrfProveDeterministicVersioned`.
+Use the same version with `vrfVerifyVersioned` and `vrfMakeBytesVersioned`.
+Select it from trusted protocol state because proofs carry no version tag.
+The unversioned methods use v1. Switching to v2 changes the derived output
+for the same key, input and context.
+
+For ED-SH and SR-SH, call `key.proveVersioned("v2", budget, input)` with
+the same dedicated key and durable budget store across versions. Verify
+with the complete public key from a trusted source. If the SHRINCS bundle
+is supplied separately, authenticate it against the stored commitment and
+use the stored classical public key.
+
 ## Building and testing from source
 
 Use the repository's Rust toolchain and Node.js 20 or newer (CI uses Node.js

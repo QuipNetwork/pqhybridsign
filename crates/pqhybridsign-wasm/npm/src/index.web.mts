@@ -36,6 +36,7 @@ export type {
   StatelessBudgetStore,
   Suite,
   VrfKeyHandle,
+  VrfVersion,
 } from "./api.js";
 
 let reloads = 0;
@@ -80,9 +81,13 @@ export const {
    */
   vrfProofLen,
   vrfProve,
+  vrfProveVersioned,
   vrfProveDeterministic,
+  vrfProveDeterministicVersioned,
   vrfVerify,
+  vrfVerifyVersioned,
   vrfMakeBytes,
+  vrfMakeBytesVersioned,
   deriveVrfStatelessKey,
   keygenFromSeed,
   sign,

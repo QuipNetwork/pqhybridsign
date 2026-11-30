@@ -32,6 +32,7 @@ export type {
   StatelessBudgetStore,
   Suite,
   VrfKeyHandle,
+  VrfVersion,
 } from "./api.js";
 
 function load(): Promise<RawModule> {
@@ -78,9 +79,13 @@ export const {
    */
   vrfProofLen,
   vrfProve,
+  vrfProveVersioned,
   vrfProveDeterministic,
+  vrfProveDeterministicVersioned,
   vrfVerify,
+  vrfVerifyVersioned,
   vrfMakeBytes,
+  vrfMakeBytesVersioned,
   deriveVrfStatelessKey,
   keygenFromSeed,
   sign,

@@ -13,6 +13,7 @@
 // that only sometimes fails is worse than one that never runs.
 
 import { createRequire } from "node:module";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -195,6 +196,9 @@ test("a stateful key handle rejects a stateless suite", async () => {
 // path the ED-SH/SR-SH VRF spends on every evaluation.
 class MemoryStatelessBudget {
   #counts = new Map();
+  get counts() {
+    return [...this.#counts.values()];
+  }
   static #hex(bytes) {
     let s = "";
     for (const b of bytes) s += b.toString(16).padStart(2, "0");
@@ -214,6 +218,25 @@ const PHRASE =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const VRF_INPUT = new TextEncoder().encode("epoch-7/slot-42/randomness");
 const VRF_CTX = new TextEncoder().encode("leadership-score");
+
+async function checkVrfVersions(suite, publicKey, legacy, bound) {
+  const args = [suite, publicKey, VRF_INPUT];
+  assert.equal(await pqhs.vrfVerify(...args, legacy), true);
+  assert.equal(await pqhs.vrfVerifyVersioned("v1", ...args, legacy), true);
+  assert.equal(await pqhs.vrfVerifyVersioned("v2", ...args, bound), true);
+  assert.equal(await pqhs.vrfVerify(...args, bound), false);
+  assert.equal(await pqhs.vrfVerifyVersioned("v1", ...args, bound), false);
+  assert.equal(await pqhs.vrfVerifyVersioned("v2", ...args, legacy), false);
+
+  const legacyOutput = await pqhs.vrfMakeBytes(...args, legacy, VRF_CTX);
+  assert.deepEqual(await pqhs.vrfMakeBytesVersioned("v1", ...args, legacy, VRF_CTX), legacyOutput);
+  const boundOutput = await pqhs.vrfMakeBytesVersioned("v2", ...args, bound, VRF_CTX);
+  assert.equal(boundOutput.length, 32);
+  assert.notDeepEqual(boundOutput, legacyOutput);
+  await assert.rejects(pqhs.vrfMakeBytes(...args, bound, VRF_CTX), /did not verify/);
+  await assert.rejects(pqhs.vrfMakeBytesVersioned("v2", ...args, legacy, VRF_CTX), /did not verify/);
+  return boundOutput;
+}
 
 test("the standard BIP39 test vector produces a stable master seed", async () => {
   const seed = await pqhs.masterSeedFromMnemonic(PHRASE);
@@ -343,7 +366,49 @@ for (const [i, suite] of STATELESS_SUITES.entries()) {
     assert.deepEqual(proofA, proofB);
     assert.equal(await pqhs.vrfVerify(suite, publicKey, VRF_INPUT, proofA), true);
   });
+
+  test(`${suite}: v2 VRF proving paths agree on the output`, async () => {
+    const { secretKey, publicKey } = await pqhs.keygenFromSeed(suite, seed(i + 1));
+    const args = [suite, secretKey, VRF_INPUT];
+    const legacy = await pqhs.vrfProveDeterministic(...args);
+    assert.deepEqual(await pqhs.vrfProveDeterministicVersioned("v1", ...args), legacy);
+    const bound = await pqhs.vrfProveDeterministicVersioned("v2", ...args);
+    assert.deepEqual(await pqhs.vrfProveDeterministicVersioned("v2", ...args), bound);
+    const output = await checkVrfVersions(suite, publicKey, legacy, bound);
+    const hedged = await pqhs.vrfProveVersioned("v2", ...args);
+    assert.deepEqual(await pqhs.vrfMakeBytesVersioned("v2", suite, publicKey, VRF_INPUT, hedged, VRF_CTX), output);
+  });
 }
+
+test("VRF operations reject an unknown version", async () => {
+  const suite = "ED-ML-44";
+  const bytes = new Uint8Array(0);
+  for (const [fn, args] of [
+    [pqhs.vrfProveVersioned, [suite, bytes, VRF_INPUT]],
+    [pqhs.vrfProveDeterministicVersioned, [suite, bytes, VRF_INPUT]],
+    [pqhs.vrfVerifyVersioned, [suite, bytes, VRF_INPUT, bytes]],
+    [pqhs.vrfMakeBytesVersioned, [suite, bytes, VRF_INPUT, bytes, VRF_CTX]],
+  ]) {
+    await assert.rejects(fn("v3", ...args), /version must be v1 or v2/);
+  }
+});
+
+test("the web entry point exchanges v2 VRF proofs and outputs with Node", async () => {
+  const { initSync } = await import("../web/pqhybridsign_wasm.js");
+  initSync({ module: await readFile(new URL("../web/pqhybridsign_wasm_bg.wasm", import.meta.url)) });
+  const web = await import("../dist/index.web.mjs");
+  const suite = "ED-ML-44";
+  const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(42));
+  const args = ["v2", suite, secretKey, VRF_INPUT];
+  const proof = await pqhs.vrfProveDeterministicVersioned(...args);
+  assert.deepEqual(await web.vrfProveDeterministicVersioned(...args), proof);
+  assert.equal(await web.vrfVerifyVersioned("v2", suite, publicKey, VRF_INPUT, proof), true);
+  const hedged = await web.vrfProveVersioned(...args);
+  assert.deepEqual(
+    await pqhs.vrfMakeBytesVersioned("v2", suite, publicKey, VRF_INPUT, hedged, VRF_CTX),
+    await web.vrfMakeBytesVersioned("v2", suite, publicKey, VRF_INPUT, proof, VRF_CTX),
+  );
+});
 
 test("vrfMakeBytes is stable across two proofs of one input", async () => {
   const suite = "SR-ML-44";
@@ -416,12 +481,17 @@ for (const suite of STATELESS_SUITES) {
 }
 
 for (const suite of STATEFUL_SUITES) {
-  test(`${suite}: a derived VRF stateless key proves and verifies`, async () => {
+  test(`${suite}: both VRF versions spend the same dedicated key's budget`, async () => {
     const { key, publicKey } = await pqhs.deriveVrfStatelessKey(suite, seed(0x13));
     try {
       const budget = new MemoryStatelessBudget();
-      const proof = await key.prove(budget, VRF_INPUT);
-      assert.equal(await pqhs.vrfVerify(suite, publicKey, VRF_INPUT, proof), true);
+      const legacy = await key.prove(budget, VRF_INPUT);
+      assert.deepEqual(budget.counts, [1]);
+      await assert.rejects(key.proveVersioned("v3", budget, VRF_INPUT), /version must be v1 or v2/);
+      assert.deepEqual(budget.counts, [1]);
+      const bound = await key.proveVersioned("v2", budget, VRF_INPUT);
+      assert.deepEqual(budget.counts, [2]);
+      await checkVrfVersions(suite, publicKey, legacy, bound);
     } finally {
       key.free();
     }
