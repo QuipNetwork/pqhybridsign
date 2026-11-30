@@ -136,14 +136,37 @@ after a stateful signing attempt according to the binding's contract.
 ## SDK runtime activation
 
 Polkadot SDK commit `c2fd204d47` exposes opt-in v2 signing and verification
-through `HybridSignatureSchemeV2` for the four lattice suites. Existing
-hybrid `Pair` callers still sign and verify with v1.
+through `HybridSignatureSchemeV2` for the four lattice suites. In an ordinary
+SDK build, hybrid `Pair` callers continue to sign and verify with v1.
 
 Each deployment must define an activation boundary. Starting at that boundary,
 sign new authorizations with v2 and require v2 for verification. Retain v1
 for historical verification of authorizations governed by pre-activation
 rules. Select the verifier from trusted runtime history. A failed v2 check
 must reject the authorization without retrying v1.
+
+### Quip fresh local devnet
+
+The `local-v2` chain selects v2 at genesis (block 0). Block 1 and every
+subsequent block require v2 for H4 signed extrinsics, H4 BABE seals and H2
+GRANDPA votes. This fresh chain has no pre-activation authorizations.
+The validator build sets `quip_local_v2_genesis` in the native node and the
+embedded Wasm. Its chain spec has a separate chain ID and network protocol
+ID, and the binary requires `--chain local-v2`. The local browser and Python
+transaction signers select the same H4 transcript. The dedicated build and
+launch commands are in the `quip-validator` README under “Fresh local devnet
+with v2 hybrid signatures.”
+
+On 2026-11-30 the installed node started an Alice-only chain at genesis
+`0x291675de85e51906e812838747abc0fa4e46241413ee6ccb500d26b85fa791b5`.
+Against that genesis state, the runtime returned `InvalidTransaction::BadProof`
+for a correctly signed v1 `system.remark` and accepted the same call, account,
+nonce and genesis hash signed with v2. The transaction pool also rejected v1.
+The v2 transaction `0x435d5d2e5a4170f7c352282d374d7744caeaf3986913404eae58952ad6902ceb`
+finalized in block 6, `0x043519297fbaff78cb8dd635adcc6c825ee650a7f8691969aa604e86ec01308b`.
+A separate non-authoring node imported and finalized block 1. The compiled
+browser Wasm and Python signers produced identical v2 envelope bytes and
+both rejected the historical v1 fixture.
 
 ## Verification on 2026-11-29
 
@@ -158,16 +181,28 @@ unversioned `sign_deterministic` and `verify` methods.
 | Signature bindings | The C ABI harness, all 6 Python signature-version cases and all 79 npm tests passed. |
 | SDK crypto primitives and Substrate wrappers | All 77 tests passed, including bidirectional library/SDK interoperability and cross-version rejection for all four lattice suites. Both crates built for `wasm32-unknown-unknown` with default features disabled and `--cfg substrate_runtime`. |
 
+## Closure check on 2026-11-30
+
+All 24 GitLab jobs passed for library commit `81d578b`, including
+`release:validate`, the profile and cross-target builds, and the Rust, C++,
+Python and TypeScript artifact smoke tests. [Library pipeline #159](https://gitlab.com/quip.network/pqhybridsign/-/pipelines/3129512403)
+
+The three v2 lattice regressions in the audited configuration and all four SDK
+v2 interoperability tests passed again locally. At SDK commit `c2fd204d47`,
+hybrid `Pair` still signs and verifies with v1. GitLab lists no pipeline for
+that SDK commit.
+
 ## Remaining work
 
-- Define and implement the activation boundary in each deployment. Migrate
-  authorization signers and verifiers, including callers of the unversioned
+- For each deployment beyond the fresh local devnet, define and implement
+  its activation boundary. Migrate authorization signers and verifiers,
+  including callers of the unversioned
   bindings. Test the last pre-activation and first post-activation cases,
   rejection of v1 for new authorizations, and verification of historical v1
   data after activation.
 - Complete independent cryptographic and protocol review of the transcript
-  and implementation, update the published interoperability vectors and run
-  the full release and cross-target validation.
+  and implementation, and publish the v2 interoperability vectors. Validate
+  the activation change on the deployed runtime targets when it lands.
 
 Related integrations also retain legacy behavior. The external VRF bindings
 and the SDK's sr25519 VRF adapters use v1 (see QPA-06). V2 rotation is
