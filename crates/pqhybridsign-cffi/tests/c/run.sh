@@ -16,6 +16,9 @@ target_dir="$workspace_dir/target/release"
 out_dir="$(mktemp -d)"
 trap 'rm -rf "$out_dir"' EXIT
 
+python3 "$crate_dir/tests/c/vector_inputs.py" "$workspace_dir/crates/pqhybridsign/tests/vectors" \
+    > "$out_dir/lattice_vectors.inc"
+
 # The archive is named on the command line rather than found through -L/-l.
 # The crate builds both a cdylib and a staticlib into the same directory,
 # and -lpqhybridsign_cffi prefers the shared object, which then has to be
@@ -23,7 +26,7 @@ trap 'rm -rf "$out_dir"' EXIT
 # this test is for, and leaves the resulting binary with nothing to resolve
 # at startup.
 cc -std=c11 -Wall -Wextra -Werror \
-    -I "$crate_dir/include" \
+    -I "$crate_dir/include" -I "$out_dir" \
     "$crate_dir/tests/c/main.c" \
     -o "$out_dir/pqhybridsign_c_test" \
     "$target_dir/libpqhybridsign_cffi.a" \

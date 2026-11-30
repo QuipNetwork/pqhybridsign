@@ -42,6 +42,69 @@ static int expect_true(const char *what, int condition) {
     return 1;
 }
 
+struct byte_span {
+    const uint8_t *data;
+    size_t len;
+};
+
+struct lattice_vector {
+    uint8_t suite;
+    struct byte_span master_seed, msg, ctx, nonce, public_key, v1_signature, v2_signature;
+};
+
+static const struct lattice_vector lattice_vectors[] = {
+#include "lattice_vectors.inc"
+};
+
+static int check_vector_verify(const struct lattice_vector *v, uint8_t version,
+                               struct byte_span signature, bool expected) {
+    bool valid = !expected;
+    int rc = pqhs_verify_versioned(version, v->suite, v->public_key.data, v->public_key.len,
+                                   v->msg.data, v->msg.len, v->ctx.data, v->ctx.len,
+                                   signature.data, signature.len, &valid);
+    return expect_rc("vector verify", rc, PQHS_OK) +
+           expect_true("vector verification result", valid == expected);
+}
+
+static int check_lattice_vector(const struct lattice_vector *v) {
+    size_t sk_len, pk_len, sig_capacity;
+    if (pqhs_secret_key_len(v->suite, &sk_len) != PQHS_OK ||
+        pqhs_public_key_len(v->suite, &pk_len) != PQHS_OK ||
+        pqhs_signature_len(v->suite, &sig_capacity) != PQHS_OK) {
+        return expect_true("vector key and signature sizes", 0);
+    }
+    uint8_t *sk = malloc(sk_len), *pk = malloc(pk_len), *sig = malloc(sig_capacity);
+    int failures = 0;
+    if (!sk || !pk || !sig) {
+        failures = expect_true("vector allocation", 0);
+        goto done;
+    }
+    int rc = pqhs_keygen_from_seed(v->suite, v->master_seed.data, v->master_seed.len,
+                                   sk, sk_len, pk, pk_len);
+    if ((failures = expect_rc("vector keygen", rc, PQHS_OK))) goto done;
+    failures += expect_true("vector public key bytes", pk_len == v->public_key.len &&
+                            memcmp(pk, v->public_key.data, pk_len) == 0);
+
+    size_t written = 0;
+    rc = pqhs_sign_deterministic_versioned(PQHS_SIGNATURE_V2, v->suite, sk, sk_len,
+                                           v->msg.data, v->msg.len, v->ctx.data, v->ctx.len,
+                                           v->nonce.data, v->nonce.len, sig, sig_capacity, &written);
+    failures += expect_rc("vector v2 sign", rc, PQHS_OK);
+    failures += expect_true("vector v2 signature bytes", rc == PQHS_OK && written <= sig_capacity &&
+                            written == v->v2_signature.len &&
+                            memcmp(sig, v->v2_signature.data, written) == 0);
+    failures += check_vector_verify(v, PQHS_SIGNATURE_V2, v->v2_signature, true);
+    failures += check_vector_verify(v, PQHS_SIGNATURE_V1, v->v1_signature, true);
+    failures += check_vector_verify(v, PQHS_SIGNATURE_V1, v->v2_signature, false);
+    failures += check_vector_verify(v, PQHS_SIGNATURE_V2, v->v1_signature, false);
+done:
+    free(sk);
+    free(pk);
+    free(sig);
+    if (failures) fprintf(stderr, "FAIL: H%u interoperability vector\n", (unsigned)v->suite);
+    return failures;
+}
+
 /* ------------------------------------------------------------------ */
 /* ED-ML-44: stateless sign and verify                                       */
 /* ------------------------------------------------------------------ */
@@ -1256,6 +1319,9 @@ static int check_hybrid_leaf(void) {
 
 int main(void) {
     int failures = 0;
+    for (size_t i = 0; i < sizeof(lattice_vectors) / sizeof(lattice_vectors[0]); ++i) {
+        failures += check_lattice_vector(&lattice_vectors[i]);
+    }
     failures += check_ed_ml44();
     failures += check_ed_sh();
     failures += check_ed_sh_handle();

@@ -35,13 +35,14 @@
 // Adding external or cross-implementation vectors is Cycle 2 work.
 use pqhybridsign::composite::{keypair_from_seed, sign_deterministic, verify};
 use pqhybridsign::{
-    composite_delta,
+    component::PublicKeyFromSecret,
+    composite_delta, composite_v2, message,
     suite::{DeltaSuite, Suite},
 };
 use pqhybridsign::{EdFn512, EdMl44, SrFn512, SrMl44};
 
-#[derive(serde::Deserialize)]
-struct Vector {
+#[derive(Debug, PartialEq, serde::Deserialize)]
+struct Inputs {
     suite: String,
     label_hex: String,
     hkdf_info_includes_label_null_byte: bool,
@@ -50,10 +51,48 @@ struct Vector {
     msg_hex: String,
     nonce_hex: String,
     public_key_hex: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Vector {
+    #[serde(flatten)]
+    inputs: Inputs,
     signature_hex: String,
 }
 
-fn check<S: Suite>(v: &Vector) {
+#[derive(serde::Deserialize)]
+struct V2Vector {
+    #[serde(flatten)]
+    vector: Vector,
+    signature_version: String,
+    key_commitment_hex: String,
+    transcript_hex: String,
+}
+
+impl V2Vector {
+    fn signature(&self, inputs: &Inputs) -> Vec<u8> {
+        assert_eq!(self.signature_version, "v2");
+        assert_eq!(&self.vector.inputs, inputs);
+        let label = hex::decode(&inputs.label_hex).expect("label");
+        let pk = hex::decode(&inputs.public_key_hex).expect("public key");
+        let ctx = hex::decode(&inputs.ctx_hex).expect("context");
+        let msg = hex::decode(&inputs.msg_hex).expect("message");
+        let commitment = message::public_key_commitment_v2(&label, &pk);
+        assert_eq!(hex::encode(commitment), self.key_commitment_hex);
+        let mut transcript = vec![0; message::m_prime_v2_len(&label, &ctx, &msg).expect("length")];
+        let n = message::write_m_prime_v2(&mut transcript, &label, &commitment, &ctx, &msg)
+            .expect("transcript");
+        assert_eq!(hex::encode(&transcript[..n]), self.transcript_hex);
+        hex::decode(&self.vector.signature_hex).expect("v2 signature")
+    }
+}
+
+fn check<S: Suite>(legacy: &Vector, v2: &V2Vector)
+where
+    S::Classical: PublicKeyFromSecret,
+    S::Pq: PublicKeyFromSecret,
+{
+    let v = &legacy.inputs;
     let master: [u8; 32] = hex::decode(&v.master_seed_hex)
         .expect("seed")
         .try_into()
@@ -99,17 +138,31 @@ fn check<S: Suite>(v: &Vector) {
     sign_deterministic::<S>(&sk, &msg, &ctx, &nonce, &mut sig).expect("sign");
     assert_eq!(
         hex::encode(&sig),
-        v.signature_hex,
+        legacy.signature_hex,
         "{} signature drifted",
         v.suite
     );
     assert!(verify::<S>(&pk, &msg, &ctx, &sig));
+    let expected = v2.signature(v);
+    let key = composite_v2::fixed_signing_key::<S>(&sk, &pk, &mut vec![0; S::PUBLIC_KEY_LEN])
+        .expect("v2 signing key");
+    let mut signed = vec![0; S::SIGNATURE_LEN];
+    composite_v2::sign_fixed(&key, &msg, &ctx, &nonce, &mut signed).expect("v2 sign");
+    assert_eq!(signed, expected);
+    assert!(composite_v2::verify_fixed::<S>(&pk, &msg, &ctx, &expected));
+    assert!(!verify::<S>(&pk, &msg, &ctx, &expected));
+    assert!(!composite_v2::verify_fixed::<S>(&pk, &msg, &ctx, &sig));
 }
 
 /// Same shape as [`check`], for a [`DeltaSuite`] (EdFn512, SrFn512): the label is
 /// 28 bytes, not 26, and the signature length is not known ahead of
 /// signing.
-fn check_delta<S: DeltaSuite>(v: &Vector) {
+fn check_delta<S: DeltaSuite>(legacy: &Vector, v2: &V2Vector)
+where
+    S::Classical: PublicKeyFromSecret,
+    S::Pq: PublicKeyFromSecret,
+{
+    let v = &legacy.inputs;
     let master: [u8; 32] = hex::decode(&v.master_seed_hex)
         .expect("seed")
         .try_into()
@@ -152,37 +205,50 @@ fn check_delta<S: DeltaSuite>(v: &Vector) {
     sig.truncate(written);
     assert_eq!(
         hex::encode(&sig),
-        v.signature_hex,
+        legacy.signature_hex,
         "{} signature drifted",
         v.suite
     );
     assert!(composite_delta::verify::<S>(&pk, &msg, &ctx, &sig));
+    let expected = v2.signature(v);
+    let key = composite_v2::delta_signing_key::<S>(&sk, &pk, &mut vec![0; S::PUBLIC_KEY_LEN])
+        .expect("v2 signing key");
+    let mut signed = vec![0; S::MAX_SIGNATURE_LEN];
+    let written = composite_v2::sign_delta(&key, &msg, &ctx, &nonce, &mut signed).expect("v2 sign");
+    assert_eq!(&signed[..written], expected);
+    assert!(composite_v2::verify_delta::<S>(&pk, &msg, &ctx, &expected));
+    assert!(!composite_delta::verify::<S>(&pk, &msg, &ctx, &expected));
+    assert!(!composite_v2::verify_delta::<S>(&pk, &msg, &ctx, &sig));
 }
 
 #[test]
 fn ed_ml44_matches_the_golden_vector() {
     let v: Vector = serde_json::from_str(include_str!("vectors/h1.json")).expect("parse");
-    assert_eq!(v.suite, "ED-ML-44");
-    check::<EdMl44>(&v);
+    let v2 = serde_json::from_str(include_str!("vectors/v2/h1.json")).expect("parse v2");
+    assert_eq!(v.inputs.suite, "ED-ML-44");
+    check::<EdMl44>(&v, &v2);
 }
 
 #[test]
 fn sr_ml44_matches_the_golden_vector() {
     let v: Vector = serde_json::from_str(include_str!("vectors/h3.json")).expect("parse");
-    assert_eq!(v.suite, "SR-ML-44");
-    check::<SrMl44>(&v);
+    let v2 = serde_json::from_str(include_str!("vectors/v2/h3.json")).expect("parse v2");
+    assert_eq!(v.inputs.suite, "SR-ML-44");
+    check::<SrMl44>(&v, &v2);
 }
 
 #[test]
 fn ed_fn512_matches_the_golden_vector() {
     let v: Vector = serde_json::from_str(include_str!("vectors/h2.json")).expect("parse");
-    assert_eq!(v.suite, "ED-FN-512");
-    check_delta::<EdFn512>(&v);
+    let v2 = serde_json::from_str(include_str!("vectors/v2/h2.json")).expect("parse v2");
+    assert_eq!(v.inputs.suite, "ED-FN-512");
+    check_delta::<EdFn512>(&v, &v2);
 }
 
 #[test]
 fn sr_fn512_matches_the_golden_vector() {
     let v: Vector = serde_json::from_str(include_str!("vectors/h4.json")).expect("parse");
-    assert_eq!(v.suite, "SR-FN-512");
-    check_delta::<SrFn512>(&v);
+    let v2 = serde_json::from_str(include_str!("vectors/v2/h4.json")).expect("parse v2");
+    assert_eq!(v.inputs.suite, "SR-FN-512");
+    check_delta::<SrFn512>(&v, &v2);
 }

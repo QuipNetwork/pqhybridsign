@@ -308,6 +308,19 @@ test-debug:
     # `quip-hd` is off by default; the workspace run gets it only through
     # pqhybridsign-abi's feature unification. Test the crate with it directly.
     - cargo test --locked -p pqhybridsign --features quip-hd
+    - |
+      set -euo pipefail
+      vectors=crates/pqhybridsign/tests/vectors/v2
+      log=$(mktemp)
+      trap 'rm -f "$log"' EXIT
+      cargo test --locked -p pqhybridsign --test generate_vectors -- \
+        --ignored --exact generate_v2_lattice_vectors --nocapture 2>&1 | tee "$log"
+      # Cargo also succeeds when the filter matches zero tests.
+      for suite in h1 h2 h3 h4; do
+        grep -Fx "wrote $PWD/$vectors/$suite.json" "$log"
+      done
+      git diff --exit-code HEAD -- "$vectors"
+      test -z "$(git ls-files --others --exclude-standard -- "$vectors")"
 
 test-release:
   extends: .everywhere
@@ -507,6 +520,7 @@ c-abi:
     # Builds the cdylib/staticlib, then compiles and links tests/c/main.c
     # against the checked-in header and runs it: proof the header and the
     # library it describes agree, not just that the Rust side compiles.
+    - apt-get update && apt-get install -y --no-install-recommends python3
     - crates/pqhybridsign-cffi/tests/c/run.sh
 
 python:

@@ -61,6 +61,27 @@ test("suite names are the algorithm pairs, and the old names are gone", async ()
 });
 
 for (const [i, suite] of STATELESS_SUITES.entries()) {
+  test(`${suite}: v2 interoperability vector`, async () => {
+    const directory = "../../../pqhybridsign/tests/vectors";
+    const filename = `h${i + 1}.json`;
+    const vector = require(`${directory}/v2/${filename}`);
+    const legacy = Buffer.from(require(`${directory}/${filename}`).signature_hex, "hex");
+    assert.equal(vector.suite, suite);
+    assert.equal(vector.signature_version, "v2");
+    const msg = Buffer.from(vector.msg_hex, "hex");
+    const ctx = Buffer.from(vector.ctx_hex, "hex");
+    const nonce = Buffer.from(vector.nonce_hex, "hex");
+    const expected = Buffer.from(vector.signature_hex, "hex");
+    const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, Buffer.from(vector.master_seed_hex, "hex"));
+    assert.equal(Buffer.from(publicKey).toString("hex"), vector.public_key_hex);
+    const signed = await pqhs.signDeterministicVersioned("v2", suite, secretKey, msg, ctx, nonce);
+    assert.deepEqual(Buffer.from(signed), expected);
+    assert.equal(await pqhs.verifyVersioned("v2", suite, publicKey, msg, ctx, expected), true);
+    assert.equal(await pqhs.verifyVersioned("v1", suite, publicKey, msg, ctx, legacy), true);
+    assert.equal(await pqhs.verifyVersioned("v1", suite, publicKey, msg, ctx, expected), false);
+    assert.equal(await pqhs.verifyVersioned("v2", suite, publicKey, msg, ctx, legacy), false);
+  });
+
   test(`${suite}: keygenFromSeed -> sign -> verify resolves true`, async () => {
     const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(i + 1));
     const sig = await pqhs.sign(suite, secretKey, MSG, CTX);

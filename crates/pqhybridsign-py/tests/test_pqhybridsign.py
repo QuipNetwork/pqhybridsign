@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import ast
 import copy
+import hashlib
+import json
 import pickle
 from pathlib import Path
 
@@ -1154,6 +1156,37 @@ def test_vrf_stateless_key_derive_rejects_the_suite_before_the_master_length(sui
     BadLengthError; it now raises WrongEntryPointForSuiteError."""
     with pytest.raises(phs.WrongEntryPointForSuiteError):
         phs.VrfStatelessKey.derive(suite, bytes(31))
+
+
+@pytest.mark.parametrize("suite", STATELESS_SUITES)
+def test_v2_lattice_vector(suite):
+    directory = Path(__file__).resolve().parents[2] / "pqhybridsign/tests/vectors"
+    filename = f"h{int(suite)}.json"
+    vector = json.loads((directory / "v2" / filename).read_text())
+    legacy = bytes.fromhex(json.loads((directory / filename).read_text())["signature_hex"])
+    assert vector["signature_version"] == "v2"
+    msg = bytes.fromhex(vector["msg_hex"])
+    ctx = bytes.fromhex(vector["ctx_hex"])
+    nonce = bytes.fromhex(vector["nonce_hex"])
+    sk, pk = phs.keygen_from_seed(suite, bytes.fromhex(vector["master_seed_hex"]))
+    assert pk.hex() == vector["public_key_hex"]
+    # Reconstruct the documented transcript independently of the Rust generator.
+    label = bytes.fromhex(vector["label_hex"])
+    commitment = hashlib.sha256(
+        b"pqhybridsign/composite-public-key/v2\x00"
+        + len(label).to_bytes(8, "big") + label
+        + len(pk).to_bytes(8, "big") + pk
+    ).digest()
+    assert commitment.hex() == vector["key_commitment_hex"]
+    transcript = b"\x02" + label + commitment + bytes([len(ctx)]) + ctx + msg
+    assert transcript.hex() == vector["transcript_hex"]
+
+    expected = bytes.fromhex(vector["signature_hex"])
+    assert phs.sign_deterministic(suite, sk, msg, ctx, nonce, version="v2") == expected
+    assert phs.verify(suite, pk, msg, ctx, expected, version="v2")
+    assert phs.verify(suite, pk, msg, ctx, legacy, version="v1")
+    assert not phs.verify(suite, pk, msg, ctx, expected, version="v1")
+    assert not phs.verify(suite, pk, msg, ctx, legacy, version="v2")
 
 
 @pytest.mark.parametrize("suite", STATELESS_SUITES)
