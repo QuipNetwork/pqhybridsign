@@ -52,9 +52,13 @@ struct lattice_vector {
     struct byte_span master_seed, msg, ctx, nonce, public_key, v1_signature, v2_signature;
 };
 
-static const struct lattice_vector lattice_vectors[] = {
-#include "lattice_vectors.inc"
+struct vrf_vector {
+    uint8_t suite;
+    const char *profile;
+    struct byte_span master_seed, public_key, input, proof, output_context, output;
 };
+
+#include "vectors.inc"
 
 static int check_vector_verify(const struct lattice_vector *v, uint8_t version,
                                struct byte_span signature, bool expected) {
@@ -1259,46 +1263,50 @@ done:
     return failures;
 }
 
-static const uint8_t vrf_input[] = "epoch-7/slot-42/randomness";
-static const uint8_t vrf_context[] = "leadership-score";
-
 /* Check a proof through both verifiers and both output derivation paths. */
-static int check_vrf_transcript(uint8_t suite, uint8_t version, struct byte_span pk,
+static int check_vrf_transcript(const struct vrf_vector *v, uint8_t version,
                                 struct byte_span proof, uint8_t out[PQHS_VRF_OUTPUT_LEN]) {
+    uint8_t suite = v->suite;
+    struct byte_span pk = v->public_key, input = v->input, context = v->output_context;
     size_t capacity;
     if (pqhs_vrf_proof_len(suite, &capacity) != PQHS_OK || proof.len == 0 || proof.len > capacity)
         return expect_true("written VRF proof length is within the allocated buffer", 0);
     uint8_t other = version == PQHS_VRF_V1 ? PQHS_VRF_V2 : PQHS_VRF_V1;
     bool valid = false;
-    int rc = pqhs_vrf_verify_versioned(version, suite, pk.data, pk.len, vrf_input, sizeof(vrf_input),
+    int rc = pqhs_vrf_verify_versioned(version, suite, pk.data, pk.len, input.data, input.len,
                                        proof.data, proof.len, &valid);
     int failures = expect_rc("selected VRF verifier", rc, PQHS_OK);
     failures += expect_true("selected VRF verifier accepts", valid);
     valid = true;
-    rc = pqhs_vrf_verify_versioned(other, suite, pk.data, pk.len, vrf_input, sizeof(vrf_input),
+    rc = pqhs_vrf_verify_versioned(other, suite, pk.data, pk.len, input.data, input.len,
                                    proof.data, proof.len, &valid);
     failures += expect_rc("other VRF verifier", rc, PQHS_OK);
     failures += expect_true("other VRF verifier rejects", !valid);
     valid = version != PQHS_VRF_V1;
-    rc = pqhs_vrf_verify(suite, pk.data, pk.len, vrf_input, sizeof(vrf_input),
+    rc = pqhs_vrf_verify(suite, pk.data, pk.len, input.data, input.len,
                          proof.data, proof.len, &valid);
     failures += expect_rc("legacy VRF verifier", rc, PQHS_OK);
     failures += expect_true("legacy VRF verifier accepts only v1", valid == (version == PQHS_VRF_V1));
-    rc = pqhs_vrf_make_bytes_versioned(version, suite, pk.data, pk.len, vrf_input, sizeof(vrf_input),
-                                       proof.data, proof.len, vrf_context, sizeof(vrf_context),
+    rc = pqhs_vrf_make_bytes_versioned(version, suite, pk.data, pk.len, input.data, input.len,
+                                       proof.data, proof.len, context.data, context.len,
                                        out, PQHS_VRF_OUTPUT_LEN);
     failures += expect_rc("selected VRF output", rc, PQHS_OK);
+    if (version == PQHS_VRF_V2 && rc == PQHS_OK) {
+        failures += expect_true("v2 output matches the published vector",
+                                v->output.len == PQHS_VRF_OUTPUT_LEN &&
+                                memcmp(out, v->output.data, v->output.len) == 0);
+    }
     uint8_t rejected[PQHS_VRF_OUTPUT_LEN], sentinel[PQHS_VRF_OUTPUT_LEN];
     memset(sentinel, 0xa5, sizeof(sentinel));
     memcpy(rejected, sentinel, sizeof(rejected));
-    rc = pqhs_vrf_make_bytes_versioned(other, suite, pk.data, pk.len, vrf_input, sizeof(vrf_input),
-                                       proof.data, proof.len, vrf_context, sizeof(vrf_context),
+    rc = pqhs_vrf_make_bytes_versioned(other, suite, pk.data, pk.len, input.data, input.len,
+                                       proof.data, proof.len, context.data, context.len,
                                        rejected, sizeof(rejected));
     failures += expect_rc("other VRF output", rc, PQHS_ERR_INVALID_PROOF);
     failures += expect_true("rejected proof wrote no bytes",
                             memcmp(rejected, sentinel, sizeof(rejected)) == 0);
-    rc = pqhs_vrf_make_bytes(suite, pk.data, pk.len, vrf_input, sizeof(vrf_input),
-                             proof.data, proof.len, vrf_context, sizeof(vrf_context),
+    rc = pqhs_vrf_make_bytes(suite, pk.data, pk.len, input.data, input.len,
+                             proof.data, proof.len, context.data, context.len,
                              rejected, sizeof(rejected));
     if (version == PQHS_VRF_V1) {
         failures += expect_rc("legacy VRF output", rc, PQHS_OK);
@@ -1312,8 +1320,9 @@ static int check_vrf_transcript(uint8_t suite, uint8_t version, struct byte_span
     return failures;
 }
 
-static int check_versioned_vrf(uint8_t suite) {
-    const uint8_t seed[PQHS_MASTER_SEED_LEN] = {42};
+static int check_versioned_vrf(const struct vrf_vector *v) {
+    uint8_t suite = v->suite;
+    struct byte_span seed = v->master_seed, input = v->input;
     size_t pk_len, capacity, written = 0;
     if (pqhs_public_key_len(suite, &pk_len) != PQHS_OK ||
         pqhs_vrf_proof_len(suite, &capacity) != PQHS_OK) return fail("VRF sizes", 1);
@@ -1322,7 +1331,6 @@ static int check_versioned_vrf(uint8_t suite) {
     uint8_t legacy[PQHS_VRF_OUTPUT_LEN], bound[PQHS_VRF_OUTPUT_LEN];
     int rc, failures = 0;
     if (!pk || !proof) { failures = fail("VRF buffer allocation", 1); goto done; }
-    struct byte_span public_key = {pk, pk_len};
 
     if (suite <= 4) {
         size_t sk_len;
@@ -1330,44 +1338,50 @@ static int check_versioned_vrf(uint8_t suite) {
         if (rc != PQHS_OK) { failures = fail("VRF secret key size", rc); goto done; }
         sk = malloc(sk_len);
         if (!sk) { failures = fail("VRF secret key allocation", 1); goto done; }
-        rc = pqhs_keygen_from_seed(suite, seed, sizeof(seed), sk, sk_len, pk, pk_len);
+        rc = pqhs_keygen_from_seed(suite, seed.data, seed.len, sk, sk_len, pk, pk_len);
         if (rc != PQHS_OK) { failures = fail("VRF keygen", rc); goto done; }
-        rc = pqhs_vrf_prove_deterministic(suite, sk, sk_len, vrf_input, sizeof(vrf_input),
+        rc = pqhs_vrf_prove_deterministic(suite, sk, sk_len, input.data, input.len,
                                           proof, capacity, &written);
         if (rc != PQHS_OK) { failures = fail("legacy VRF prove", rc); goto done; }
-        failures += check_vrf_transcript(suite, PQHS_VRF_V1, public_key, (struct byte_span){proof, written}, legacy);
-        rc = pqhs_vrf_prove_deterministic_versioned(PQHS_VRF_V2, suite, sk, sk_len, vrf_input,
-                                                    sizeof(vrf_input), proof, capacity, &written);
+        failures += check_vrf_transcript(v, PQHS_VRF_V1, (struct byte_span){proof, written}, legacy);
+        rc = pqhs_vrf_prove_deterministic_versioned(PQHS_VRF_V2, suite, sk, sk_len, input.data, input.len,
+                                                    proof, capacity, &written);
         if (rc != PQHS_OK) { failures += fail("deterministic v2 VRF prove", rc); goto done; }
-        failures += check_vrf_transcript(suite, PQHS_VRF_V2, public_key, (struct byte_span){proof, written}, bound);
-        rc = pqhs_vrf_prove_versioned(PQHS_VRF_V2, suite, sk, sk_len, vrf_input, sizeof(vrf_input),
+        failures += expect_true("deterministic proof matches the published vector",
+                                written <= capacity && written == v->proof.len &&
+                                memcmp(proof, v->proof.data, written) == 0);
+        failures += check_vrf_transcript(v, PQHS_VRF_V2, (struct byte_span){proof, written}, bound);
+        rc = pqhs_vrf_prove_versioned(PQHS_VRF_V2, suite, sk, sk_len, input.data, input.len,
                                       proof, capacity, &written);
         if (rc != PQHS_OK) { failures += fail("hedged v2 VRF prove", rc); goto done; }
         uint8_t hedged[PQHS_VRF_OUTPUT_LEN];
-        failures += check_vrf_transcript(suite, PQHS_VRF_V2, public_key, (struct byte_span){proof, written}, hedged);
+        failures += check_vrf_transcript(v, PQHS_VRF_V2, (struct byte_span){proof, written}, hedged);
         if (!failures) failures += expect_true("proof randomness preserves the v2 output",
                                                memcmp(bound, hedged, sizeof(bound)) == 0);
     } else {
         budget_reset();
         PqhsStatelessBudget budget = make_budget();
-        rc = pqhs_vrf_key_derive(suite, seed, sizeof(seed), pk, pk_len, &key);
+        rc = pqhs_vrf_key_derive(suite, seed.data, seed.len, pk, pk_len, &key);
         if (rc != PQHS_OK) { failures = fail("dedicated VRF key", rc); goto done; }
-        rc = pqhs_vrf_prove_stateless(key, &budget, vrf_input, sizeof(vrf_input), proof, capacity, &written);
+        rc = pqhs_vrf_prove_stateless(key, &budget, input.data, input.len, proof, capacity, &written);
         if (rc != PQHS_OK) { failures = fail("legacy stateless VRF prove", rc); goto done; }
-        failures += check_vrf_transcript(suite, PQHS_VRF_V1, public_key, (struct byte_span){proof, written}, legacy);
+        failures += check_vrf_transcript(v, PQHS_VRF_V1, (struct byte_span){proof, written}, legacy);
         failures += expect_true("v1 spent one VRF budget unit", g_budget_count == 1);
         written = SIZE_MAX;
-        rc = pqhs_vrf_prove_stateless_versioned(0, key, &budget, vrf_input, sizeof(vrf_input), proof, capacity, &written);
+        rc = pqhs_vrf_prove_stateless_versioned(0, key, &budget, input.data, input.len, proof, capacity, &written);
         failures += expect_rc("unknown stateless VRF version", rc, PQHS_ERR_INVALID_VRF_VERSION);
         failures += expect_true("unknown version preserved VRF budget and count", g_budget_count == 1 && written == SIZE_MAX);
-        rc = pqhs_vrf_prove_stateless_versioned(PQHS_VRF_V2, key, &budget, vrf_input, sizeof(vrf_input),
+        rc = pqhs_vrf_prove_stateless_versioned(PQHS_VRF_V2, key, &budget, input.data, input.len,
                                                 proof, capacity, &written);
         if (rc != PQHS_OK) { failures += fail("v2 stateless VRF prove", rc); goto done; }
         failures += expect_true("v2 spent the next VRF budget unit", g_budget_count == 2);
-        failures += check_vrf_transcript(suite, PQHS_VRF_V2, public_key, (struct byte_span){proof, written}, bound);
+        failures += check_vrf_transcript(v, PQHS_VRF_V2, (struct byte_span){proof, written}, bound);
     }
     if (!failures) failures += expect_true("v1 and v2 derive different outputs",
                                            memcmp(legacy, bound, sizeof(bound)) != 0);
+    failures += expect_true("derived public key matches the published vector",
+                            pk_len == v->public_key.len && memcmp(pk, v->public_key.data, pk_len) == 0);
+    failures += check_vrf_transcript(v, PQHS_VRF_V2, v->proof, bound);
 done:
     pqhs_vrf_key_free(key);
     free(sk);
@@ -1468,7 +1482,15 @@ int main(void) {
     failures += check_malformed_verify_input();
     failures += check_null_pointer_and_profile();
     failures += check_seed_and_vrf();
-    for (uint8_t suite = 1; suite <= 6; ++suite) failures += check_versioned_vrf(suite);
+    const char *profile = pqhs_profile_name();
+    size_t matched = 0;
+    for (size_t i = 0; i < sizeof(vrf_vectors) / sizeof(vrf_vectors[0]); ++i) {
+        const struct vrf_vector *v = &vrf_vectors[i];
+        if (v->profile && (!profile || strcmp(v->profile, profile) != 0)) continue;
+        failures += check_versioned_vrf(v);
+        ++matched;
+    }
+    failures += expect_true("one VRF vector per suite for the active profile", matched == 6);
     failures += check_unknown_vrf_version();
     failures += check_hybrid_leaf();
 

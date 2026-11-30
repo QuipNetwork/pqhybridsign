@@ -1210,6 +1210,42 @@ def test_vrf_stateless_key_derive_rejects_the_suite_before_the_master_length(sui
         phs.VrfStatelessKey.derive(suite, bytes(31))
 
 
+@pytest.mark.parametrize("suite", ALL_SUITES)
+def test_v2_vrf_interoperability_vector(suite):
+    directory = Path(__file__).resolve().parents[2] / "pqhybridsign/tests/vectors/vrf/v2"
+    if suite in STATEFUL_SUITES:
+        directory /= phs.profile_name()
+    vector = json.loads((directory / f"h{int(suite)}.json").read_text())
+    assert vector["vrf_version"] == "v2"
+    assert getattr(phs.Suite, vector["suite"].replace("-", "_")) == suite
+    seed = bytes.fromhex(vector["master_seed_hex"])
+    pk = bytes.fromhex(vector["public_key_hex"])
+    vrf_input = bytes.fromhex(vector["input_hex"])
+    context = bytes.fromhex(vector["output_context_hex"])
+    proof = bytes.fromhex(vector["proof_hex"])
+    output = bytes.fromhex(vector["output_hex"])
+
+    assert phs.vrf_verify(suite, pk, vrf_input, proof, version="v2")
+    assert phs.vrf_make_bytes(suite, pk, vrf_input, proof, context, version="v2") == output
+    assert not phs.vrf_verify(suite, pk, vrf_input, proof, version="v1")
+    with pytest.raises(phs.InvalidProofError):
+        phs.vrf_make_bytes(suite, pk, vrf_input, proof, context, version="v1")
+
+    if suite in STATELESS_SUITES:
+        sk, derived_pk = phs.keygen_from_seed(suite, seed)
+        assert derived_pk == pk
+        assert phs.vrf_prove_deterministic(suite, sk, vrf_input, version="v2") == proof
+    else:
+        assert vector["profile_name"] == phs.profile_name()
+        key, derived_pk = phs.VrfStatelessKey.derive(suite, seed)
+        assert derived_pk == pk
+        budget = MemoryBudget()
+        fresh = key.prove(budget, vrf_input, version="v2")
+        assert list(budget.spent.values()) == [1]
+        assert phs.vrf_verify(suite, pk, vrf_input, fresh, version="v2")
+        assert phs.vrf_make_bytes(suite, pk, vrf_input, fresh, context, version="v2") == output
+
+
 @pytest.mark.parametrize("suite", STATELESS_SUITES)
 def test_v2_lattice_vector(suite):
     directory = Path(__file__).resolve().parents[2] / "pqhybridsign/tests/vectors"

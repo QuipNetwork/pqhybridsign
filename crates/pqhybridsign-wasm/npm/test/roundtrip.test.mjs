@@ -393,10 +393,66 @@ test("VRF operations reject an unknown version", async () => {
   }
 });
 
-test("the web entry point exchanges v2 VRF proofs and outputs with Node", async () => {
+async function loadWebApi() {
   const { initSync } = await import("../web/pqhybridsign_wasm.js");
   initSync({ module: await readFile(new URL("../web/pqhybridsign_wasm_bg.wasm", import.meta.url)) });
-  const web = await import("../dist/index.web.mjs");
+  return import("../dist/index.web.mjs");
+}
+
+async function checkVrfVector(api, suite, vector) {
+  const seed = Buffer.from(vector.master_seed_hex, "hex");
+  const pk = Buffer.from(vector.public_key_hex, "hex");
+  const input = Buffer.from(vector.input_hex, "hex");
+  const context = Buffer.from(vector.output_context_hex, "hex");
+  const proof = Buffer.from(vector.proof_hex, "hex");
+  const output = Buffer.from(vector.output_hex, "hex");
+
+  assert.equal(vector.suite, suite);
+  assert.equal(vector.vrf_version, "v2");
+  assert.equal(await api.vrfVerifyVersioned("v2", suite, pk, input, proof), true);
+  const derived = await api.vrfMakeBytesVersioned("v2", suite, pk, input, proof, context);
+  assert.deepEqual(Buffer.from(derived), output);
+  assert.equal(await api.vrfVerifyVersioned("v1", suite, pk, input, proof), false);
+  await assert.rejects(api.vrfMakeBytesVersioned("v1", suite, pk, input, proof, context), /did not verify/);
+
+  if (STATELESS_SUITES.includes(suite)) {
+    const { secretKey, publicKey } = await api.keygenFromSeed(suite, seed);
+    assert.deepEqual(Buffer.from(publicKey), pk);
+    const generated = await api.vrfProveDeterministicVersioned("v2", suite, secretKey, input);
+    assert.deepEqual(Buffer.from(generated), proof);
+    return;
+  }
+
+  assert.equal(vector.profile_name, await api.profileName());
+  const { key, publicKey } = await api.deriveVrfStatelessKey(suite, seed);
+  try {
+    assert.deepEqual(Buffer.from(publicKey), pk);
+    const budget = new MemoryStatelessBudget();
+    const fresh = await key.proveVersioned("v2", budget, input);
+    assert.deepEqual(budget.counts, [1]);
+    assert.equal(await api.vrfVerifyVersioned("v2", suite, pk, input, fresh), true);
+    const freshOutput = await api.vrfMakeBytesVersioned("v2", suite, pk, input, fresh, context);
+    assert.deepEqual(Buffer.from(freshOutput), output);
+  } finally {
+    key.free();
+  }
+}
+
+for (const entry of ["node", "web"]) {
+  test(`${entry} v2 VRF interoperability vectors`, async (t) => {
+    const api = entry === "node" ? pqhs : await loadWebApi();
+    const directory = "../../../pqhybridsign/tests/vectors/vrf/v2";
+    const profile = await api.profileName();
+    for (const [index, suite] of [...STATELESS_SUITES, ...STATEFUL_SUITES].entries()) {
+      const subdir = STATEFUL_SUITES.includes(suite) ? profile : "";
+      const path = join(directory, subdir, `h${index + 1}.json`);
+      await t.test(suite, () => checkVrfVector(api, suite, require(path)));
+    }
+  });
+}
+
+test("the web entry point exchanges v2 VRF proofs and outputs with Node", async () => {
+  const web = await loadWebApi();
   const suite = "ED-ML-44";
   const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(42));
   const args = ["v2", suite, secretKey, VRF_INPUT];

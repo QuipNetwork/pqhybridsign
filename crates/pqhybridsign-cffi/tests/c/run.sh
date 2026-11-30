@@ -17,7 +17,7 @@ out_dir="$(mktemp -d)"
 trap 'rm -rf "$out_dir"' EXIT
 
 python3 "$crate_dir/tests/c/vector_inputs.py" "$workspace_dir/crates/pqhybridsign/tests/vectors" \
-    > "$out_dir/lattice_vectors.inc"
+    > "$out_dir/vectors.inc"
 
 # The archive is named on the command line rather than found through -L/-l.
 # The crate builds both a cdylib and a staticlib into the same directory,
