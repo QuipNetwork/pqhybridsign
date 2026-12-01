@@ -1,10 +1,9 @@
 # QPA-06 — Hybrid VRF proofs bound to the complete public key
 
-**Status.** The opt-in v2 VRF is implemented and tested for H1–H6 in
-`pqhybridsign` at `44d254c`. QPA-06 remains open for consensus integration,
-deployment validation, and independent cryptographic and protocol review.
-The SDK and validator observations below refer to `polkadot-sdk` at
-`fae6bf7e14` and `quip-validator` at `be59879`.
+**Status as of 2026-11-30.** The library implements the opt-in v2 VRF for
+H1–H6. The fresh Alice-only `local-v2` devnet demonstrated H4 BABE VRF v2
+from epoch 0. QPA-06 remains open for independent cryptographic and protocol
+review. Activation and replay validation remain open for existing chains.
 
 ## What v2 authenticates
 
@@ -58,29 +57,25 @@ Local validation at `44d254c` passed the native C suite, 263 Python tests,
 both Clippy checks. The Rust vector conformance suite also passed separately
 under each of the four SHRINCS profiles.
 
-## Remaining work
+## Remediation checklist
 
-1. **Polkadot SDK.** The `sr25519_mldsa44` (H3) and `sr25519_fndsa512`
-   (H4) adapters in `quip/primitives/crypto/src/substrate/` still call v1.
-   Wire the v2 fixed and delta APIs through proving, verification, and
-   output derivation. For H4 BABE, carry the same version through keystore
-   signing, slot eligibility, header import, and runtime epoch randomness.
-   Check the adapters against the H3/H4 vectors and verify that author and
-   importer derive identical slot and randomness bytes for a given context.
-2. **Quip validator.** Pin the integrated SDK and exercise the H4 BABE
-   path on a fresh local devnet with v2 required from genesis. The QPA-05
-   `local-v2` preset activates hybrid signatures only. Demonstrate that
-   one node authors a v2 VRF-bearing block, a second node imports it, and
-   a v1 proof is rejected for the same epoch. For any existing chain,
-   define a consensus activation epoch, preserve v1 for earlier history,
-   and test replay across that boundary before rollout.
-3. **Authority registration.** Verify that genesis provisioning and
-   session-key registration and rotation authorize the owner's complete
-   BABE key before the relevant epoch input becomes predictable.
-   `session.set_keys` already checks an ownership proof. Test that the
-   check binds both halves to the owner and that an unauthorized pair
-   cannot enter the authority set. Record the corresponding authorization
-   evidence for keys supplied directly at genesis.
-4. **Review and closure.** Obtain independent review of the v2 transcript,
-   output derivation, and activation rules. Record the reviewed revisions
-   and the consensus test evidence for each deployment claiming closure.
+- [x] **SDK integration.** At `f84aeaabda`, the H3 and H4 adapters support
+  v2 proving, verification and output derivation. H4 BABE uses the same
+  epoch-selected version for keystore signing, slot eligibility, header
+  import and runtime randomness. [BABE activation policy and tests](https://gitlab.com/quip.network/polkadot-sdk/-/blob/f84aeaabda23e807b12be868eafbd65e273cb1c6/substrate/primitives/consensus/babe/src/lib.rs)
+- [x] **Authority registration.** Runtime tests verify Alice's ownership of
+  the complete H4 key installed at genesis. Session tests reject a proof for
+  the wrong owner or a change to either key half, and confirm that an
+  authorized rotation queues the new key one session before activation.
+  [Validator ownership and rotation evidence](https://gitlab.com/quip.network/quip-validator/-/blob/f592df08fc6dccab46ad8229db5bcabf6795c923/docs/qpa-06-remediation.md#closure-scope)
+- [x] **Two-node devnet run.** The validator node built at `a9a341d` pinned
+  SDK `f84aeaabda` and library `5d8fc9b`. Alice authored v2 primary block 4.
+  A separate full node imported the identical header and body and rejected a
+  valid v1 proof for the same epoch and slot.
+  [Validator run, hashes and reproduction steps](https://gitlab.com/quip.network/quip-validator/-/blob/f592df08fc6dccab46ad8229db5bcabf6795c923/docs/qpa-06-remediation.md)
+- [ ] **Independent review.** Obtain cryptographic and protocol review of
+  the v2 transcript, output derivation and activation rules. Record the
+  reviewed revisions and the consensus evidence for each deployment in scope.
+- [ ] **Existing chains.** For each rollout, document authorization of the
+  deployment's authority keys, set the activation epoch, retain v1
+  verification for earlier history and test replay across the boundary.
