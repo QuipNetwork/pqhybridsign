@@ -11,7 +11,7 @@ use fn_dsa::{
     FN_DSA_LOGN_512, HASH_ID_RAW,
 };
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// FN-DSA-512 post-quantum component (Falcon), `fn-dsa` crate 0.4.0.
 ///
@@ -76,11 +76,15 @@ impl PqScheme for Falcon512 {
         rng: &mut impl rand_core::CryptoRngCore,
         sig_out: &mut [u8],
     ) -> Result<()> {
-        let mut seed = [0u8; 32];
-        rng.fill_bytes(&mut seed);
-        let result = sign_with_seed(sk, msg, &seed, sig_out);
-        seed.zeroize();
-        result
+        check_len(sig_out, Self::SIGNATURE_LEN)?;
+        // Match the key-decode error returned by sign_with_seed.
+        if sk.len() != Self::SECRET_KEY_LEN {
+            return Err(Error::ComponentFailure);
+        }
+        let mut seed = Zeroizing::new([0; 32]);
+        rng.try_fill_bytes(&mut *seed)
+            .map_err(|_| Error::ComponentFailure)?;
+        sign_with_seed(sk, msg, &seed, sig_out)
     }
 
     /// See `nonce_seed` for the seed construction: the same length-prefixed

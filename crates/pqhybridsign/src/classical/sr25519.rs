@@ -10,7 +10,7 @@ use curve25519_dalek::traits::IsIdentity;
 use schnorrkel::context::attach_rng;
 use schnorrkel::{signing_context, ExpansionMode, MiniSecretKey, PublicKey, SecretKey, Signature};
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// sr25519 classical component, Schnorr over Ristretto.
 ///
@@ -79,11 +79,12 @@ impl ClassicalScheme for Sr25519 {
         rng: &mut impl rand_core::CryptoRngCore,
         sig_out: &mut [u8],
     ) -> Result<()> {
-        let mut seed = [0u8; 32];
-        rng.fill_bytes(&mut seed);
-        let result = sign_with_rng(sk, msg, label, &mut SeededRng::new(seed), sig_out);
-        seed.zeroize();
-        result
+        check_len(sk, Self::SECRET_KEY_LEN)?;
+        check_len(sig_out, Self::SIGNATURE_LEN)?;
+        let mut seed = Zeroizing::new([0; 32]);
+        rng.try_fill_bytes(&mut *seed)
+            .map_err(|_| Error::ComponentFailure)?;
+        sign_with_rng(sk, msg, label, &mut SeededRng::new(*seed), sig_out)
     }
 
     fn sign_deterministic(
@@ -218,7 +219,7 @@ mod vrf_impl {
     use schnorrkel::vrf::{VRFPreOut, VRFProof, KUSAMA_VRF};
     use schnorrkel::{signing_context, SecretKey};
     use subtle::Choice;
-    use zeroize::Zeroize;
+    use zeroize::{Zeroize, Zeroizing};
 
     /// Domain separator for the VRF proof's deterministic nonce seed.
     ///
@@ -245,18 +246,20 @@ mod vrf_impl {
             pre_output_out: &mut [u8],
             proof_out: &mut [u8],
         ) -> Result<()> {
-            let mut seed = [0u8; 32];
-            rng.fill_bytes(&mut seed);
-            let result = evaluate_with_rng(
+            check_len(sk, Self::SECRET_KEY_LEN)?;
+            check_len(pre_output_out, PRE_OUTPUT_LEN)?;
+            check_len(proof_out, Self::PROOF_LEN)?;
+            let mut seed = Zeroizing::new([0; 32]);
+            rng.try_fill_bytes(&mut *seed)
+                .map_err(|_| Error::ComponentFailure)?;
+            evaluate_with_rng(
                 sk,
                 label,
                 input,
-                &mut SeededRng::new(seed),
+                &mut SeededRng::new(*seed),
                 pre_output_out,
                 proof_out,
-            );
-            seed.zeroize();
-            result
+            )
         }
 
         fn vrf_evaluate_deterministic(

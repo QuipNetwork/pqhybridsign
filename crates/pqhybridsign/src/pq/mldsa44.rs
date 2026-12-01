@@ -65,11 +65,12 @@ impl PqScheme for MlDsa44 {
         rng: &mut impl rand_core::CryptoRngCore,
         sig_out: &mut [u8],
     ) -> Result<()> {
-        let mut rnd = [0u8; 32];
-        rng.fill_bytes(&mut rnd);
-        let result = sign_with_rnd(sk, msg, &rnd, sig_out);
-        rnd.zeroize();
-        result
+        check_len(sig_out, Self::SIGNATURE_LEN)?;
+        check_len(sk, Self::SECRET_KEY_LEN)?;
+        let mut rnd = Zeroizing::new([0; 32]);
+        rng.try_fill_bytes(&mut *rnd)
+            .map_err(|_| Error::ComponentFailure)?;
+        sign_with_rnd(sk, msg, &rnd, sig_out)
     }
 
     /// Ignores `_nonce`: the deterministic variant is fixed by FIPS 204 to

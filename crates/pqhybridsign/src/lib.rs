@@ -15,6 +15,13 @@ Six suites, all AND-composed from a classical and a post-quantum half:
 - **EdSh** ed25519 + SHRINCS, **SrSh** sr25519 + SHRINCS (stateful, behind the
   `stateful` feature)
 
+# Hedged operations
+
+When the caller's RNG reports an entropy error during hedged signing or VRF
+generation, the component returns [`error::Error::ComponentFailure`]. Discard
+the entire signature or proof buffer on any error. An earlier component may
+already have written its output.
+
 # Module layout
 
 The composite foundation is a toolkit: every module is public API and is

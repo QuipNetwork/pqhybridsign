@@ -50,7 +50,8 @@ pub fn keygen_from_seed(
 }
 
 /// Hedged signing for `suite`. Returns the number of bytes written into
-/// `sig_out`.
+/// `sig_out`. Discard the entire buffer on error, including when the RNG
+/// reports a failure after an earlier component has signed.
 ///
 /// # Errors
 ///

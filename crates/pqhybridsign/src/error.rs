@@ -51,7 +51,7 @@ pub enum Error {
         /// The length actually supplied, greater than `expected`.
         actual: usize,
     },
-    /// A component crate reported an internal failure.
+    /// A component failed, including when its hedging RNG reported an error.
     ComponentFailure,
     /// A hybrid VRF proof did not verify under the public key and input it
     /// was presented with, so no output bytes were derived from it.
