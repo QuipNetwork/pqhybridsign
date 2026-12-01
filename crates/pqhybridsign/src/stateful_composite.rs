@@ -1196,10 +1196,15 @@ mod tests {
         }
     }
 
-    pub struct FakePq;
+    pub struct TestPq<const LONG_NAME: bool>;
+    type FakePq = TestPq<false>;
 
-    impl PqStatefulScheme for FakePq {
-        const NAME: &'static str = "fake";
+    impl<const LONG_NAME: bool> PqStatefulScheme for TestPq<LONG_NAME> {
+        const NAME: &'static str = if LONG_NAME {
+            "custom-stateful-component-with-a-long-registry-token"
+        } else {
+            "fake"
+        };
         const SEED_LEN: usize = 1;
         const PUBLIC_KEY_LEN: usize = 1;
         const VERIFY_KEY_LEN: usize = 1;
@@ -1435,6 +1440,38 @@ mod tests {
         label_len = 20,
         rotate_label = "hybrid-stub-fake-rotate-v1",
         rotate_label_len = 27,
+    }
+
+    crate::hybrid_stateful_suite! {
+        LongLabelStateful,
+        classical = crate::classical::Ed25519 as "ed25519",
+        pq = TestPq<true> as "custom-stateful-component-with-a-long-registry-token",
+        label = "hybrid-ed25519-custom-stateful-component-with-a-long-registry-token-v1",
+        label_len = 71,
+        rotate_label = "hybrid-ed25519-custom-stateful-component-with-a-long-registry-token-rotate-v1",
+        rotate_label_len = 78,
+    }
+
+    #[test]
+    fn custom_stateful_suite_generates_keys() {
+        let (_, public) = keygen::<LongLabelStateful>(&[7; 32], 1).expect("custom suite keygen");
+        assert_eq!(public.classical().len(), 32);
+    }
+
+    #[cfg(feature = "vrf")]
+    #[test]
+    fn custom_stateful_suite_derives_the_dedicated_vrf_key() {
+        let master = [7; 32];
+        let info = [b"vrf-stateless/".as_slice(), LongLabelStateful::LABEL].concat();
+        let mut expected_seed = [0; 32];
+        hkdf::Hkdf::<sha2::Sha256>::new(Some(b"hybrid-sig"), &master)
+            .expand(&info, &mut expected_seed)
+            .expect("reference expansion");
+        let (_, expected) = keygen::<LongLabelStateful>(&expected_seed, 1).expect("reference key");
+        let (_, public) = crate::vrf::derive_stateless_key::<LongLabelStateful>(&master)
+            .expect("dedicated custom suite key");
+        assert_eq!(public.classical(), expected.classical());
+        assert_eq!(public.pq_verify_key(), expected.pq_verify_key());
     }
 
     /// How many bytes `RaggedPq::sign_stateful` claims to have written.

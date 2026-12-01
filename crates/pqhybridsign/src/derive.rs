@@ -16,8 +16,6 @@ const SALT: &[u8] = b"hybrid-sig";
 const CLASSICAL_INFO_PREFIX: &[u8] = b"classical/";
 /// Info prefix for the post-quantum component.
 const PQ_INFO_PREFIX: &[u8] = b"pq/";
-/// Longest label in the registry is 43 bytes. 64 leaves headroom.
-const MAX_INFO: usize = 64 + 16;
 
 /// Expand a master seed into the two component seeds.
 ///
@@ -53,40 +51,16 @@ pub fn derive_component_seeds(
     // without needing its optional `generic-array` integration.
     prk.as_mut_slice().zeroize();
 
-    let mut info = [0u8; MAX_INFO];
-    let write_info = |info: &mut [u8; MAX_INFO], prefix: &[u8]| -> Result<usize> {
-        let n = prefix.len() + label.len();
-        if n > MAX_INFO {
-            return Err(Error::OutputBufferTooSmall {
-                needed: n,
-                actual: MAX_INFO,
-            });
-        }
-        info[..prefix.len()].copy_from_slice(prefix);
-        info[prefix.len()..n].copy_from_slice(label);
-        Ok(n)
-    };
-
-    let n = write_info(&mut info, CLASSICAL_INFO_PREFIX)?;
-    hk.expand(&info[..n], classical_out)
+    hk.expand_multi_info(&[CLASSICAL_INFO_PREFIX, label], classical_out)
         .map_err(|_| Error::ComponentFailure)?;
-
-    let n = write_info(&mut info, PQ_INFO_PREFIX)?;
-    let result = hk
-        .expand(&info[..n], pq_out)
-        .map_err(|_| Error::ComponentFailure);
-    info.zeroize();
-    result
+    hk.expand_multi_info(&[PQ_INFO_PREFIX, label], pq_out)
+        .map_err(|_| Error::ComponentFailure)
 }
 
 /// Info prefix for hard-junction derivation. Distinct from `classical/` and
 /// `pq/` above so a junction child can never collide with a component seed.
 const JUNCTION_INFO_PREFIX: &[u8] = b"junction/hard/";
-/// `JUNCTION_INFO_PREFIX` followed by a 32-byte chain code, with no length
-/// prefix on either field: both are fixed-width, so unlike the
-/// `classical/`/`pq/` labels above (which are caller-supplied and need the
-/// `write_info` length check) there is no variable-length input here for a
-/// length-prefix omission to make ambiguous.
+/// Both fields have fixed widths: the prefix followed by a 32-byte chain code.
 const JUNCTION_INFO_LEN: usize = JUNCTION_INFO_PREFIX.len() + 32;
 
 /// Info prefix for the dedicated hybrid-VRF stateless-binding seed
@@ -144,31 +118,16 @@ const VRF_STATELESS_INFO_PREFIX: &[u8] = b"vrf-stateless/";
 ///
 /// # Errors
 ///
-/// [`Error::OutputBufferTooSmall`] if `label` is long enough that the info
-/// string overruns `MAX_INFO`, which no registry label comes close to doing.
 /// [`Error::ComponentFailure`] if HKDF expansion fails, which does not
 /// happen for any fixed-length output this crate requests.
 pub fn derive_stateless_vrf_seed(master: &[u8; 32], label: &[u8]) -> Result<[u8; 32]> {
     let (mut prk, hk) = Hkdf::<Sha256>::extract(Some(SALT), master);
     prk.as_mut_slice().zeroize();
 
-    let n = VRF_STATELESS_INFO_PREFIX.len() + label.len();
-    if n > MAX_INFO {
-        return Err(Error::OutputBufferTooSmall {
-            needed: n,
-            actual: MAX_INFO,
-        });
-    }
-    let mut info = [0u8; MAX_INFO];
-    info[..VRF_STATELESS_INFO_PREFIX.len()].copy_from_slice(VRF_STATELESS_INFO_PREFIX);
-    info[VRF_STATELESS_INFO_PREFIX.len()..n].copy_from_slice(label);
-
     let mut seed = [0u8; 32];
-    let result = hk
-        .expand(&info[..n], &mut seed)
-        .map_err(|_| Error::ComponentFailure);
-    info.zeroize();
-    result.map(|()| seed)
+    hk.expand_multi_info(&[VRF_STATELESS_INFO_PREFIX, label], &mut seed)
+        .map_err(|_| Error::ComponentFailure)?;
+    Ok(seed)
 }
 
 /// Derives a new master seed from a parent master seed and a hard-derivation
