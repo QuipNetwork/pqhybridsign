@@ -125,9 +125,39 @@ fn components_validate_lengths_before_reading_entropy() {
         MlDsa44::sign(&[], b"m", &mut rng, &mut []),
         Err(Error::BadLength { .. })
     ));
-    assert!(matches!(
-        Falcon512::sign(&[], b"m", &mut rng, &mut []),
-        Err(Error::BadLength { .. })
-    ));
     assert_eq!(rng.attempts, 0);
+}
+
+#[test]
+fn falcon_reports_the_invalid_length_before_reading_entropy() {
+    const SK: usize = Falcon512::SECRET_KEY_LEN;
+    const SIG: usize = Falcon512::SIGNATURE_LEN;
+    let mut secret = [0; SK + 1];
+    let mut public = [0; Falcon512::PUBLIC_KEY_LEN];
+    Falcon512::derive(&[37; 32], &mut secret[..SK], &mut public).unwrap();
+    let mut signature = [0; SIG + 1];
+    let mut rng = TestEntropy::new(0);
+    for (key_len, out_len, expected, actual) in [
+        (SK - 1, SIG, SK, SK - 1),
+        (SK + 1, SIG, SK, SK + 1),
+        (SK, SIG - 1, SIG, SIG - 1),
+        (SK, SIG + 1, SIG, SIG + 1),
+        (0, 0, SIG, 0),
+    ] {
+        assert_eq!(
+            Falcon512::sign(
+                &secret[..key_len],
+                b"m",
+                &mut rng,
+                &mut signature[..out_len]
+            ),
+            Err(Error::BadLength { expected, actual }),
+        );
+    }
+    assert_eq!(rng.attempts, 0);
+    assert_eq!(
+        Falcon512::sign(&secret[..SK], b"m", &mut rng, &mut signature[..SIG]),
+        Err(Error::ComponentFailure),
+    );
+    assert_eq!(rng.attempts, 1);
 }
