@@ -89,6 +89,35 @@ fn a_signature_round_trips() {
 }
 
 #[test]
+fn delta_structure_is_checked_before_message_framing() {
+    use common::{HASH_PQ_VERIFICATIONS, SR_FRAME_CHECKS};
+    let (sk, pk) = keys::<DeltaH4Test>(1);
+    let mut sig = vec![0; DeltaH4Test::MAX_SIGNATURE_LEN];
+    let written = sign_deterministic::<DeltaH4Test>(&sk, b"m", b"", b"", &mut sig).unwrap();
+    sig.truncate(written);
+    sig.push(0); // One extra byte beyond the declared delta body.
+
+    SR_FRAME_CHECKS.set(0);
+    HASH_PQ_VERIFICATIONS.set(0);
+    for msg in [b"m".as_slice(), &[0; 600]] {
+        for malformed in [&[][..], &sig[..written - 1], sig.as_slice()] {
+            assert!(!verify::<DeltaH4Test>(&pk, msg, b"", malformed));
+        }
+    }
+    assert_eq!(SR_FRAME_CHECKS.get(), 0);
+    assert_eq!(HASH_PQ_VERIFICATIONS.get(), 0);
+
+    sig.truncate(written);
+    assert!(verify::<DeltaH4Test>(&pk, b"m", b"", &sig));
+    assert_eq!(SR_FRAME_CHECKS.get(), 1);
+    assert_eq!(HASH_PQ_VERIFICATIONS.get(), 1);
+
+    sig[0] ^= 1; // Preserve the framing and invalidate only the classical half.
+    assert!(!verify::<DeltaH4Test>(&pk, b"m", b"", &sig));
+    assert_eq!(HASH_PQ_VERIFICATIONS.get(), 2);
+}
+
+#[test]
 fn the_wire_layout_carries_a_real_delta_field() {
     let (sk, _pk) = keys::<DeltaH2Test>(2);
     let mut sig = vec![0u8; DeltaH2Test::MAX_SIGNATURE_LEN];

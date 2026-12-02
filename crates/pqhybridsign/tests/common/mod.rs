@@ -89,6 +89,12 @@ pub struct HashClassical;
 pub struct HashClassicalSr;
 pub struct HashPq;
 
+// Each verifier test observes only calls made on its own thread.
+thread_local! {
+    pub(super) static SR_FRAME_CHECKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(super) static HASH_PQ_VERIFICATIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// Fill `out` with counter-indexed SHA-256 blocks over `parts`.
 fn kdf(out: &mut [u8], domain: &[u8], parts: &[&[u8]]) {
     for (counter, chunk) in out.chunks_mut(32).enumerate() {
@@ -132,9 +138,9 @@ fn classical_verify(pk: &[u8], msg: &[u8], label: &[u8], sig: &[u8]) -> Choice {
 }
 
 macro_rules! hash_classical_impl {
-    ($ty:ty, $name:literal $(, $limit:literal)?) => {
+    ($ty:ty, $name:literal $(, $field_policy:item)?) => {
         impl ClassicalScheme for $ty {
-            $(const MAX_TRANSCRIPT_FIELD_LEN: usize = $limit;)?
+            $($field_policy)?
             const NAME: &'static str = $name;
             const PUBLIC_KEY_LEN: usize = 32;
             const SECRET_KEY_LEN: usize = 32;
@@ -168,10 +174,21 @@ macro_rules! hash_classical_impl {
 }
 
 pub struct LimitedClassical;
-hash_classical_impl!(LimitedClassical, "limited", 64);
+hash_classical_impl!(
+    LimitedClassical,
+    "limited",
+    const MAX_TRANSCRIPT_FIELD_LEN: usize = 64;
+);
 
 hash_classical_impl!(HashClassical, "ed25519");
-hash_classical_impl!(HashClassicalSr, "sr25519");
+hash_classical_impl!(
+    HashClassicalSr,
+    "sr25519",
+    fn check_transcript_len(len: usize) -> Result<()> {
+        SR_FRAME_CHECKS.with(|n| n.set(n.get() + 1));
+        HashClassical::check_transcript_len(len)
+    }
+);
 
 fn pq_public(sk: &[u8]) -> [u8; 32] {
     let mut pk = [0u8; 32];
@@ -215,6 +232,7 @@ macro_rules! hash_pq_impl {
                 pq_sign(sk, msg, sig_out)
             }
             fn verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Choice {
+                HASH_PQ_VERIFICATIONS.with(|n| n.set(n.get() + 1));
                 let mut expected = [0u8; $siglen];
                 kdf(&mut expected, b"stub-pq-sig", &[pk, msg]);
                 sig.ct_eq(&expected)

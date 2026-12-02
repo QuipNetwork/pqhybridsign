@@ -154,22 +154,19 @@ pub fn sign_deterministic<S: DeltaSuite>(
 
 /// Composite verification. Both components must accept.
 ///
-/// The two component results combine with a bitwise `Choice` conjunction,
-/// never `&&`, mirroring [`crate::composite::verify`]: no short circuit, so
-/// neither the result nor the running time reveals which component failed
-/// or whether the wire encoding itself was malformed.
+/// Reject malformed delta encodings before framing the message. For a
+/// structurally valid signature, evaluate both components and combine their
+/// results with a bitwise `Choice` conjunction.
 pub fn verify<S: DeltaSuite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
     if pk.len() != S::PUBLIC_KEY_LEN {
         return false;
     }
+    let Ok(decoded) = encoding_delta::decode_delta(sig, S::MIN_PQ_SIG_LEN) else {
+        return false;
+    };
     let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
 
     let outcome = with_m_prime::<S::Classical, Choice>(S::LABEL, msg, ctx, |m| {
-        // Decoding rejects a bad length field, a truncated body and
-        // trailing bytes before anything below reads the post-quantum
-        // signature (`crate::encoding_delta`'s own decode order).
-        let decoded = encoding_delta::decode_delta(sig, S::MIN_PQ_SIG_LEN)?;
-
         let classical_ok = <S::Classical as ClassicalScheme>::verify(
             &pk[..c_pk],
             m,
@@ -181,7 +178,6 @@ pub fn verify<S: DeltaSuite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> b
         // `verify` itself, the same way a malformed classical signature
         // does: there is no separate length check here to short-circuit on.
         let pq_ok = <S::Pq as PqScheme>::verify(&pk[c_pk..], m, decoded.pq);
-        // Bitwise AND, never `&&`: no short circuit, no timing signal.
         Ok(classical_ok & pq_ok)
     });
 
