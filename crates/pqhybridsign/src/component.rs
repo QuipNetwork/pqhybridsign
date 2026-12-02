@@ -41,6 +41,18 @@ pub trait StatefulVerifyKeyFromSecret: PqStatefulScheme {
 /// Framework: a named primitive with fixed sizes that the generic
 /// composite layer never needs to look inside.
 pub trait ClassicalScheme {
+    /// Largest single field the component's transcript encoding accepts.
+    const MAX_TRANSCRIPT_FIELD_LEN: usize = usize::MAX;
+
+    /// Check a public field length before allocating a frame or using the transcript.
+    fn check_transcript_len(len: usize) -> Result<()> {
+        if len > Self::MAX_TRANSCRIPT_FIELD_LEN {
+            Err(crate::error::Error::TranscriptTooLong)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Name token used to compose the suite label, for example `"ed25519"`.
     const NAME: &'static str;
     /// Length in bytes of this component's public key.

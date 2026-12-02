@@ -485,6 +485,9 @@ pub fn verify<S: Suite>(pk: &[u8], input: &[u8], proof: &[u8]) -> bool
 where
     S::Classical: ClassicalVrf,
 {
+    if S::Classical::check_transcript_len(S::LABEL.len().max(input.len())).is_err() {
+        return false;
+    }
     if pk.len() != S::PUBLIC_KEY_LEN {
         return false;
     }
@@ -532,6 +535,7 @@ pub fn make_bytes<S: Suite, B: Default + AsMut<[u8]>>(
 where
     S::Classical: ClassicalVrf,
 {
+    S::Classical::check_transcript_len(S::LABEL.len().max(input.len()).max(context.len()))?;
     check_len(pk, S::PUBLIC_KEY_LEN)?;
     check_len(proof, proof_len::<S>())?;
     if !verify::<S>(pk, input, proof) {
@@ -683,6 +687,9 @@ pub fn verify_delta<S: DeltaSuite>(pk: &[u8], input: &[u8], proof: &[u8]) -> boo
 where
     S::Classical: ClassicalVrf,
 {
+    if S::Classical::check_transcript_len(S::LABEL.len().max(input.len())).is_err() {
+        return false;
+    }
     if pk.len() != S::PUBLIC_KEY_LEN || proof.len() < PRE_OUTPUT_LEN {
         return false;
     }
@@ -764,6 +771,7 @@ pub fn make_bytes_delta<S: DeltaSuite, B: Default + AsMut<[u8]>>(
 where
     S::Classical: ClassicalVrf,
 {
+    S::Classical::check_transcript_len(S::LABEL.len().max(input.len()).max(context.len()))?;
     check_len(pk, S::PUBLIC_KEY_LEN)?;
     if proof.len() < PRE_OUTPUT_LEN {
         return Err(Error::BadLength {
@@ -1033,6 +1041,9 @@ mod stateless {
     where
         S::Classical: ClassicalVrf,
     {
+        if S::Classical::check_transcript_len(label.len().max(input.len())).is_err() {
+            return false;
+        }
         if pk.len() != S::VERIFY_PUBLIC_KEY_LEN {
             return false;
         }
@@ -1089,6 +1100,7 @@ mod stateless {
     where
         S::Classical: ClassicalVrf,
     {
+        S::Classical::check_transcript_len(label.len().max(input.len()).max(context.len()))?;
         check_len(pk, S::VERIFY_PUBLIC_KEY_LEN)?;
         check_len(proof, proof_len_stateless::<S>())?;
         if !verify_with_label::<S>(pk, label, input, proof) {
@@ -1226,6 +1238,39 @@ mod tests {
         let written = sign_deterministic::<SrMl44>(sk, INPUT, &mut proof).expect("evaluate");
         assert_eq!(written, SR_ML44_PROOF_LEN);
         proof
+    }
+
+    #[test]
+    fn sr25519_challenges_the_destination_slice_once() {
+        // A second AsMut call would select a different field.
+        #[derive(Default)]
+        struct Output {
+            bytes: [u8; 32],
+            calls: usize,
+        }
+        impl AsMut<[u8]> for Output {
+            fn as_mut(&mut self) -> &mut [u8] {
+                self.calls += 1;
+                if self.calls == 1 {
+                    &mut self.bytes
+                } else {
+                    &mut []
+                }
+            }
+        }
+        let (sk, pk) = sr_ml44_keypair(3);
+        let proof = sr_ml44_proof(&sk);
+        let out = make_bytes::<SrMl44, Output>(&pk, INPUT, &proof, OUT_CTX).unwrap();
+        let public = schnorrkel::PublicKey::from_bytes(&pk[..32]).unwrap();
+        let pre = schnorrkel::vrf::VRFPreOut::from_bytes(&proof[..PRE_OUTPUT_LEN]).unwrap();
+        let reference = pre
+            .attach_input_hash(
+                &public,
+                schnorrkel::signing_context(SrMl44::LABEL).bytes(INPUT),
+            )
+            .unwrap();
+        assert_eq!(out.bytes, reference.make_bytes::<[u8; 32]>(OUT_CTX));
+        assert_eq!(out.calls, 1);
     }
 
     fn sr_ml44_output(pk: &[u8], proof: &[u8]) -> [u8; 32] {

@@ -171,9 +171,7 @@ impl RotationPayload {
 ///
 /// [`Error::ContextTooLong`] if `ctx` exceeds 255 bytes.
 pub fn m_prime_rotation_len<S: StatefulSuite>(ctx: &[u8]) -> Result<usize> {
-    // Only the length of the (fixed-width) payload matters here, so a
-    // zeroed placeholder stands in rather than requiring a real payload.
-    message::m_prime_len(S::ROTATE_LABEL, ctx, &[0u8; ROTATION_PAYLOAD_LEN])
+    message::m_prime_len_for::<S::Classical>(S::ROTATE_LABEL, ctx, ROTATION_PAYLOAD_LEN)
 }
 
 /// Write `M'_rotation = Prefix(0x01) || S::ROTATE_LABEL || len(ctx) || ctx
@@ -482,7 +480,8 @@ fn m_prime_rotation_v2<S: StatefulSuite>(
     let mut payload_bytes = [0; ROTATION_PAYLOAD_LEN];
     payload.encode(&mut payload_bytes)?;
     let commitment = message::public_key_commitment_v2(S::LABEL, public.as_ref());
-    let len = message::m_prime_v2_len(S::ROTATE_LABEL, ctx, &payload_bytes)?;
+    let len =
+        message::m_prime_v2_len_for::<S::Classical>(S::ROTATE_LABEL, ctx, payload_bytes.len())?;
     let mut frame = alloc::vec![0; len];
     message::write_m_prime_v2(
         &mut frame,

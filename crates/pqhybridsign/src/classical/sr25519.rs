@@ -49,6 +49,7 @@ impl crate::component::PublicKeyFromSecret for Sr25519 {
 const NONCE_SEED_DOMAIN: &[u8] = b"pqhybridsign/nonce-seed/sr25519/v1\0";
 
 impl ClassicalScheme for Sr25519 {
+    const MAX_TRANSCRIPT_FIELD_LEN: usize = u32::MAX as usize;
     const NAME: &'static str = "sr25519";
     const PUBLIC_KEY_LEN: usize = 32;
     const SECRET_KEY_LEN: usize = 64;
@@ -79,6 +80,7 @@ impl ClassicalScheme for Sr25519 {
         rng: &mut impl rand_core::CryptoRngCore,
         sig_out: &mut [u8],
     ) -> Result<()> {
+        Self::check_transcript_len(label.len().max(msg.len()))?;
         check_len(sk, Self::SECRET_KEY_LEN)?;
         check_len(sig_out, Self::SIGNATURE_LEN)?;
         let mut seed = Zeroizing::new([0; 32]);
@@ -94,6 +96,7 @@ impl ClassicalScheme for Sr25519 {
         label: &'static [u8],
         sig_out: &mut [u8],
     ) -> Result<()> {
+        Self::check_transcript_len(label.len().max(msg.len()))?;
         check_len(sk, Self::SECRET_KEY_LEN)?;
         let mut seed = nonce_seed(sk, nonce, msg);
         let result = sign_with_rng(sk, msg, label, &mut SeededRng::new(seed), sig_out);
@@ -102,6 +105,9 @@ impl ClassicalScheme for Sr25519 {
     }
 
     fn verify(pk: &[u8], msg: &[u8], label: &'static [u8], sig: &[u8]) -> Choice {
+        if Self::check_transcript_len(label.len().max(msg.len())).is_err() {
+            return Choice::from(0);
+        }
         let Ok(public) = parse_public_key(pk) else {
             return Choice::from(0u8);
         };
@@ -246,6 +252,7 @@ mod vrf_impl {
             pre_output_out: &mut [u8],
             proof_out: &mut [u8],
         ) -> Result<()> {
+            Self::check_transcript_len(label.len().max(input.len()))?;
             check_len(sk, Self::SECRET_KEY_LEN)?;
             check_len(pre_output_out, PRE_OUTPUT_LEN)?;
             check_len(proof_out, Self::PROOF_LEN)?;
@@ -269,6 +276,7 @@ mod vrf_impl {
             pre_output_out: &mut [u8],
             proof_out: &mut [u8],
         ) -> Result<()> {
+            Self::check_transcript_len(label.len().max(input.len()))?;
             check_len(sk, Self::SECRET_KEY_LEN)?;
             let mut seed = nonce_seed_in(VRF_NONCE_SEED_DOMAIN, sk, label, input);
             let result = evaluate_with_rng(
@@ -290,6 +298,9 @@ mod vrf_impl {
             pre_output: &[u8],
             proof: &[u8],
         ) -> Choice {
+            if Self::check_transcript_len(label.len().max(input.len())).is_err() {
+                return Choice::from(0);
+            }
             let Ok(public) = parse_public_key(pk) else {
                 return Choice::from(0u8);
             };
@@ -314,13 +325,24 @@ mod vrf_impl {
             pre_output: &[u8],
             context: &[u8],
         ) -> Result<B> {
+            Self::check_transcript_len(label.len().max(input.len()))?;
+            Self::check_transcript_len(context.len())?;
             let public = parse_public_key(pk)?;
             let pre_out = VRFPreOut::from_bytes(pre_output).map_err(|_| Error::ComponentFailure)?;
             let ctx = signing_context(label);
             let inout = pre_out
                 .attach_input_hash(&public, ctx.bytes(input))
                 .map_err(|_| Error::ComponentFailure)?;
-            Ok(inout.make_bytes(context))
+            // Match schnorrkel's VRFInOut::make_bytes, checking the very slice
+            // passed to Merlin. B can be a wrapper with a dynamic output length.
+            let mut output = B::default();
+            let bytes = output.as_mut();
+            Self::check_transcript_len(bytes.len())?;
+            let mut transcript = Transcript::new(b"VRFResult");
+            transcript.append_message(b"", context);
+            inout.commit(&mut transcript);
+            transcript.challenge_bytes(b"", bytes);
+            Ok(output)
         }
     }
 

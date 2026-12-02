@@ -38,7 +38,7 @@ use crate::{
     },
     derive::derive_component_seeds,
     error::{Error, Result},
-    message::{m_prime, m_prime_v2_len, public_key_commitment_v2, write_m_prime_v2},
+    message::{m_prime, m_prime_v2_len_for, public_key_commitment_v2, write_m_prime_v2},
     suite::StatefulSuite,
 };
 
@@ -730,8 +730,7 @@ impl<S: StatefulSuite> SecretKey<S> {
         let public = self
             .validated_public_key_v2()
             .map_err(|_| StatefulSignError::SigningFailed)?;
-        let transcript =
-            transcript_v2::<S>(&public, msg, ctx).map_err(|_| StatefulSignError::SigningFailed)?;
+        let transcript = transcript_v2::<S>(&public, msg, ctx).map_err(frame_error)?;
         Self::sign_stateful_with_transcript(self, journal, ctx, transcript)
     }
 
@@ -756,8 +755,7 @@ impl<S: StatefulSuite> SecretKey<S> {
         let public = self
             .validated_public_key_v2()
             .map_err(|_| StatefulSignError::SigningFailed)?;
-        let transcript =
-            transcript_v2::<S>(&public, msg, ctx).map_err(|_| StatefulSignError::SigningFailed)?;
+        let transcript = transcript_v2::<S>(&public, msg, ctx).map_err(frame_error)?;
         Self::sign_stateless_with_transcript(self, budget, ctx, transcript)
     }
 
@@ -915,8 +913,7 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
         msg: &[u8],
         ctx: &[u8],
     ) -> core::result::Result<Self::Signature, StatefulSignError> {
-        let transcript =
-            m_prime(S::LABEL, ctx, msg).map_err(|_| StatefulSignError::SigningFailed)?;
+        let transcript = stateful_frame::<S>(ctx, msg).map_err(frame_error)?;
         SecretKey::<S>::sign_stateful_with_transcript(sk, journal, ctx, transcript)
     }
 
@@ -926,8 +923,7 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
         msg: &[u8],
         ctx: &[u8],
     ) -> core::result::Result<Self::Signature, StatefulSignError> {
-        let transcript =
-            m_prime(S::LABEL, ctx, msg).map_err(|_| StatefulSignError::SigningFailed)?;
+        let transcript = stateful_frame::<S>(ctx, msg).map_err(frame_error)?;
         SecretKey::<S>::sign_stateless_with_transcript(sk, budget, ctx, transcript)
     }
 
@@ -999,13 +995,25 @@ fn decode_for_verify<'a, S: StatefulSuite>(
     ctx: &[u8],
     sig: &'a [u8],
 ) -> Option<(Vec<u8>, PathSelectedSig<'a>)> {
-    let m_prime = m_prime(S::LABEL, ctx, msg).ok()?;
+    let m_prime = stateful_frame::<S>(ctx, msg).ok()?;
     decode_transcript_for_verify::<S>(pk, m_prime, sig)
+}
+
+fn frame_error(error: Error) -> StatefulSignError {
+    match error {
+        Error::TranscriptTooLong => StatefulSignError::TranscriptTooLong,
+        _ => StatefulSignError::SigningFailed,
+    }
+}
+
+fn stateful_frame<S: StatefulSuite>(ctx: &[u8], msg: &[u8]) -> Result<Vec<u8>> {
+    crate::message::m_prime_len_for::<S::Classical>(S::LABEL, ctx, msg.len())?;
+    m_prime(S::LABEL, ctx, msg)
 }
 
 fn transcript_v2<S: StatefulSuite>(pk: &PublicKey<S>, msg: &[u8], ctx: &[u8]) -> Result<Vec<u8>> {
     let commitment = public_key_commitment_v2(S::LABEL, pk.as_ref());
-    let len = m_prime_v2_len(S::LABEL, ctx, msg)?;
+    let len = m_prime_v2_len_for::<S::Classical>(S::LABEL, ctx, msg.len())?;
     let mut transcript = alloc::vec![0u8; len];
     write_m_prime_v2(&mut transcript, S::LABEL, &commitment, ctx, msg)?;
     Ok(transcript)

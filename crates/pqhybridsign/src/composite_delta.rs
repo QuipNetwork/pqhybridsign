@@ -107,7 +107,7 @@ pub fn sign<S: DeltaSuite>(
     rng: &mut impl rand_core::CryptoRngCore,
     sig_out: &mut [u8],
 ) -> Result<usize> {
-    with_m_prime::<usize>(S::LABEL, msg, ctx, |m| {
+    with_m_prime::<S::Classical, usize>(S::LABEL, msg, ctx, |m| {
         let (sk_classical, sk_pq) = split_sk::<S>(sk)?;
         let (classical_slot, delta_slot, pq_slot) = split_sig_out::<S>(sig_out)?;
 
@@ -134,7 +134,7 @@ pub fn sign_deterministic<S: DeltaSuite>(
     nonce: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize> {
-    with_m_prime::<usize>(S::LABEL, msg, ctx, |m| {
+    with_m_prime::<S::Classical, usize>(S::LABEL, msg, ctx, |m| {
         let (sk_classical, sk_pq) = split_sk::<S>(sk)?;
         let (classical_slot, delta_slot, pq_slot) = split_sig_out::<S>(sig_out)?;
 
@@ -164,7 +164,7 @@ pub fn verify<S: DeltaSuite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> b
     }
     let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
 
-    let outcome = with_m_prime::<Choice>(S::LABEL, msg, ctx, |m| {
+    let outcome = with_m_prime::<S::Classical, Choice>(S::LABEL, msg, ctx, |m| {
         // Decoding rejects a bad length field, a truncated body and
         // trailing bytes before anything below reads the post-quantum
         // signature (`crate::encoding_delta`'s own decode order).

@@ -132,8 +132,9 @@ fn classical_verify(pk: &[u8], msg: &[u8], label: &[u8], sig: &[u8]) -> Choice {
 }
 
 macro_rules! hash_classical_impl {
-    ($ty:ty, $name:literal) => {
+    ($ty:ty, $name:literal $(, $limit:literal)?) => {
         impl ClassicalScheme for $ty {
+            $(const MAX_TRANSCRIPT_FIELD_LEN: usize = $limit;)?
             const NAME: &'static str = $name;
             const PUBLIC_KEY_LEN: usize = 32;
             const SECRET_KEY_LEN: usize = 32;
@@ -165,6 +166,9 @@ macro_rules! hash_classical_impl {
         }
     };
 }
+
+pub struct LimitedClassical;
+hash_classical_impl!(LimitedClassical, "limited", 64);
 
 hash_classical_impl!(HashClassical, "ed25519");
 hash_classical_impl!(HashClassicalSr, "sr25519");

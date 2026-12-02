@@ -9,7 +9,7 @@ use crate::{
     component::{ClassicalScheme, PqScheme},
     derive::derive_component_seeds,
     error::{Error, Result},
-    message::{m_prime_len, write_m_prime},
+    message::{m_prime_len_for, write_m_prime},
     suite::Suite,
 };
 use subtle::Choice;
@@ -107,7 +107,7 @@ pub fn sign<S: Suite>(
     rng: &mut impl rand_core::CryptoRngCore,
     sig_out: &mut [u8],
 ) -> Result<()> {
-    with_m_prime::<()>(S::LABEL, msg, ctx, |m| {
+    with_m_prime::<S::Classical, ()>(S::LABEL, msg, ctx, |m| {
         let (sk_halves, sig_halves) = split::<S>(sk, sig_out)?;
         // The label is the classical component's signing context. Dropping
         // it would leave sr25519 signatures unbound to the suite.
@@ -149,7 +149,7 @@ pub fn sign_deterministic<S: Suite>(
     nonce: &[u8],
     sig_out: &mut [u8],
 ) -> Result<()> {
-    with_m_prime::<()>(S::LABEL, msg, ctx, |m| {
+    with_m_prime::<S::Classical, ()>(S::LABEL, msg, ctx, |m| {
         let (sk_halves, sig_halves) = split::<S>(sk, sig_out)?;
         <S::Classical as ClassicalScheme>::sign_deterministic(
             sk_halves.0,
@@ -177,7 +177,7 @@ pub fn verify<S: Suite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
     let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
     let split = S::SPLIT;
 
-    let outcome = with_m_prime::<Choice>(S::LABEL, msg, ctx, |m| {
+    let outcome = with_m_prime::<S::Classical, Choice>(S::LABEL, msg, ctx, |m| {
         let classical_ok =
             <S::Classical as ClassicalScheme>::verify(&pk[..c_pk], m, S::LABEL, &sig[..split]);
         let pq_ok = <S::Pq as PqScheme>::verify(&pk[c_pk..], m, &sig[split..]);
@@ -247,13 +247,13 @@ pub(crate) fn at_least(buf: &[u8], needed: usize) -> Result<()> {
 /// depend on how a suite's signature is split, only on its label, so the
 /// delta-length composite functions reuse this rather than duplicate the
 /// stack/alloc fallback.
-pub(crate) fn with_m_prime<T>(
+pub(crate) fn with_m_prime<C: ClassicalScheme, T>(
     label: &'static [u8],
     msg: &[u8],
     ctx: &[u8],
     f: impl FnOnce(&[u8]) -> Result<T>,
 ) -> Result<T> {
-    let needed = m_prime_len(label, ctx, msg)?;
+    let needed = m_prime_len_for::<C>(label, ctx, msg.len())?;
     if needed <= STACK_M_PRIME {
         let mut buf = [0u8; STACK_M_PRIME];
         let out = match write_m_prime(&mut buf[..needed], label, ctx, msg) {

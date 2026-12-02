@@ -22,6 +22,8 @@ pub enum Error {
     },
     /// The application context exceeded 255 bytes.
     ContextTooLong,
+    /// A transcript field or its framed representation exceeds the supported length.
+    TranscriptTooLong,
     /// A caller-supplied output buffer was too small.
     OutputBufferTooSmall {
         /// The number of bytes the operation needed to write.
@@ -116,6 +118,7 @@ impl fmt::Display for Error {
             Self::BadLength { expected, actual } => {
                 write!(f, "bad length: expected {expected} bytes, got {actual}")
             }
+            Self::TranscriptTooLong => f.write_str("transcript field exceeds the supported length"),
             Self::ContextTooLong => write!(f, "context exceeds 255 bytes"),
             Self::OutputBufferTooSmall { needed, actual } => {
                 write!(

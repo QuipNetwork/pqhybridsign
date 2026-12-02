@@ -5,6 +5,7 @@
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
+use crate::component::ClassicalScheme;
 use crate::error::{Error, Result};
 use sha2::{Digest, Sha256};
 
@@ -41,7 +42,7 @@ pub fn public_key_commitment_v2(label: &[u8], public_key: &[u8]) -> [u8; KEY_COM
 ///
 /// Returns [`Error::ContextTooLong`] when `ctx` exceeds 255 bytes.
 pub fn m_prime_v2_len(label: &[u8], ctx: &[u8], msg: &[u8]) -> Result<usize> {
-    Ok(m_prime_len(label, ctx, msg)? + KEY_COMMITMENT_LEN)
+    frame_len(label.len(), ctx.len(), msg.len(), KEY_COMMITMENT_LEN)
 }
 
 /// Write `0x02 || label || key_commitment || len(ctx) || ctx || msg`.
@@ -80,10 +81,41 @@ pub fn write_m_prime_v2(
 /// Returns [`Error::ContextTooLong`] when `ctx` exceeds 255 bytes, because
 /// the length field is a single byte.
 pub fn m_prime_len(label: &[u8], ctx: &[u8], msg: &[u8]) -> Result<usize> {
-    if ctx.len() > 255 {
+    frame_len(label.len(), ctx.len(), msg.len(), 0)
+}
+
+/// Preflight a v1 signature frame for a component before reading or allocating the payload.
+pub fn m_prime_len_for<C: ClassicalScheme>(
+    label: &[u8],
+    ctx: &[u8],
+    msg_len: usize,
+) -> Result<usize> {
+    let len = frame_len(label.len(), ctx.len(), msg_len, 0)?;
+    C::check_transcript_len(len)?;
+    Ok(len)
+}
+
+/// Preflight an identity-bound v2 frame, including its public-key commitment.
+pub fn m_prime_v2_len_for<C: ClassicalScheme>(
+    label: &[u8],
+    ctx: &[u8],
+    msg_len: usize,
+) -> Result<usize> {
+    let len = frame_len(label.len(), ctx.len(), msg_len, KEY_COMMITMENT_LEN)?;
+    C::check_transcript_len(len)?;
+    Ok(len)
+}
+
+fn frame_len(label: usize, ctx: usize, msg: usize, commitment: usize) -> Result<usize> {
+    if ctx > 255 {
         return Err(Error::ContextTooLong);
     }
-    Ok(1 + label.len() + 1 + ctx.len() + msg.len())
+    // The prefix and context-length byte each occupy one byte.
+    (2 + ctx + commitment)
+        .checked_add(label)
+        .and_then(|header| header.checked_add(msg))
+        .filter(|&length| length <= isize::MAX as usize)
+        .ok_or(Error::TranscriptTooLong)
 }
 
 /// Write `M' = Prefix || Label || len(ctx) || ctx || M` into `out`.
@@ -125,6 +157,26 @@ pub fn m_prime(label: &[u8], ctx: &[u8], msg: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_lengths_are_checked_before_framing() {
+        use crate::{classical::Sr25519, component::ClassicalScheme};
+        assert_eq!(frame_len(26, 256, 0, 0), Err(Error::ContextTooLong));
+        assert_eq!(
+            frame_len(26, 0, usize::MAX, 0),
+            Err(Error::TranscriptTooLong)
+        );
+        assert_eq!(Sr25519::check_transcript_len(u32::MAX as usize), Ok(()));
+        #[cfg(target_pointer_width = "64")]
+        for commitment in [0, KEY_COMMITMENT_LEN] {
+            let max = u32::MAX as usize;
+            let payload = max - (2 + 26 + 8 + commitment);
+            for (extra, expected) in [(0, Ok(())), (1, Err(Error::TranscriptTooLong))] {
+                let frame = frame_len(26, 8, payload + extra, commitment).unwrap();
+                assert_eq!(Sr25519::check_transcript_len(frame), expected);
+            }
+        }
+    }
 
     const ED_ML44: &[u8] = b"hybrid-ed25519-mldsa44-v1\0";
 

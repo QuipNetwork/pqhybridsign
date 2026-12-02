@@ -20,7 +20,7 @@ use crate::{
     composite::{at_least, exact},
     encoding_delta::{self, CLASSICAL_SIG_LEN, DELTA_LEN},
     error::{Error, Result},
-    message::{m_prime_v2_len, public_key_commitment_v2, write_m_prime_v2},
+    message::{m_prime_v2_len_for, public_key_commitment_v2, write_m_prime_v2},
     suite::{DeltaSuite, Suite},
 };
 
@@ -160,14 +160,14 @@ where
     )
 }
 
-fn with_message<T>(
+fn with_message<C: ClassicalScheme, T>(
     label: &[u8],
     commitment: &[u8; 32],
     msg: &[u8],
     ctx: &[u8],
     f: impl FnOnce(&[u8]) -> Result<T>,
 ) -> Result<T> {
-    let needed = m_prime_v2_len(label, ctx, msg)?;
+    let needed = m_prime_v2_len_for::<C>(label, ctx, msg.len())?;
     if needed <= STACK_M_PRIME {
         let mut buffer = [0u8; STACK_M_PRIME];
         let result = match write_m_prime_v2(&mut buffer[..needed], label, commitment, ctx, msg) {
@@ -212,7 +212,7 @@ pub fn sign_fixed<S: Suite>(
         .secret
         .split_at(<S::Classical as ClassicalScheme>::SECRET_KEY_LEN);
     let (classical_sig, pq_sig) = out[..S::SIGNATURE_LEN].split_at_mut(S::SPLIT);
-    with_message(S::LABEL, &key.commitment, msg, ctx, |m| {
+    with_message::<S::Classical, _>(S::LABEL, &key.commitment, msg, ctx, |m| {
         <S::Classical as ClassicalScheme>::sign_deterministic(
             classical_sk,
             m,
@@ -240,7 +240,7 @@ pub fn sign_fixed_hedged<S: Suite>(
         .secret
         .split_at(<S::Classical as ClassicalScheme>::SECRET_KEY_LEN);
     let (classical_sig, pq_sig) = out[..S::SIGNATURE_LEN].split_at_mut(S::SPLIT);
-    with_message(S::LABEL, &key.commitment, msg, ctx, |m| {
+    with_message::<S::Classical, _>(S::LABEL, &key.commitment, msg, ctx, |m| {
         <S::Classical as ClassicalScheme>::sign(classical_sk, m, S::LABEL, rng, classical_sig)?;
         <S::Pq as PqScheme>::sign(pq_sk, m, rng, pq_sig)
     })
@@ -254,7 +254,7 @@ pub fn verify_fixed<S: Suite>(public: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8])
     }
     let commitment = public_key_commitment_v2(S::LABEL, public);
     let classical_len = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
-    let result = with_message(S::LABEL, &commitment, msg, ctx, |m| {
+    let result = with_message::<S::Classical, _>(S::LABEL, &commitment, msg, ctx, |m| {
         let classical = <S::Classical as ClassicalScheme>::verify(
             &public[..classical_len],
             m,
@@ -287,7 +287,7 @@ pub fn sign_delta<S: DeltaSuite>(
         .split_at(<S::Classical as ClassicalScheme>::SECRET_KEY_LEN);
     let (classical_sig, rest) = out[..needed].split_at_mut(CLASSICAL_SIG_LEN);
     let (delta, pq_sig) = rest.split_at_mut(DELTA_LEN);
-    with_message(S::LABEL, &key.commitment, msg, ctx, |m| {
+    with_message::<S::Classical, _>(S::LABEL, &key.commitment, msg, ctx, |m| {
         <S::Classical as ClassicalScheme>::sign_deterministic(
             classical_sk,
             m,
@@ -321,7 +321,7 @@ pub fn sign_delta_hedged<S: DeltaSuite>(
         .split_at(<S::Classical as ClassicalScheme>::SECRET_KEY_LEN);
     let (classical_sig, rest) = out[..needed].split_at_mut(CLASSICAL_SIG_LEN);
     let (delta, pq_sig) = rest.split_at_mut(DELTA_LEN);
-    with_message(S::LABEL, &key.commitment, msg, ctx, |m| {
+    with_message::<S::Classical, _>(S::LABEL, &key.commitment, msg, ctx, |m| {
         <S::Classical as ClassicalScheme>::sign(classical_sk, m, S::LABEL, rng, classical_sig)?;
         <S::Pq as PqScheme>::sign(pq_sk, m, rng, pq_sig)?;
         delta[0] = encoding_delta::encode_delta_byte(pq_sig.len(), S::MIN_PQ_SIG_LEN)?;
@@ -340,15 +340,16 @@ pub fn verify_delta<S: DeltaSuite>(public: &[u8], msg: &[u8], ctx: &[u8], sig: &
     };
     let commitment = public_key_commitment_v2(S::LABEL, public);
     let classical_len = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
-    let result: Result<Choice> = with_message(S::LABEL, &commitment, msg, ctx, |m| {
-        let classical = <S::Classical as ClassicalScheme>::verify(
-            &public[..classical_len],
-            m,
-            S::LABEL,
-            decoded.classical,
-        );
-        let pq = <S::Pq as PqScheme>::verify(&public[classical_len..], m, decoded.pq);
-        Ok(classical & pq)
-    });
+    let result: Result<Choice> =
+        with_message::<S::Classical, _>(S::LABEL, &commitment, msg, ctx, |m| {
+            let classical = <S::Classical as ClassicalScheme>::verify(
+                &public[..classical_len],
+                m,
+                S::LABEL,
+                decoded.classical,
+            );
+            let pq = <S::Pq as PqScheme>::verify(&public[classical_len..], m, decoded.pq);
+            Ok(classical & pq)
+        });
     result.is_ok_and(bool::from)
 }

@@ -103,3 +103,34 @@ fn custom_label_lengths_match_concatenated_hkdf_info() {
         }
     }
 }
+
+hybrid_suite! {
+    LimitedSuite,
+    classical = common::LimitedClassical as "limited",
+    pq = common::HashPq as "mldsa44",
+    label = "hybrid-limited-mldsa44-v1",
+    label_len = 26,
+}
+
+#[test]
+fn component_limit_applies_to_the_complete_frame() {
+    let (mut sk, mut pk) = (
+        [0; LimitedSuite::SECRET_KEY_LEN],
+        [0; LimitedSuite::PUBLIC_KEY_LEN],
+    );
+    composite::keypair_from_seed::<LimitedSuite>(&[9; 32], &mut sk, &mut pk).unwrap();
+    let mut sig = [0; LimitedSuite::SIGNATURE_LEN];
+    let msg = [7; 37];
+    composite::sign_deterministic::<LimitedSuite>(&sk, &msg[..36], b"", b"", &mut sig).unwrap();
+    assert!(composite::verify::<LimitedSuite>(
+        &pk,
+        &msg[..36],
+        b"",
+        &sig
+    ));
+    assert_eq!(
+        composite::sign_deterministic::<LimitedSuite>(&sk, &msg, b"", b"", &mut sig),
+        Err(pqhybridsign::error::Error::TranscriptTooLong)
+    );
+    assert!(!composite::verify::<LimitedSuite>(&pk, &msg, b"", &sig));
+}

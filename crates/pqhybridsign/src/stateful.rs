@@ -309,6 +309,8 @@ pub enum StatefulSignError {
     /// [`JournalFailed`](Self::JournalFailed), and transient on the same
     /// terms.
     BudgetStoreFailed,
+    /// The framed message exceeds the classical transcript length limit.
+    TranscriptTooLong,
     /// A genuinely internal or transient failure inside the signing
     /// primitive, including rejected inputs.
     SigningFailed,
@@ -344,6 +346,7 @@ impl fmt::Display for StatefulSignError {
                 f,
                 "stateless budget store could not read or durably record; nothing consumed"
             ),
+            Self::TranscriptTooLong => f.write_str("transcript field exceeds the supported length"),
             Self::SigningFailed => write!(f, "signing failed"),
         }
     }
