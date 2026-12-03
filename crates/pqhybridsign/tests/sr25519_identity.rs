@@ -109,11 +109,13 @@ fn fixed_suite_rejects_identity<S: Suite<Classical = Sr25519>>() {
     composite::keypair_from_seed::<S>(&[42; 32], &mut sk, &mut pk).unwrap();
     let mut sig = vec![0; S::SIGNATURE_LEN];
     composite::sign_deterministic::<S>(&sk, b"message", b"context", b"nonce", &mut sig).unwrap();
-    assert!(composite::verify::<S>(&pk, b"message", b"context", &sig));
+    assert!(composite::verify_with_scratch::<S>(&pk, b"message", b"context", &sig, None).unwrap());
     pk[..32].fill(0);
     for forged in identity_forgeries() {
         sig[..64].copy_from_slice(&forged); // Preserve the valid PQ half.
-        assert!(!composite::verify::<S>(&pk, b"message", b"context", &sig));
+        assert!(
+            !composite::verify_with_scratch::<S>(&pk, b"message", b"context", &sig, None).unwrap()
+        );
     }
 }
 
@@ -133,15 +135,17 @@ fn srfn512_delta_rejects_identity_with_a_valid_pq_signature() {
     )
     .unwrap();
     sig.truncate(len);
-    assert!(composite_delta::verify::<SrFn512>(
-        &pk, b"message", b"context", &sig
-    ));
+    assert!(composite_delta::verify_with_scratch::<SrFn512>(
+        &pk, b"message", b"context", &sig, None
+    )
+    .unwrap());
     pk[..32].fill(0);
     for forged in identity_forgeries() {
         sig[..64].copy_from_slice(&forged);
-        assert!(!composite_delta::verify::<SrFn512>(
-            &pk, b"message", b"context", &sig
-        ));
+        assert!(!composite_delta::verify_with_scratch::<SrFn512>(
+            &pk, b"message", b"context", &sig, None
+        )
+        .unwrap());
     }
 }
 

@@ -24,13 +24,13 @@ fn fixed_v1_accepts_spliced_identity<S: Suite>() {
     let mut sig_b = vec![0; S::SIGNATURE_LEN];
     composite::sign_deterministic::<S>(&sk_a, MESSAGE, CONTEXT, b"nonce", &mut sig_a).unwrap();
     composite::sign_deterministic::<S>(&sk_b, MESSAGE, CONTEXT, b"nonce", &mut sig_b).unwrap();
-    assert!(composite::verify::<S>(&pk_a, MESSAGE, CONTEXT, &sig_a));
-    assert!(composite::verify::<S>(&pk_b, MESSAGE, CONTEXT, &sig_b));
+    assert!(composite::verify_with_scratch::<S>(&pk_a, MESSAGE, CONTEXT, &sig_a, None).unwrap());
+    assert!(composite::verify_with_scratch::<S>(&pk_b, MESSAGE, CONTEXT, &sig_b, None).unwrap());
 
     let classical_pk_len = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
     pk_a[classical_pk_len..].copy_from_slice(&pk_b[classical_pk_len..]);
     sig_a[S::SPLIT..].copy_from_slice(&sig_b[S::SPLIT..]);
-    assert!(composite::verify::<S>(&pk_a, MESSAGE, CONTEXT, &sig_a));
+    assert!(composite::verify_with_scratch::<S>(&pk_a, MESSAGE, CONTEXT, &sig_a, None).unwrap());
 }
 
 fn delta_v1_accepts_spliced_identity<S: DeltaSuite>() {
@@ -51,21 +51,21 @@ fn delta_v1_accepts_spliced_identity<S: DeltaSuite>() {
             .unwrap();
     sig_a.truncate(len_a);
     sig_b.truncate(len_b);
-    assert!(composite_delta::verify::<S>(
-        &pk_a, MESSAGE, CONTEXT, &sig_a
-    ));
-    assert!(composite_delta::verify::<S>(
-        &pk_b, MESSAGE, CONTEXT, &sig_b
-    ));
+    assert!(
+        composite_delta::verify_with_scratch::<S>(&pk_a, MESSAGE, CONTEXT, &sig_a, None).unwrap()
+    );
+    assert!(
+        composite_delta::verify_with_scratch::<S>(&pk_b, MESSAGE, CONTEXT, &sig_b, None).unwrap()
+    );
 
     let classical_pk_len = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
     pk_a[classical_pk_len..].copy_from_slice(&pk_b[classical_pk_len..]);
     let classical_sig_len = <S::Classical as ClassicalScheme>::SIGNATURE_LEN;
     sig_a.truncate(classical_sig_len);
     sig_a.extend_from_slice(&sig_b[classical_sig_len..]);
-    assert!(composite_delta::verify::<S>(
-        &pk_a, MESSAGE, CONTEXT, &sig_a
-    ));
+    assert!(
+        composite_delta::verify_with_scratch::<S>(&pk_a, MESSAGE, CONTEXT, &sig_a, None).unwrap()
+    );
 }
 
 #[test]
@@ -109,12 +109,14 @@ where
     let mut sig_b = vec![0; S::SIGNATURE_LEN];
     composite_v2::sign_fixed::<S>(&key_a, MESSAGE, CONTEXT, b"nonce", &mut sig_a).unwrap();
     composite_v2::sign_fixed::<S>(&key_b, MESSAGE, CONTEXT, b"nonce", &mut sig_b).unwrap();
-    assert!(composite_v2::verify_fixed::<S>(
-        &pk_a, MESSAGE, CONTEXT, &sig_a
-    ));
-    assert!(composite_v2::verify_fixed::<S>(
-        &pk_b, MESSAGE, CONTEXT, &sig_b
-    ));
+    assert!(
+        composite_v2::verify_fixed_with_scratch::<S>(&pk_a, MESSAGE, CONTEXT, &sig_a, None)
+            .unwrap()
+    );
+    assert!(
+        composite_v2::verify_fixed_with_scratch::<S>(&pk_b, MESSAGE, CONTEXT, &sig_b, None)
+            .unwrap()
+    );
     let mut hedged = vec![0; S::SIGNATURE_LEN];
     composite_v2::sign_fixed_hedged::<S>(
         &key_a,
@@ -124,24 +126,28 @@ where
         &mut hedged,
     )
     .unwrap();
-    assert!(composite_v2::verify_fixed::<S>(
-        &pk_a, MESSAGE, CONTEXT, &hedged
-    ));
-    assert!(!composite::verify::<S>(&pk_a, MESSAGE, CONTEXT, &sig_a));
+    assert!(
+        composite_v2::verify_fixed_with_scratch::<S>(&pk_a, MESSAGE, CONTEXT, &hedged, None)
+            .unwrap()
+    );
+    assert!(!composite::verify_with_scratch::<S>(&pk_a, MESSAGE, CONTEXT, &sig_a, None).unwrap());
     let mut legacy_sig = vec![0; S::SIGNATURE_LEN];
     composite::sign_deterministic::<S>(&sk_a, MESSAGE, CONTEXT, b"nonce", &mut legacy_sig).unwrap();
-    assert!(!composite_v2::verify_fixed::<S>(
+    assert!(!composite_v2::verify_fixed_with_scratch::<S>(
         &pk_a,
         MESSAGE,
         CONTEXT,
-        &legacy_sig
-    ));
+        &legacy_sig,
+        None
+    )
+    .unwrap());
 
     pk_a[classical_pk_len..].copy_from_slice(&pk_b[classical_pk_len..]);
     sig_a[S::SPLIT..].copy_from_slice(&sig_b[S::SPLIT..]);
-    assert!(!composite_v2::verify_fixed::<S>(
-        &pk_a, MESSAGE, CONTEXT, &sig_a
-    ));
+    assert!(
+        !composite_v2::verify_fixed_with_scratch::<S>(&pk_a, MESSAGE, CONTEXT, &sig_a, None)
+            .unwrap()
+    );
 }
 
 fn delta_v2_rejects_splicing<S: DeltaSuite>()
@@ -171,12 +177,14 @@ where
         composite_v2::sign_delta::<S>(&key_b, MESSAGE, CONTEXT, b"nonce", &mut sig_b).unwrap();
     sig_a.truncate(len_a);
     sig_b.truncate(len_b);
-    assert!(composite_v2::verify_delta::<S>(
-        &pk_a, MESSAGE, CONTEXT, &sig_a
-    ));
-    assert!(composite_v2::verify_delta::<S>(
-        &pk_b, MESSAGE, CONTEXT, &sig_b
-    ));
+    assert!(
+        composite_v2::verify_delta_with_scratch::<S>(&pk_a, MESSAGE, CONTEXT, &sig_a, None)
+            .unwrap()
+    );
+    assert!(
+        composite_v2::verify_delta_with_scratch::<S>(&pk_b, MESSAGE, CONTEXT, &sig_b, None)
+            .unwrap()
+    );
     let mut hedged = vec![0; S::MAX_SIGNATURE_LEN];
     let hedged_len = composite_v2::sign_delta_hedged::<S>(
         &key_a,
@@ -186,15 +194,17 @@ where
         &mut hedged,
     )
     .unwrap();
-    assert!(composite_v2::verify_delta::<S>(
+    assert!(composite_v2::verify_delta_with_scratch::<S>(
         &pk_a,
         MESSAGE,
         CONTEXT,
-        &hedged[..hedged_len]
-    ));
-    assert!(!composite_delta::verify::<S>(
-        &pk_a, MESSAGE, CONTEXT, &sig_a
-    ));
+        &hedged[..hedged_len],
+        None
+    )
+    .unwrap());
+    assert!(
+        !composite_delta::verify_with_scratch::<S>(&pk_a, MESSAGE, CONTEXT, &sig_a, None).unwrap()
+    );
     let mut legacy_sig = vec![0; S::MAX_SIGNATURE_LEN];
     let legacy_len = composite_delta::sign_deterministic::<S>(
         &sk_a,
@@ -204,20 +214,23 @@ where
         &mut legacy_sig,
     )
     .unwrap();
-    assert!(!composite_v2::verify_delta::<S>(
+    assert!(!composite_v2::verify_delta_with_scratch::<S>(
         &pk_a,
         MESSAGE,
         CONTEXT,
-        &legacy_sig[..legacy_len]
-    ));
+        &legacy_sig[..legacy_len],
+        None
+    )
+    .unwrap());
 
     pk_a[classical_pk_len..].copy_from_slice(&pk_b[classical_pk_len..]);
     let classical_sig_len = <S::Classical as ClassicalScheme>::SIGNATURE_LEN;
     sig_a.truncate(classical_sig_len);
     sig_a.extend_from_slice(&sig_b[classical_sig_len..]);
-    assert!(!composite_v2::verify_delta::<S>(
-        &pk_a, MESSAGE, CONTEXT, &sig_a
-    ));
+    assert!(
+        !composite_v2::verify_delta_with_scratch::<S>(&pk_a, MESSAGE, CONTEXT, &sig_a, None)
+            .unwrap()
+    );
 }
 
 #[test]
@@ -245,9 +258,10 @@ fn v2_long_message_respects_alloc_feature() {
     #[cfg(feature = "alloc")]
     {
         outcome.unwrap();
-        assert!(composite_v2::verify_fixed::<EdMl44>(
-            &public, &msg, b"", &signature
-        ));
+        assert!(composite_v2::verify_fixed_with_scratch::<EdMl44>(
+            &public, &msg, b"", &signature, None
+        )
+        .unwrap());
     }
     #[cfg(not(feature = "alloc"))]
     {
@@ -255,8 +269,9 @@ fn v2_long_message_respects_alloc_feature() {
             outcome,
             Err(pqhybridsign::error::Error::OutputBufferTooSmall { .. })
         ));
-        assert!(!composite_v2::verify_fixed::<EdMl44>(
-            &public, &msg, b"", &signature
+        assert!(matches!(
+            composite_v2::verify_fixed_with_scratch::<EdMl44>(&public, &msg, b"", &signature, None),
+            Err(pqhybridsign::error::Error::OutputBufferTooSmall { .. })
         ));
     }
 }

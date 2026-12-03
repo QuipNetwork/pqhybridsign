@@ -122,15 +122,15 @@ fn component_limit_applies_to_the_complete_frame() {
     let mut sig = [0; LimitedSuite::SIGNATURE_LEN];
     let msg = [7; 37];
     composite::sign_deterministic::<LimitedSuite>(&sk, &msg[..36], b"", b"", &mut sig).unwrap();
-    assert!(composite::verify::<LimitedSuite>(
-        &pk,
-        &msg[..36],
-        b"",
-        &sig
-    ));
+    assert!(
+        composite::verify_with_scratch::<LimitedSuite>(&pk, &msg[..36], b"", &sig, None).unwrap()
+    );
     assert_eq!(
         composite::sign_deterministic::<LimitedSuite>(&sk, &msg, b"", b"", &mut sig),
         Err(pqhybridsign::error::Error::TranscriptTooLong)
     );
-    assert!(!composite::verify::<LimitedSuite>(&pk, &msg, b"", &sig));
+    assert_eq!(
+        composite::verify_with_scratch::<LimitedSuite>(&pk, &msg, b"", &sig, None),
+        Err(pqhybridsign::error::Error::TranscriptTooLong)
+    );
 }

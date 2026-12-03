@@ -129,7 +129,7 @@ where
     let key = composite_v2::fixed_signing_key::<S>(&sk, &pk, &mut scratch).expect("validate key");
     let mut sig = vec![0; S::SIGNATURE_LEN];
     composite_v2::sign_fixed(&key, MSG, CTX, NONCE, &mut sig).expect("v2 signing");
-    assert!(composite_v2::verify_fixed::<S>(&pk, MSG, CTX, &sig));
+    assert!(composite_v2::verify_fixed_with_scratch::<S>(&pk, MSG, CTX, &sig, None).unwrap());
     v2_vector_json(name, S::LABEL, &pk, &sig)
 }
 
@@ -146,7 +146,7 @@ where
     let mut sig = vec![0; S::MAX_SIGNATURE_LEN];
     let written = composite_v2::sign_delta(&key, MSG, CTX, NONCE, &mut sig).expect("v2 signing");
     let signature = &sig[..written];
-    assert!(composite_v2::verify_delta::<S>(&pk, MSG, CTX, signature));
+    assert!(composite_v2::verify_delta_with_scratch::<S>(&pk, MSG, CTX, signature, None).unwrap());
     v2_vector_json(name, S::LABEL, &pk, signature)
 }
 

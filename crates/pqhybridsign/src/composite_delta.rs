@@ -3,7 +3,7 @@
 //! SrFn512).
 //!
 //! [`crate::composite::sign`], [`crate::composite::sign_deterministic`] and
-//! [`crate::composite::verify`] assume a suite's wire signature is
+//! [`crate::composite::verify_with_scratch`] assume a suite's wire signature is
 //! [`Suite::SIGNATURE_LEN`](crate::suite::Suite::SIGNATURE_LEN) bytes split at the
 //! fixed offset [`Suite::SPLIT`](crate::suite::Suite::SPLIT). Neither holds for
 //! FN-DSA-512: its wire form carries a 1-byte length field between the
@@ -107,7 +107,26 @@ pub fn sign<S: DeltaSuite>(
     rng: &mut impl rand_core::CryptoRngCore,
     sig_out: &mut [u8],
 ) -> Result<usize> {
-    with_m_prime::<S::Classical, usize>(S::LABEL, msg, ctx, |m| {
+    sign_with_scratch::<S>(sk, msg, ctx, rng, sig_out, None)
+}
+
+/// Sign with fresh randomness using optional caller-owned frame storage.
+///
+/// Supply `Some(scratch)` to frame entirely in that buffer. With `None`,
+/// use the 512-byte stack buffer or allocate for a larger frame when enabled.
+///
+/// # Errors
+/// A short frame buffer returns [`Error::OutputBufferTooSmall`].
+/// Framing and signing errors propagate.
+pub fn sign_with_scratch<S: DeltaSuite>(
+    sk: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
+    rng: &mut impl rand_core::CryptoRngCore,
+    sig_out: &mut [u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<usize> {
+    with_m_prime::<S::Classical, usize>(S::LABEL, msg, ctx, scratch, |m| {
         let (sk_classical, sk_pq) = split_sk::<S>(sk)?;
         let (classical_slot, delta_slot, pq_slot) = split_sig_out::<S>(sig_out)?;
 
@@ -134,7 +153,26 @@ pub fn sign_deterministic<S: DeltaSuite>(
     nonce: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize> {
-    with_m_prime::<S::Classical, usize>(S::LABEL, msg, ctx, |m| {
+    sign_deterministic_with_scratch::<S>(sk, msg, ctx, nonce, sig_out, None)
+}
+
+/// Sign deterministically using optional caller-owned frame storage.
+///
+/// Supply `Some(scratch)` to frame entirely in that buffer. With `None`,
+/// use the 512-byte stack buffer or allocate for a larger frame when enabled.
+///
+/// # Errors
+/// A short frame buffer returns [`Error::OutputBufferTooSmall`].
+/// Framing and signing errors propagate.
+pub fn sign_deterministic_with_scratch<S: DeltaSuite>(
+    sk: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
+    nonce: &[u8],
+    sig_out: &mut [u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<usize> {
+    with_m_prime::<S::Classical, usize>(S::LABEL, msg, ctx, scratch, |m| {
         let (sk_classical, sk_pq) = split_sk::<S>(sk)?;
         let (classical_slot, delta_slot, pq_slot) = split_sig_out::<S>(sig_out)?;
 
@@ -157,16 +195,35 @@ pub fn sign_deterministic<S: DeltaSuite>(
 /// Reject malformed delta encodings before framing the message. For a
 /// structurally valid signature, evaluate both components and combine their
 /// results with a bitwise `Choice` conjunction.
+#[cfg(feature = "alloc")]
 pub fn verify<S: DeltaSuite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
+    verify_with_scratch::<S>(pk, msg, ctx, sig, None).unwrap_or(false)
+}
+
+/// Verify using optional caller-owned frame storage.
+///
+/// Supply `Some(scratch)` to frame entirely in that buffer. With `None`,
+/// use the 512-byte stack buffer or allocate for a larger frame when enabled.
+/// A verification failure returns `Ok(false)`. Framing errors propagate.
+///
+/// # Errors
+/// A short frame buffer returns [`Error::OutputBufferTooSmall`].
+pub fn verify_with_scratch<S: DeltaSuite>(
+    pk: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
+    sig: &[u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<bool> {
     if pk.len() != S::PUBLIC_KEY_LEN {
-        return false;
+        return Ok(false);
     }
     let Ok(decoded) = encoding_delta::decode_delta(sig, S::MIN_PQ_SIG_LEN) else {
-        return false;
+        return Ok(false);
     };
     let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
 
-    let outcome = with_m_prime::<S::Classical, Choice>(S::LABEL, msg, ctx, |m| {
+    let outcome = with_m_prime::<S::Classical, Choice>(S::LABEL, msg, ctx, scratch, |m| {
         let classical_ok = <S::Classical as ClassicalScheme>::verify(
             &pk[..c_pk],
             m,
@@ -181,11 +238,7 @@ pub fn verify<S: DeltaSuite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> b
         Ok(classical_ok & pq_ok)
     });
 
-    match outcome {
-        // The only conversion to `bool`, at the API boundary.
-        Ok(choice) => bool::from(choice),
-        Err(_) => false,
-    }
+    outcome.map(bool::from)
 }
 
 /// Split a composite secret key into its classical and post-quantum halves.

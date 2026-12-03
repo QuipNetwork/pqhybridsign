@@ -31,7 +31,7 @@
 //
 // `composite_sizes_match_the_specification` is an extra size check, not one
 // of the numbered tests.
-use pqhybridsign::composite::{keypair_from_seed, sign, sign_deterministic, verify};
+use pqhybridsign::composite::{keypair_from_seed, sign, sign_deterministic, verify_with_scratch};
 use pqhybridsign::suite::Suite;
 use pqhybridsign::{EdMl44, SrMl44};
 use rand_core::OsRng;
@@ -66,7 +66,7 @@ macro_rules! suite_tests {
                 let (sk, pk) = keys!($suite, 1);
                 let mut sig = vec![0u8; <$suite as Suite>::SIGNATURE_LEN];
                 sign::<$suite>(&sk, b"hello", b"ctx", &mut OsRng, &mut sig).expect("sign");
-                assert!(verify::<$suite>(&pk, b"hello", b"ctx", &sig));
+                assert!(verify_with_scratch::<$suite>(&pk, b"hello", b"ctx", &sig, None).unwrap());
             }
 
             #[test]
@@ -84,7 +84,7 @@ macro_rules! suite_tests {
                 let (sk, pk) = keys!($suite, 5);
                 let mut sig = vec![0u8; <$suite as Suite>::SIGNATURE_LEN];
                 sign_deterministic::<$suite>(&sk, b"m", b"c", b"n", &mut sig).expect("sign");
-                assert!(verify::<$suite>(&pk, b"m", b"c", &sig));
+                assert!(verify_with_scratch::<$suite>(&pk, b"m", b"c", &sig, None).unwrap());
             }
 
             #[test]
@@ -92,7 +92,7 @@ macro_rules! suite_tests {
                 let (sk, pk) = keys!($suite, 6);
                 let mut sig = vec![0u8; <$suite as Suite>::SIGNATURE_LEN];
                 sign_deterministic::<$suite>(&sk, b"m", b"ctx-a", b"n", &mut sig).expect("sign");
-                assert!(!verify::<$suite>(&pk, b"m", b"ctx-b", &sig));
+                assert!(!verify_with_scratch::<$suite>(&pk, b"m", b"ctx-b", &sig, None).unwrap());
             }
 
             #[test]
@@ -113,14 +113,17 @@ macro_rules! suite_tests {
                 let mut sig = vec![0u8; <$suite as Suite>::SIGNATURE_LEN];
                 sign_deterministic::<$suite>(&sk_bytes, b"m", b"c", b"n", &mut sig)
                     .expect("sign with the round-tripped secret key");
-                assert!(verify::<$suite>(&pk_bytes, b"m", b"c", &sig));
+                assert!(verify_with_scratch::<$suite>(&pk_bytes, b"m", b"c", &sig, None).unwrap());
 
                 // A key of the wrong length is a length error, not a panic.
                 assert!(
                     sign_deterministic::<$suite>(&sk_bytes[..64], b"m", b"c", b"n", &mut sig)
                         .is_err()
                 );
-                assert!(!verify::<$suite>(&pk_bytes[..32], b"m", b"c", &sig));
+                assert!(
+                    !verify_with_scratch::<$suite>(&pk_bytes[..32], b"m", b"c", &sig, None)
+                        .unwrap()
+                );
             }
 
             #[test]
@@ -133,7 +136,7 @@ macro_rules! suite_tests {
                 assert_eq!(bytes.len(), <$suite as Suite>::SIGNATURE_LEN);
                 assert_eq!(bytes, sig, "signature marshaling must be exact");
                 assert!(
-                    verify::<$suite>(&pk, b"m", b"c", &bytes),
+                    verify_with_scratch::<$suite>(&pk, b"m", b"c", &bytes, None).unwrap(),
                     "a round-tripped signature must still verify"
                 );
             }
@@ -148,18 +151,27 @@ macro_rules! suite_tests {
                 // 64 bytes are a valid ed25519 or sr25519 signature over
                 // `M'`, so a classical-only verifier would accept them.
                 let classical_only = sig[..64].to_vec();
-                assert!(!verify::<$suite>(&pk, b"m", b"c", &classical_only));
+                assert!(
+                    !verify_with_scratch::<$suite>(&pk, b"m", b"c", &classical_only, None).unwrap()
+                );
                 // The same holds against the classical half of the key.
-                assert!(!verify::<$suite>(&pk[..32], b"m", b"c", &classical_only));
-                assert!(!verify::<$suite>(&pk[..32], b"m", b"c", &sig));
+                assert!(!verify_with_scratch::<$suite>(
+                    &pk[..32],
+                    b"m",
+                    b"c",
+                    &classical_only,
+                    None
+                )
+                .unwrap());
+                assert!(!verify_with_scratch::<$suite>(&pk[..32], b"m", b"c", &sig, None).unwrap());
                 // A signature with the post-quantum half zeroed must fail.
                 let mut tampered = sig.clone();
                 tampered[64..].fill(0);
-                assert!(!verify::<$suite>(&pk, b"m", b"c", &tampered));
+                assert!(!verify_with_scratch::<$suite>(&pk, b"m", b"c", &tampered, None).unwrap());
                 // A signature with the classical half zeroed must fail.
                 let mut tampered = sig.clone();
                 tampered[..64].fill(0);
-                assert!(!verify::<$suite>(&pk, b"m", b"c", &tampered));
+                assert!(!verify_with_scratch::<$suite>(&pk, b"m", b"c", &tampered, None).unwrap());
             }
 
             #[test]
@@ -193,8 +205,8 @@ fn t6_cross_suite_signatures_never_verify() {
     keypair_from_seed::<EdMl44>(&[42u8; 32], &mut sk1, &mut pk1).expect("keygen");
     let mut sig = vec![0u8; <EdMl44 as Suite>::SIGNATURE_LEN];
     sign_deterministic::<EdMl44>(&sk1, b"m", b"c", b"n", &mut sig).expect("sign");
-    assert!(verify::<EdMl44>(&pk1, b"m", b"c", &sig));
-    assert!(!verify::<SrMl44>(&pk1, b"m", b"c", &sig));
+    assert!(verify_with_scratch::<EdMl44>(&pk1, b"m", b"c", &sig, None).unwrap());
+    assert!(!verify_with_scratch::<SrMl44>(&pk1, b"m", b"c", &sig, None).unwrap());
 }
 
 #[test]
@@ -234,8 +246,8 @@ fn t2_ed_ml44_hedged_signing_varies_in_the_post_quantum_half_only() {
         &b[64..],
         "the hedged ML-DSA-44 half must draw fresh randomness"
     );
-    assert!(verify::<EdMl44>(&pk, b"m", b"c", &a));
-    assert!(verify::<EdMl44>(&pk, b"m", b"c", &b));
+    assert!(verify_with_scratch::<EdMl44>(&pk, b"m", b"c", &a, None).unwrap());
+    assert!(verify_with_scratch::<EdMl44>(&pk, b"m", b"c", &b, None).unwrap());
 }
 
 #[test]

@@ -469,6 +469,22 @@ without the `alloc` feature. Treat a failure there as a defect. `DESIGN.md`
 states it in full, with the rule it puts on authors: core has no `std`
 prelude, so every `alloc` type needs an import by its full path.
 
+For the H1–H4 lattice suites, the boolean v1 and v2 verifiers require
+`alloc`. When migrating a no-allocator caller, use
+`composite::verify_with_scratch` or `composite_delta::verify_with_scratch`
+for v1, and `composite_v2::verify_fixed_with_scratch` or
+`composite_v2::verify_delta_with_scratch` for v2. These return `Result<bool>`.
+Handle a framing error before acting on the signature decision.
+
+Pass `Some(&mut buffer)` as the last argument. Size the buffer using
+`message::m_prime_len_for` or `message::m_prime_v2_len_for` with the suite's
+classical component and label, the context, and the message length. A short
+buffer returns `OutputBufferTooSmall { needed, actual }` and can be retried.
+The used bytes are wiped after processing. The same buffer works with the
+deterministic and hedged signing functions ending in `_with_scratch`.
+Passing `None` selects the built-in 512-byte buffer, with a heap fallback
+when `alloc` is enabled.
+
 Continuous integration builds core for `thumbv7em-none-eabi`, which has no
 `std` to link against, and for `wasm32-unknown-unknown`, which the workspace
 ships to. The SHRINCS suites need `std`.

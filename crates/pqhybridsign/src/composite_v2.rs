@@ -6,14 +6,12 @@
 //! back to v1. Key derivation and suite labels remain unchanged.
 //!
 //! These entry points cover the fixed and delta lattice suites.
-//! Without `alloc`, the transcript uses a 512-byte stack buffer; the 32-byte
-//! key commitment reduces the space available for the context and message
-//! by 32 bytes compared with v1.
+//! The scratch APIs accept caller-owned storage with or without an allocator.
+//! V2 frames include an additional 32-byte public-key commitment.
 
 use core::marker::PhantomData;
 
 use subtle::Choice;
-use zeroize::Zeroize;
 
 use crate::{
     component::{ClassicalScheme, PqScheme, PublicKeyFromSecret},
@@ -23,8 +21,6 @@ use crate::{
     message::{m_prime_v2_len_for, public_key_commitment_v2, write_m_prime_v2},
     suite::{DeltaSuite, Suite},
 };
-
-const STACK_M_PRIME: usize = 512;
 
 /// Borrowed secret key validated against its complete composite public key.
 ///
@@ -165,35 +161,14 @@ fn with_message<C: ClassicalScheme, T>(
     commitment: &[u8; 32],
     msg: &[u8],
     ctx: &[u8],
+    scratch: Option<&mut [u8]>,
     f: impl FnOnce(&[u8]) -> Result<T>,
 ) -> Result<T> {
     let needed = m_prime_v2_len_for::<C>(label, ctx, msg.len())?;
-    if needed <= STACK_M_PRIME {
-        let mut buffer = [0u8; STACK_M_PRIME];
-        let result = match write_m_prime_v2(&mut buffer[..needed], label, commitment, ctx, msg) {
-            Ok(n) => f(&buffer[..n]),
-            Err(e) => Err(e),
-        };
-        buffer.zeroize();
-        return result;
-    }
-    #[cfg(feature = "alloc")]
-    {
-        let mut buffer = alloc::vec![0u8; needed];
-        let result = match write_m_prime_v2(&mut buffer, label, commitment, ctx, msg) {
-            Ok(n) => f(&buffer[..n]),
-            Err(e) => Err(e),
-        };
-        buffer.zeroize();
-        result
-    }
-    #[cfg(not(feature = "alloc"))]
-    {
-        Err(Error::OutputBufferTooSmall {
-            needed,
-            actual: STACK_M_PRIME,
-        })
-    }
+    crate::message::with_frame_storage(needed, scratch, |frame| {
+        write_m_prime_v2(frame, label, commitment, ctx, msg)?;
+        f(frame)
+    })
 }
 
 /// Sign deterministically using the v2 transcript for a fixed-length suite.
@@ -207,12 +182,31 @@ pub fn sign_fixed<S: Suite>(
     nonce: &[u8],
     out: &mut [u8],
 ) -> Result<()> {
+    sign_fixed_with_scratch::<S>(key, msg, ctx, nonce, out, None)
+}
+
+/// Sign deterministically using optional caller-owned frame storage.
+///
+/// Supply `Some(scratch)` to frame entirely in that buffer. With `None`,
+/// use the 512-byte stack buffer or allocate for a larger frame when enabled.
+///
+/// # Errors
+/// A short frame buffer returns [`Error::OutputBufferTooSmall`].
+/// Framing and signing errors propagate.
+pub fn sign_fixed_with_scratch<S: Suite>(
+    key: &SigningKey<'_, S>,
+    msg: &[u8],
+    ctx: &[u8],
+    nonce: &[u8],
+    out: &mut [u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<()> {
     at_least(out, S::SIGNATURE_LEN)?;
     let (classical_sk, pq_sk) = key
         .secret
         .split_at(<S::Classical as ClassicalScheme>::SECRET_KEY_LEN);
     let (classical_sig, pq_sig) = out[..S::SIGNATURE_LEN].split_at_mut(S::SPLIT);
-    with_message::<S::Classical, _>(S::LABEL, &key.commitment, msg, ctx, |m| {
+    with_message::<S::Classical, _>(S::LABEL, &key.commitment, msg, ctx, scratch, |m| {
         <S::Classical as ClassicalScheme>::sign_deterministic(
             classical_sk,
             m,
@@ -235,12 +229,31 @@ pub fn sign_fixed_hedged<S: Suite>(
     rng: &mut impl rand_core::CryptoRngCore,
     out: &mut [u8],
 ) -> Result<()> {
+    sign_fixed_hedged_with_scratch::<S>(key, msg, ctx, rng, out, None)
+}
+
+/// Sign with fresh randomness using optional caller-owned frame storage.
+///
+/// Supply `Some(scratch)` to frame entirely in that buffer. With `None`,
+/// use the 512-byte stack buffer or allocate for a larger frame when enabled.
+///
+/// # Errors
+/// A short frame buffer returns [`Error::OutputBufferTooSmall`].
+/// Framing and signing errors propagate.
+pub fn sign_fixed_hedged_with_scratch<S: Suite>(
+    key: &SigningKey<'_, S>,
+    msg: &[u8],
+    ctx: &[u8],
+    rng: &mut impl rand_core::CryptoRngCore,
+    out: &mut [u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<()> {
     at_least(out, S::SIGNATURE_LEN)?;
     let (classical_sk, pq_sk) = key
         .secret
         .split_at(<S::Classical as ClassicalScheme>::SECRET_KEY_LEN);
     let (classical_sig, pq_sig) = out[..S::SIGNATURE_LEN].split_at_mut(S::SPLIT);
-    with_message::<S::Classical, _>(S::LABEL, &key.commitment, msg, ctx, |m| {
+    with_message::<S::Classical, _>(S::LABEL, &key.commitment, msg, ctx, scratch, |m| {
         <S::Classical as ClassicalScheme>::sign(classical_sk, m, S::LABEL, rng, classical_sig)?;
         <S::Pq as PqScheme>::sign(pq_sk, m, rng, pq_sig)
     })
@@ -248,13 +261,32 @@ pub fn sign_fixed_hedged<S: Suite>(
 
 /// Verify a fixed-length v2 signature without accepting v1 signatures.
 #[must_use]
+#[cfg(feature = "alloc")]
 pub fn verify_fixed<S: Suite>(public: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
+    verify_fixed_with_scratch::<S>(public, msg, ctx, sig, None).unwrap_or(false)
+}
+
+/// Verify using optional caller-owned frame storage.
+///
+/// Supply `Some(scratch)` to frame entirely in that buffer. With `None`,
+/// use the 512-byte stack buffer or allocate for a larger frame when enabled.
+/// A verification failure returns `Ok(false)`. Framing errors propagate.
+///
+/// # Errors
+/// A short frame buffer returns [`Error::OutputBufferTooSmall`].
+pub fn verify_fixed_with_scratch<S: Suite>(
+    public: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
+    sig: &[u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<bool> {
     if public.len() != S::PUBLIC_KEY_LEN || sig.len() != S::SIGNATURE_LEN {
-        return false;
+        return Ok(false);
     }
     let commitment = public_key_commitment_v2(S::LABEL, public);
     let classical_len = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
-    let result = with_message::<S::Classical, _>(S::LABEL, &commitment, msg, ctx, |m| {
+    let result = with_message::<S::Classical, _>(S::LABEL, &commitment, msg, ctx, scratch, |m| {
         let classical = <S::Classical as ClassicalScheme>::verify(
             &public[..classical_len],
             m,
@@ -264,7 +296,7 @@ pub fn verify_fixed<S: Suite>(public: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8])
         let pq = <S::Pq as PqScheme>::verify(&public[classical_len..], m, &sig[S::SPLIT..]);
         Ok(classical & pq)
     });
-    result.is_ok_and(bool::from)
+    result.map(bool::from)
 }
 
 /// Sign deterministically using the v2 transcript for a delta-length suite.
@@ -280,6 +312,25 @@ pub fn sign_delta<S: DeltaSuite>(
     nonce: &[u8],
     out: &mut [u8],
 ) -> Result<usize> {
+    sign_delta_with_scratch::<S>(key, msg, ctx, nonce, out, None)
+}
+
+/// Sign deterministically using optional caller-owned frame storage.
+///
+/// Supply `Some(scratch)` to frame entirely in that buffer. With `None`,
+/// use the 512-byte stack buffer or allocate for a larger frame when enabled.
+///
+/// # Errors
+/// A short frame buffer returns [`Error::OutputBufferTooSmall`].
+/// Framing and signing errors propagate.
+pub fn sign_delta_with_scratch<S: DeltaSuite>(
+    key: &SigningKey<'_, S>,
+    msg: &[u8],
+    ctx: &[u8],
+    nonce: &[u8],
+    out: &mut [u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<usize> {
     let needed = CLASSICAL_SIG_LEN + DELTA_LEN + <S::Pq as PqScheme>::SIGNATURE_LEN;
     at_least(out, needed)?;
     let (classical_sk, pq_sk) = key
@@ -287,7 +338,7 @@ pub fn sign_delta<S: DeltaSuite>(
         .split_at(<S::Classical as ClassicalScheme>::SECRET_KEY_LEN);
     let (classical_sig, rest) = out[..needed].split_at_mut(CLASSICAL_SIG_LEN);
     let (delta, pq_sig) = rest.split_at_mut(DELTA_LEN);
-    with_message::<S::Classical, _>(S::LABEL, &key.commitment, msg, ctx, |m| {
+    with_message::<S::Classical, _>(S::LABEL, &key.commitment, msg, ctx, scratch, |m| {
         <S::Classical as ClassicalScheme>::sign_deterministic(
             classical_sk,
             m,
@@ -314,6 +365,25 @@ pub fn sign_delta_hedged<S: DeltaSuite>(
     rng: &mut impl rand_core::CryptoRngCore,
     out: &mut [u8],
 ) -> Result<usize> {
+    sign_delta_hedged_with_scratch::<S>(key, msg, ctx, rng, out, None)
+}
+
+/// Sign with fresh randomness using optional caller-owned frame storage.
+///
+/// Supply `Some(scratch)` to frame entirely in that buffer. With `None`,
+/// use the 512-byte stack buffer or allocate for a larger frame when enabled.
+///
+/// # Errors
+/// A short frame buffer returns [`Error::OutputBufferTooSmall`].
+/// Framing and signing errors propagate.
+pub fn sign_delta_hedged_with_scratch<S: DeltaSuite>(
+    key: &SigningKey<'_, S>,
+    msg: &[u8],
+    ctx: &[u8],
+    rng: &mut impl rand_core::CryptoRngCore,
+    out: &mut [u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<usize> {
     let needed = CLASSICAL_SIG_LEN + DELTA_LEN + <S::Pq as PqScheme>::SIGNATURE_LEN;
     at_least(out, needed)?;
     let (classical_sk, pq_sk) = key
@@ -321,7 +391,7 @@ pub fn sign_delta_hedged<S: DeltaSuite>(
         .split_at(<S::Classical as ClassicalScheme>::SECRET_KEY_LEN);
     let (classical_sig, rest) = out[..needed].split_at_mut(CLASSICAL_SIG_LEN);
     let (delta, pq_sig) = rest.split_at_mut(DELTA_LEN);
-    with_message::<S::Classical, _>(S::LABEL, &key.commitment, msg, ctx, |m| {
+    with_message::<S::Classical, _>(S::LABEL, &key.commitment, msg, ctx, scratch, |m| {
         <S::Classical as ClassicalScheme>::sign(classical_sk, m, S::LABEL, rng, classical_sig)?;
         <S::Pq as PqScheme>::sign(pq_sk, m, rng, pq_sig)?;
         delta[0] = encoding_delta::encode_delta_byte(pq_sig.len(), S::MIN_PQ_SIG_LEN)?;
@@ -331,17 +401,36 @@ pub fn sign_delta_hedged<S: DeltaSuite>(
 
 /// Verify a delta-length v2 signature without accepting v1 signatures.
 #[must_use]
+#[cfg(feature = "alloc")]
 pub fn verify_delta<S: DeltaSuite>(public: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
+    verify_delta_with_scratch::<S>(public, msg, ctx, sig, None).unwrap_or(false)
+}
+
+/// Verify using optional caller-owned frame storage.
+///
+/// Supply `Some(scratch)` to frame entirely in that buffer. With `None`,
+/// use the 512-byte stack buffer or allocate for a larger frame when enabled.
+/// A verification failure returns `Ok(false)`. Framing errors propagate.
+///
+/// # Errors
+/// A short frame buffer returns [`Error::OutputBufferTooSmall`].
+pub fn verify_delta_with_scratch<S: DeltaSuite>(
+    public: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
+    sig: &[u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<bool> {
     if public.len() != S::PUBLIC_KEY_LEN {
-        return false;
+        return Ok(false);
     }
     let Ok(decoded) = encoding_delta::decode_delta(sig, S::MIN_PQ_SIG_LEN) else {
-        return false;
+        return Ok(false);
     };
     let commitment = public_key_commitment_v2(S::LABEL, public);
     let classical_len = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
     let result: Result<Choice> =
-        with_message::<S::Classical, _>(S::LABEL, &commitment, msg, ctx, |m| {
+        with_message::<S::Classical, _>(S::LABEL, &commitment, msg, ctx, scratch, |m| {
             let classical = <S::Classical as ClassicalScheme>::verify(
                 &public[..classical_len],
                 m,
@@ -351,5 +440,5 @@ pub fn verify_delta<S: DeltaSuite>(public: &[u8], msg: &[u8], ctx: &[u8], sig: &
             let pq = <S::Pq as PqScheme>::verify(&public[classical_len..], m, decoded.pq);
             Ok(classical & pq)
         });
-    result.is_ok_and(bool::from)
+    result.map(bool::from)
 }

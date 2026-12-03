@@ -33,7 +33,7 @@
 // are covered; the composition layer this crate adds is not.
 //
 // Adding external or cross-implementation vectors is Cycle 2 work.
-use pqhybridsign::composite::{keypair_from_seed, sign_deterministic, verify};
+use pqhybridsign::composite::{keypair_from_seed, sign_deterministic, verify_with_scratch};
 use pqhybridsign::{
     component::PublicKeyFromSecret,
     composite_delta, composite_v2, message,
@@ -142,16 +142,18 @@ where
         "{} signature drifted",
         v.suite
     );
-    assert!(verify::<S>(&pk, &msg, &ctx, &sig));
+    assert!(verify_with_scratch::<S>(&pk, &msg, &ctx, &sig, None).unwrap());
     let expected = v2.signature(v);
     let key = composite_v2::fixed_signing_key::<S>(&sk, &pk, &mut vec![0; S::PUBLIC_KEY_LEN])
         .expect("v2 signing key");
     let mut signed = vec![0; S::SIGNATURE_LEN];
     composite_v2::sign_fixed(&key, &msg, &ctx, &nonce, &mut signed).expect("v2 sign");
     assert_eq!(signed, expected);
-    assert!(composite_v2::verify_fixed::<S>(&pk, &msg, &ctx, &expected));
-    assert!(!verify::<S>(&pk, &msg, &ctx, &expected));
-    assert!(!composite_v2::verify_fixed::<S>(&pk, &msg, &ctx, &sig));
+    assert!(
+        composite_v2::verify_fixed_with_scratch::<S>(&pk, &msg, &ctx, &expected, None).unwrap()
+    );
+    assert!(!verify_with_scratch::<S>(&pk, &msg, &ctx, &expected, None).unwrap());
+    assert!(!composite_v2::verify_fixed_with_scratch::<S>(&pk, &msg, &ctx, &sig, None).unwrap());
 }
 
 /// Same shape as [`check`], for a [`DeltaSuite`] (EdFn512, SrFn512): the label is
@@ -209,16 +211,18 @@ where
         "{} signature drifted",
         v.suite
     );
-    assert!(composite_delta::verify::<S>(&pk, &msg, &ctx, &sig));
+    assert!(composite_delta::verify_with_scratch::<S>(&pk, &msg, &ctx, &sig, None).unwrap());
     let expected = v2.signature(v);
     let key = composite_v2::delta_signing_key::<S>(&sk, &pk, &mut vec![0; S::PUBLIC_KEY_LEN])
         .expect("v2 signing key");
     let mut signed = vec![0; S::MAX_SIGNATURE_LEN];
     let written = composite_v2::sign_delta(&key, &msg, &ctx, &nonce, &mut signed).expect("v2 sign");
     assert_eq!(&signed[..written], expected);
-    assert!(composite_v2::verify_delta::<S>(&pk, &msg, &ctx, &expected));
-    assert!(!composite_delta::verify::<S>(&pk, &msg, &ctx, &expected));
-    assert!(!composite_v2::verify_delta::<S>(&pk, &msg, &ctx, &sig));
+    assert!(
+        composite_v2::verify_delta_with_scratch::<S>(&pk, &msg, &ctx, &expected, None).unwrap()
+    );
+    assert!(!composite_delta::verify_with_scratch::<S>(&pk, &msg, &ctx, &expected, None).unwrap());
+    assert!(!composite_v2::verify_delta_with_scratch::<S>(&pk, &msg, &ctx, &sig, None).unwrap());
 }
 
 #[test]

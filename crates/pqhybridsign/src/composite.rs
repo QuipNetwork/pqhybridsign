@@ -15,19 +15,6 @@ use crate::{
 use subtle::Choice;
 use zeroize::Zeroize;
 
-/// Largest `M'` this crate builds on the stack. Longer messages need the
-/// `alloc` feature.
-///
-/// 512 bytes is the largest buffer this crate is willing to place on the
-/// stack of an embedded or wasm target that has no allocator. `M'` is
-/// `0x01 || Label || len(ctx) || ctx || M`, so the space left for `M` is
-/// `512 - 1 - Label.len() - 1 - ctx.len()`. Both shipped suites carry a
-/// 26-byte label, which leaves 484 bytes for the message and the context
-/// together. Beyond that, and without the `alloc` feature, signing and
-/// verification return [`Error::OutputBufferTooSmall`]; nothing is
-/// truncated.
-const STACK_M_PRIME: usize = 512;
-
 /// Largest post-quantum seed this crate expands from the master seed.
 const MAX_PQ_SEED: usize = 64;
 
@@ -87,7 +74,7 @@ pub fn keypair_from_seed<S: Suite>(
 /// randomness, so under EdMl44 the classical half repeats across calls while
 /// the post-quantum half does not.
 ///
-/// Without the `alloc` feature, `M'` is built in a `STACK_M_PRIME`-byte
+/// Without the `alloc` feature, this convenience signer uses a 512-byte
 /// stack buffer. `ctx.len() + msg.len()` above 484 bytes for the shipped
 /// 26-byte labels returns [`Error::OutputBufferTooSmall`]; the message is
 /// never truncated.
@@ -107,7 +94,26 @@ pub fn sign<S: Suite>(
     rng: &mut impl rand_core::CryptoRngCore,
     sig_out: &mut [u8],
 ) -> Result<()> {
-    with_m_prime::<S::Classical, ()>(S::LABEL, msg, ctx, |m| {
+    sign_with_scratch::<S>(sk, msg, ctx, rng, sig_out, None)
+}
+
+/// Sign with fresh randomness using optional caller-owned frame storage.
+///
+/// Supply `Some(scratch)` to frame entirely in that buffer. With `None`,
+/// use the 512-byte stack buffer or allocate for a larger frame when enabled.
+///
+/// # Errors
+/// A short frame buffer returns [`Error::OutputBufferTooSmall`].
+/// Framing and signing errors propagate.
+pub fn sign_with_scratch<S: Suite>(
+    sk: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
+    rng: &mut impl rand_core::CryptoRngCore,
+    sig_out: &mut [u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<()> {
+    with_m_prime::<S::Classical, ()>(S::LABEL, msg, ctx, scratch, |m| {
         let (sk_halves, sig_halves) = split::<S>(sk, sig_out)?;
         // The label is the classical component's signing context. Dropping
         // it would leave sr25519 signatures unbound to the suite.
@@ -149,7 +155,26 @@ pub fn sign_deterministic<S: Suite>(
     nonce: &[u8],
     sig_out: &mut [u8],
 ) -> Result<()> {
-    with_m_prime::<S::Classical, ()>(S::LABEL, msg, ctx, |m| {
+    sign_deterministic_with_scratch::<S>(sk, msg, ctx, nonce, sig_out, None)
+}
+
+/// Sign deterministically using optional caller-owned frame storage.
+///
+/// Supply `Some(scratch)` to frame entirely in that buffer. With `None`,
+/// use the 512-byte stack buffer or allocate for a larger frame when enabled.
+///
+/// # Errors
+/// A short frame buffer returns [`Error::OutputBufferTooSmall`].
+/// Framing and signing errors propagate.
+pub fn sign_deterministic_with_scratch<S: Suite>(
+    sk: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
+    nonce: &[u8],
+    sig_out: &mut [u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<()> {
+    with_m_prime::<S::Classical, ()>(S::LABEL, msg, ctx, scratch, |m| {
         let (sk_halves, sig_halves) = split::<S>(sk, sig_out)?;
         <S::Classical as ClassicalScheme>::sign_deterministic(
             sk_halves.0,
@@ -164,20 +189,35 @@ pub fn sign_deterministic<S: Suite>(
 
 /// Composite verification. Both components must accept.
 ///
-/// The two component results combine with a bitwise `Choice` conjunction,
-/// never `&&`: there is no short circuit, so neither the result nor the
-/// running time reveals which component failed. Malformed input returns
-/// `false` rather than an error for the same reason, since an error variant
-/// would leak through the error channel exactly what the constant-time
-/// combination hides.
+/// Both components verify the same framed message. Use [`verify_with_scratch`]
+/// to distinguish framing errors or to supply storage on a no-allocator target.
+#[cfg(feature = "alloc")]
 pub fn verify<S: Suite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
+    verify_with_scratch::<S>(pk, msg, ctx, sig, None).unwrap_or(false)
+}
+
+/// Verify using optional caller-owned frame storage.
+///
+/// Supply `Some(scratch)` to frame entirely in that buffer. With `None`,
+/// use the 512-byte stack buffer or allocate for a larger frame when enabled.
+/// A verification failure returns `Ok(false)`. Framing errors propagate.
+///
+/// # Errors
+/// A short frame buffer returns [`Error::OutputBufferTooSmall`].
+pub fn verify_with_scratch<S: Suite>(
+    pk: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
+    sig: &[u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<bool> {
     if pk.len() != S::PUBLIC_KEY_LEN || sig.len() != S::SIGNATURE_LEN {
-        return false;
+        return Ok(false);
     }
     let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
     let split = S::SPLIT;
 
-    let outcome = with_m_prime::<S::Classical, Choice>(S::LABEL, msg, ctx, |m| {
+    let outcome = with_m_prime::<S::Classical, Choice>(S::LABEL, msg, ctx, scratch, |m| {
         let classical_ok =
             <S::Classical as ClassicalScheme>::verify(&pk[..c_pk], m, S::LABEL, &sig[..split]);
         let pq_ok = <S::Pq as PqScheme>::verify(&pk[c_pk..], m, &sig[split..]);
@@ -185,11 +225,7 @@ pub fn verify<S: Suite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
         Ok(classical_ok & pq_ok)
     });
 
-    match outcome {
-        // The only conversion to `bool`, at the API boundary.
-        Ok(choice) => bool::from(choice),
-        Err(_) => false,
-    }
+    outcome.map(bool::from)
 }
 
 type Halves<'a> = (&'a [u8], &'a [u8]);
@@ -251,33 +287,12 @@ pub(crate) fn with_m_prime<C: ClassicalScheme, T>(
     label: &'static [u8],
     msg: &[u8],
     ctx: &[u8],
+    scratch: Option<&mut [u8]>,
     f: impl FnOnce(&[u8]) -> Result<T>,
 ) -> Result<T> {
     let needed = m_prime_len_for::<C>(label, ctx, msg.len())?;
-    if needed <= STACK_M_PRIME {
-        let mut buf = [0u8; STACK_M_PRIME];
-        let out = match write_m_prime(&mut buf[..needed], label, ctx, msg) {
-            Ok(n) => f(&buf[..n]),
-            Err(e) => Err(e),
-        };
-        buf.zeroize();
-        return out;
-    }
-    #[cfg(feature = "alloc")]
-    {
-        let mut buf = alloc::vec![0u8; needed];
-        let out = match write_m_prime(&mut buf, label, ctx, msg) {
-            Ok(n) => f(&buf[..n]),
-            Err(e) => Err(e),
-        };
-        buf.zeroize();
-        out
-    }
-    #[cfg(not(feature = "alloc"))]
-    {
-        Err(Error::OutputBufferTooSmall {
-            needed,
-            actual: STACK_M_PRIME,
-        })
-    }
+    crate::message::with_frame_storage(needed, scratch, |frame| {
+        write_m_prime(frame, label, ctx, msg)?;
+        f(frame)
+    })
 }

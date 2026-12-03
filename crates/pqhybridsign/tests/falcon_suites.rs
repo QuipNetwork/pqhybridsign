@@ -19,7 +19,9 @@
 //! edge cases (buffer sizing, trailing bytes, truncation) against a
 //! cheaper stub component; this file only needs to show the real
 //! composition works end to end.
-use pqhybridsign::composite_delta::{keypair_from_seed, sign, sign_deterministic, verify};
+use pqhybridsign::composite_delta::{
+    keypair_from_seed, sign, sign_deterministic, verify_with_scratch,
+};
 use pqhybridsign::suite::DeltaSuite;
 use pqhybridsign::{EdFn512, EdMl44, SrFn512};
 use rand_core::OsRng;
@@ -38,7 +40,7 @@ fn ed_fn512_round_trips() {
     let written =
         sign_deterministic::<EdFn512>(&sk, b"hello", b"chain", b"nonce", &mut sig).expect("sign");
     sig.truncate(written);
-    assert!(verify::<EdFn512>(&pk, b"hello", b"chain", &sig));
+    assert!(verify_with_scratch::<EdFn512>(&pk, b"hello", b"chain", &sig, None).unwrap());
 }
 
 #[test]
@@ -48,7 +50,7 @@ fn sr_fn512_round_trips() {
     let written =
         sign_deterministic::<SrFn512>(&sk, b"hello", b"chain", b"nonce", &mut sig).expect("sign");
     sig.truncate(written);
-    assert!(verify::<SrFn512>(&pk, b"hello", b"chain", &sig));
+    assert!(verify_with_scratch::<SrFn512>(&pk, b"hello", b"chain", &sig, None).unwrap());
 }
 
 #[test]
@@ -57,7 +59,7 @@ fn ed_fn512_hedged_signing_verifies() {
     let mut sig = vec![0u8; EdFn512::MAX_SIGNATURE_LEN];
     let written = sign::<EdFn512>(&sk, b"hello", b"", &mut OsRng, &mut sig).expect("sign");
     sig.truncate(written);
-    assert!(verify::<EdFn512>(&pk, b"hello", b"", &sig));
+    assert!(verify_with_scratch::<EdFn512>(&pk, b"hello", b"", &sig, None).unwrap());
 }
 
 #[test]
@@ -91,11 +93,11 @@ fn a_signature_does_not_verify_under_a_different_suite() {
     sig4.truncate(written);
 
     assert!(
-        !verify::<SrFn512>(&pk2, b"m", b"", &sig2),
+        !verify_with_scratch::<SrFn512>(&pk2, b"m", b"", &sig2, None).unwrap(),
         "EdFn512 sig must not verify under SrFn512"
     );
     assert!(
-        !verify::<EdFn512>(&pk4, b"m", b"", &sig4),
+        !verify_with_scratch::<EdFn512>(&pk4, b"m", b"", &sig4, None).unwrap(),
         "SrFn512 sig must not verify under EdFn512"
     );
 
@@ -109,7 +111,9 @@ fn a_signature_does_not_verify_under_a_different_suite() {
         composite::keypair_from_seed::<EdMl44>(&[5u8; 32], &mut sk, &mut pk).expect("keygen");
         (sk, pk)
     };
-    assert!(!composite::verify::<EdMl44>(&ed_ml44_pk, b"m", b"", &sig2));
+    assert!(
+        !composite::verify_with_scratch::<EdMl44>(&ed_ml44_pk, b"m", b"", &sig2, None).unwrap()
+    );
 }
 
 #[test]
@@ -122,7 +126,7 @@ fn a_flipped_byte_in_the_post_quantum_half_fails() {
     let mut bad = sig.clone();
     let last = bad.len() - 1;
     bad[last] ^= 1;
-    assert!(!verify::<EdFn512>(&pk, b"m", b"", &bad));
+    assert!(!verify_with_scratch::<EdFn512>(&pk, b"m", b"", &bad, None).unwrap());
 }
 
 #[test]
@@ -134,5 +138,5 @@ fn a_flipped_byte_in_the_classical_half_fails() {
 
     let mut bad = sig.clone();
     bad[0] ^= 1;
-    assert!(!verify::<EdFn512>(&pk, b"m", b"", &bad));
+    assert!(!verify_with_scratch::<EdFn512>(&pk, b"m", b"", &bad, None).unwrap());
 }

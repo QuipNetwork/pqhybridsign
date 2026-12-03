@@ -20,7 +20,9 @@
 mod common;
 
 use common::{HashClassical, HashClassicalSr, HashPqDelta};
-use pqhybridsign::composite_delta::{keypair_from_seed, sign, sign_deterministic, verify};
+use pqhybridsign::composite_delta::{
+    keypair_from_seed, sign, sign_deterministic, verify_with_scratch,
+};
 use pqhybridsign::{error::Error, hybrid_delta_suite, suite::DeltaSuite};
 
 /// `HashPqDelta::SIGNATURE_LEN` is 96; `min_pq_sig_len` sits well below it
@@ -85,7 +87,7 @@ fn a_signature_round_trips() {
     let written =
         sign_deterministic::<DeltaH2Test>(&sk, b"m", b"chain", b"n", &mut sig).expect("sign");
     sig.truncate(written);
-    assert!(verify::<DeltaH2Test>(&pk, b"m", b"chain", &sig));
+    assert!(verify_with_scratch::<DeltaH2Test>(&pk, b"m", b"chain", &sig, None).unwrap());
 }
 
 #[test]
@@ -101,19 +103,19 @@ fn delta_structure_is_checked_before_message_framing() {
     HASH_PQ_VERIFICATIONS.set(0);
     for msg in [b"m".as_slice(), &[0; 600]] {
         for malformed in [&[][..], &sig[..written - 1], sig.as_slice()] {
-            assert!(!verify::<DeltaH4Test>(&pk, msg, b"", malformed));
+            assert!(!verify_with_scratch::<DeltaH4Test>(&pk, msg, b"", malformed, None).unwrap());
         }
     }
     assert_eq!(SR_FRAME_CHECKS.get(), 0);
     assert_eq!(HASH_PQ_VERIFICATIONS.get(), 0);
 
     sig.truncate(written);
-    assert!(verify::<DeltaH4Test>(&pk, b"m", b"", &sig));
+    assert!(verify_with_scratch::<DeltaH4Test>(&pk, b"m", b"", &sig, None).unwrap());
     assert_eq!(SR_FRAME_CHECKS.get(), 1);
     assert_eq!(HASH_PQ_VERIFICATIONS.get(), 1);
 
     sig[0] ^= 1; // Preserve the framing and invalidate only the classical half.
-    assert!(!verify::<DeltaH4Test>(&pk, b"m", b"", &sig));
+    assert!(!verify_with_scratch::<DeltaH4Test>(&pk, b"m", b"", &sig, None).unwrap());
     assert_eq!(HASH_PQ_VERIFICATIONS.get(), 2);
 }
 
@@ -136,7 +138,7 @@ fn hedged_signatures_verify() {
     let mut rng = CountingRng(1);
     let written = sign::<DeltaH2Test>(&sk, b"hello", b"", &mut rng, &mut sig).expect("sign");
     sig.truncate(written);
-    assert!(verify::<DeltaH2Test>(&pk, b"hello", b"", &sig));
+    assert!(verify_with_scratch::<DeltaH2Test>(&pk, b"hello", b"", &sig, None).unwrap());
 }
 
 #[test]
@@ -155,8 +157,8 @@ fn a_signature_made_under_one_suite_does_not_verify_under_the_other() {
     sig4.truncate(written);
 
     assert_ne!(sig2, sig4, "different suite labels must not collide");
-    assert!(!verify::<DeltaH4Test>(&pk2, b"m", b"", &sig2));
-    assert!(!verify::<DeltaH2Test>(&pk4, b"m", b"", &sig4));
+    assert!(!verify_with_scratch::<DeltaH4Test>(&pk2, b"m", b"", &sig2, None).unwrap());
+    assert!(!verify_with_scratch::<DeltaH2Test>(&pk4, b"m", b"", &sig4, None).unwrap());
 }
 
 #[test]
@@ -169,7 +171,10 @@ fn a_flipped_byte_anywhere_fails() {
     for i in 0..sig.len() {
         let mut bad = sig.clone();
         bad[i] ^= 1;
-        assert!(!verify::<DeltaH2Test>(&pk, b"m", b"", &bad), "byte {i}");
+        assert!(
+            !verify_with_scratch::<DeltaH2Test>(&pk, b"m", b"", &bad, None).unwrap(),
+            "byte {i}"
+        );
     }
 }
 
@@ -178,7 +183,7 @@ fn a_declared_length_that_overruns_the_buffer_is_rejected_not_panicked_on() {
     let (_sk, pk) = keys::<DeltaH2Test>(6);
     let mut too_long_delta = vec![0u8; 128];
     too_long_delta[64] = 255; // implies a body far longer than 63 bytes on hand
-    assert!(!verify::<DeltaH2Test>(&pk, b"m", b"", &too_long_delta));
+    assert!(!verify_with_scratch::<DeltaH2Test>(&pk, b"m", b"", &too_long_delta, None).unwrap());
 }
 
 #[test]
@@ -187,10 +192,10 @@ fn trailing_bytes_are_rejected() {
     let mut sig = vec![0u8; DeltaH2Test::MAX_SIGNATURE_LEN];
     let written = sign_deterministic::<DeltaH2Test>(&sk, b"m", b"", b"n", &mut sig).expect("sign");
     sig.truncate(written);
-    assert!(verify::<DeltaH2Test>(&pk, b"m", b"", &sig));
+    assert!(verify_with_scratch::<DeltaH2Test>(&pk, b"m", b"", &sig, None).unwrap());
 
     sig.push(0xaa);
-    assert!(!verify::<DeltaH2Test>(&pk, b"m", b"", &sig));
+    assert!(!verify_with_scratch::<DeltaH2Test>(&pk, b"m", b"", &sig, None).unwrap());
 }
 
 #[test]
@@ -199,7 +204,7 @@ fn a_truncated_signature_is_rejected() {
     let mut sig = vec![0u8; DeltaH2Test::MAX_SIGNATURE_LEN];
     let written = sign_deterministic::<DeltaH2Test>(&sk, b"m", b"", b"n", &mut sig).expect("sign");
     sig.truncate(written - 1);
-    assert!(!verify::<DeltaH2Test>(&pk, b"m", b"", &sig));
+    assert!(!verify_with_scratch::<DeltaH2Test>(&pk, b"m", b"", &sig, None).unwrap());
 }
 
 #[test]
@@ -266,7 +271,7 @@ fn sig_out_accepts_exact_or_larger_and_rejects_shorter() {
         let mut exact = vec![0u8; S::MAX_SIGNATURE_LEN];
         let written =
             sign_deterministic::<S>(&sk, b"m", b"", b"n", &mut exact).expect("exact-size sig_out");
-        assert!(verify::<S>(&pk, b"m", b"", &exact[..written]));
+        assert!(verify_with_scratch::<S>(&pk, b"m", b"", &exact[..written], None).unwrap());
 
         let mut oversized = vec![0xffu8; S::MAX_SIGNATURE_LEN + 64];
         let written = sign_deterministic::<S>(&sk, b"m", b"", b"n", &mut oversized)
@@ -280,7 +285,7 @@ fn sig_out_accepts_exact_or_larger_and_rejects_shorter() {
             oversized[written..].iter().all(|&b| b == 0xff),
             "bytes past the written length must be left untouched"
         );
-        assert!(verify::<S>(&pk, b"m", b"", &oversized[..written]));
+        assert!(verify_with_scratch::<S>(&pk, b"m", b"", &oversized[..written], None).unwrap());
     }
 
     check::<DeltaH2Test>(31);

@@ -16,7 +16,7 @@
 mod common;
 
 use common::{Ed25519Stub, HashClassical, HashClassicalSr, HashPq, MlDsaStub};
-use pqhybridsign::composite::{keypair_from_seed, sign, sign_deterministic, verify};
+use pqhybridsign::composite::{keypair_from_seed, sign, sign_deterministic, verify_with_scratch};
 use pqhybridsign::{error::Error, hybrid_suite, suite::Suite};
 
 hybrid_suite! {
@@ -95,13 +95,13 @@ fn signature_splits_classical_then_pq() {
 fn verify_rejects_a_wrong_length_signature() {
     let pk = vec![0u8; EdMl44Test::PUBLIC_KEY_LEN];
     let short = vec![0u8; EdMl44Test::SIGNATURE_LEN - 1];
-    assert!(!verify::<EdMl44Test>(&pk, b"m", b"", &short));
+    assert!(!verify_with_scratch::<EdMl44Test>(&pk, b"m", b"", &short, None).unwrap());
 }
 
 #[test]
 fn a_signature_verifies() {
     let (pk, sig) = signed(b"hello", b"chain");
-    assert!(verify::<HashEdMl44>(&pk, b"hello", b"chain", &sig));
+    assert!(verify_with_scratch::<HashEdMl44>(&pk, b"hello", b"chain", &sig, None).unwrap());
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn hedged_signatures_verify() {
     let mut sig = vec![0u8; HashEdMl44::SIGNATURE_LEN];
     let mut rng = CountingRng(1);
     sign::<HashEdMl44>(&sk, b"hello", b"", &mut rng, &mut sig).expect("sign");
-    assert!(verify::<HashEdMl44>(&pk, b"hello", b"", &sig));
+    assert!(verify_with_scratch::<HashEdMl44>(&pk, b"hello", b"", &sig, None).unwrap());
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn a_flipped_byte_in_the_classical_half_fails() {
         let mut bad = sig.clone();
         bad[i] ^= 1;
         assert!(
-            !verify::<HashEdMl44>(&pk, b"hello", b"", &bad),
+            !verify_with_scratch::<HashEdMl44>(&pk, b"hello", b"", &bad, None).unwrap(),
             "classical byte {i} was not covered"
         );
     }
@@ -135,7 +135,7 @@ fn a_flipped_byte_in_the_post_quantum_half_fails() {
         let mut bad = sig.clone();
         bad[i] ^= 1;
         assert!(
-            !verify::<HashEdMl44>(&pk, b"hello", b"", &bad),
+            !verify_with_scratch::<HashEdMl44>(&pk, b"hello", b"", &bad, None).unwrap(),
             "post-quantum byte {i} was not covered"
         );
     }
@@ -148,7 +148,7 @@ fn a_flipped_byte_in_either_public_key_half_fails() {
         let mut bad = pk.clone();
         bad[i] ^= 1;
         assert!(
-            !verify::<HashEdMl44>(&bad, b"hello", b"", &sig),
+            !verify_with_scratch::<HashEdMl44>(&bad, b"hello", b"", &sig, None).unwrap(),
             "pk byte {i}"
         );
     }
@@ -157,9 +157,9 @@ fn a_flipped_byte_in_either_public_key_half_fails() {
 #[test]
 fn a_changed_message_or_context_fails() {
     let (pk, sig) = signed(b"hello", b"chain");
-    assert!(!verify::<HashEdMl44>(&pk, b"hellp", b"chain", &sig));
-    assert!(!verify::<HashEdMl44>(&pk, b"hello", b"other", &sig));
-    assert!(!verify::<HashEdMl44>(&pk, b"hello", b"", &sig));
+    assert!(!verify_with_scratch::<HashEdMl44>(&pk, b"hellp", b"chain", &sig, None).unwrap());
+    assert!(!verify_with_scratch::<HashEdMl44>(&pk, b"hello", b"other", &sig, None).unwrap());
+    assert!(!verify_with_scratch::<HashEdMl44>(&pk, b"hello", b"", &sig, None).unwrap());
 }
 
 #[test]
@@ -176,12 +176,15 @@ fn malformed_input_returns_false_and_never_panics() {
         (&pk, b"hello", &sig),
     ];
     for (i, (bad_pk, msg, bad_sig)) in cases.iter().enumerate() {
-        let ok = verify::<HashEdMl44>(bad_pk, msg, b"", bad_sig);
+        let ok = verify_with_scratch::<HashEdMl44>(bad_pk, msg, b"", bad_sig, None).unwrap();
         // The last case is the well formed one.
         assert_eq!(ok, i == cases.len() - 1, "case {i}");
     }
-    // A context over 255 bytes cannot be encoded, and is still a false.
-    assert!(!verify::<HashEdMl44>(&pk, b"hello", &long_ctx, &sig));
+    // A context over 255 bytes cannot be encoded.
+    assert_eq!(
+        verify_with_scratch::<HashEdMl44>(&pk, b"hello", &long_ctx, &sig, None),
+        Err(Error::ContextTooLong)
+    );
 }
 
 #[cfg(feature = "alloc")]
@@ -189,17 +192,17 @@ fn malformed_input_returns_false_and_never_panics() {
 fn a_message_longer_than_the_stack_buffer_round_trips() {
     let msg = vec![0xa5u8; 4096];
     let (pk, sig) = signed(&msg, b"chain");
-    assert!(verify::<HashEdMl44>(&pk, &msg, b"chain", &sig));
+    assert!(verify_with_scratch::<HashEdMl44>(&pk, &msg, b"chain", &sig, None).unwrap());
     let mut bad = sig.clone();
     bad[0] ^= 1;
-    assert!(!verify::<HashEdMl44>(&pk, &msg, b"chain", &bad));
+    assert!(!verify_with_scratch::<HashEdMl44>(&pk, &msg, b"chain", &bad, None).unwrap());
 }
 
 /// Without `alloc`, `M'` lives in a 512-byte stack buffer. For the 26-byte
 /// suite label that leaves 484 bytes for `ctx` and `msg` together. Signing
 /// past the ceiling must report `OutputBufferTooSmall` rather than truncate.
 ///
-/// Run with `cargo test -p pqhybridsign-core --no-default-features`.
+/// Run with `cargo test -p pqhybridsign --no-default-features`.
 #[cfg(not(feature = "alloc"))]
 #[test]
 fn without_alloc_an_oversized_message_reports_the_ceiling() {
@@ -212,7 +215,7 @@ fn without_alloc_an_oversized_message_reports_the_ceiling() {
     let at_ceiling = vec![0xa5u8; 484];
     sign_deterministic::<HashEdMl44>(&sk, &at_ceiling, b"", b"n", &mut sig)
         .expect("484 bytes is the largest message that fits");
-    assert!(verify::<HashEdMl44>(&pk, &at_ceiling, b"", &sig));
+    assert!(verify_with_scratch::<HashEdMl44>(&pk, &at_ceiling, b"", &sig, None).unwrap());
 
     let over = vec![0xa5u8; 1024];
     assert_eq!(
@@ -222,8 +225,13 @@ fn without_alloc_an_oversized_message_reports_the_ceiling() {
             actual: 512,
         }
     );
-    // Verification of an oversized message is a `false`, never a panic.
-    assert!(!verify::<HashEdMl44>(&pk, &over, b"", &sig));
+    assert_eq!(
+        verify_with_scratch::<HashEdMl44>(&pk, &over, b"", &sig, None),
+        Err(Error::OutputBufferTooSmall {
+            needed: 28 + over.len(),
+            actual: 512
+        })
+    );
 }
 
 #[test]
@@ -319,7 +327,7 @@ fn sig_out_accepts_exact_or_larger_and_rejects_shorter() {
         // Exact: succeeds.
         let mut exact = vec![0u8; S::SIGNATURE_LEN];
         sign_deterministic::<S>(&sk, b"m", b"", b"n", &mut exact).expect("exact-size sig_out");
-        assert!(verify::<S>(&pk, b"m", b"", &exact));
+        assert!(verify_with_scratch::<S>(&pk, b"m", b"", &exact, None).unwrap());
 
         // Larger: succeeds too, and only the first `SIGNATURE_LEN` bytes are
         // the real signature -- the tail is left as the caller supplied it.
@@ -334,7 +342,9 @@ fn sig_out_accepts_exact_or_larger_and_rejects_shorter() {
             oversized[S::SIGNATURE_LEN..].iter().all(|&b| b == 0xff),
             "bytes past SIGNATURE_LEN must be left untouched"
         );
-        assert!(verify::<S>(&pk, b"m", b"", &oversized[..S::SIGNATURE_LEN]));
+        assert!(
+            verify_with_scratch::<S>(&pk, b"m", b"", &oversized[..S::SIGNATURE_LEN], None).unwrap()
+        );
     }
 
     check::<HashEdMl44>(21);

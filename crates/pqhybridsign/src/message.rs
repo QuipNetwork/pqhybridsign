@@ -76,6 +76,43 @@ pub fn write_m_prime_v2(
     Ok(needed)
 }
 
+/// Select storage for a checked frame length and wipe the used bytes on exit.
+pub(crate) fn with_frame_storage<T>(
+    needed: usize,
+    scratch: Option<&mut [u8]>,
+    f: impl FnOnce(&mut [u8]) -> Result<T>,
+) -> Result<T> {
+    use zeroize::Zeroize;
+    const STACK_LEN: usize = 512;
+
+    struct WipeFrame<'a>(&'a mut [u8]);
+    impl Drop for WipeFrame<'_> {
+        fn drop(&mut self) {
+            self.0.zeroize();
+        }
+    }
+
+    let use_frame = |buf: &mut [u8]| {
+        let actual = buf.len();
+        let used = buf
+            .get_mut(..needed)
+            .ok_or(Error::OutputBufferTooSmall { needed, actual })?;
+        let guard = WipeFrame(used);
+        f(guard.0)
+    };
+    match scratch {
+        Some(buf) => use_frame(buf),
+        None if needed <= STACK_LEN => use_frame(&mut [0; STACK_LEN]),
+        #[cfg(feature = "alloc")]
+        None => use_frame(&mut alloc::vec![0; needed]),
+        #[cfg(not(feature = "alloc"))]
+        None => Err(Error::OutputBufferTooSmall {
+            needed,
+            actual: STACK_LEN,
+        }),
+    }
+}
+
 /// Length in bytes of `M'` for these inputs.
 ///
 /// Returns [`Error::ContextTooLong`] when `ctx` exceeds 255 bytes, because
@@ -157,6 +194,17 @@ pub fn m_prime(label: &[u8], ctx: &[u8], msg: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn used_scratch_is_wiped_on_error() {
+        let mut buf = [0xa5; 5];
+        let outcome: Result<()> = with_frame_storage(4, Some(&mut buf), |frame| {
+            frame.fill(1);
+            Err(Error::ComponentFailure)
+        });
+        assert_eq!(outcome, Err(Error::ComponentFailure));
+        assert_eq!(buf, [0, 0, 0, 0, 0xa5]);
+    }
 
     #[test]
     fn transcript_lengths_are_checked_before_framing() {
