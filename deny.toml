@@ -7,6 +7,11 @@ all-features = true
 version = 2
 yanked = "deny"
 
+[[advisories.ignore]]
+crate = "pin-project-lite@0.2.17"
+# Remove this exception when a reviewed dependency update replaces the pin.
+reason = "Retain the locked futures-util dependency under the repository's yank policy. The registry supplied no yank reason."
+
 [licenses]
 version = 2
 # The workspace is AGPL-3.0-or-later. Dependencies must be licensed
