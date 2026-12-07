@@ -29,11 +29,12 @@
 //! key, and (on the 256s profiles only) imports the secret key and checks
 //! the leaf counter.
 //!
-//! `golden_stateful.rs` re-signs stateful leaves live and only compiles under
-//! `profile-256s`. Obtaining a secret key to re-sign with requires `keygen`
-//! or `SecretKey::import`, and both cost about 47 seconds at the 128s
-//! profiles. This binary never signs under any profile: the import path is
-//! gated to 256s so the 128s suites stay under a second.
+//! Obtaining a secret key to sign with requires `keygen` or
+//! `SecretKey::import`, and both cost about 47 seconds at the 128s profiles.
+//! This binary never signs under any profile: the import path is gated to
+//! 256s so the 128s suites stay under a second. `golden_stateful.rs` checks
+//! the H5 and H6 vectors for the active profile the same way, and signs only
+//! in its ignored generators.
 //!
 //! Verification costs under a second at every profile. See the cost trap in
 //! `fixture/mod.rs` before adding any path that imports a secret key at 128s.

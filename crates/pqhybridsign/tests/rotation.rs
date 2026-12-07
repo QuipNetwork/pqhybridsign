@@ -329,15 +329,17 @@ fn install_returns_the_next_stored_key_differing_from_current_in_both_halves() {
 //    commitment scheme.
 // ---------------------------------------------------------------------
 
-/// The core-crate twin of this test proves the same property against a fake
-/// component. This one proves it against the real
-/// `ShrincsScheme::verify_committed_key` and `bundle::verify_bundle`, so the
-/// gate is not merely a test double agreeing with itself.
-///
 /// The signer checks `current_commitment` against its own key before it
-/// charges the budget, so it never produces a signature over a payload that
-/// names another key. The verifier refuses the honest signature presented
-/// with that payload.
+/// charges the budget. This test proves that refusal against the real
+/// `ShrincsScheme::verify_committed_key` and `bundle::verify_bundle`, where
+/// the check is the only thing that can refuse the call, so the gate is not
+/// merely a test double agreeing with itself.
+///
+/// The verifier assertion that follows does not isolate the verifier's own
+/// check: the honest signature was made over another payload, so neither
+/// half verifies over this one either. The core-crate twin of this test
+/// isolates that check, against a fake component, with both halves signed
+/// over the payload that names another key.
 #[test]
 fn a_payload_naming_a_different_current_key_is_refused() {
     let f = fixture();

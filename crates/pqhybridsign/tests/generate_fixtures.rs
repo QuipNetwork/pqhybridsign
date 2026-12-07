@@ -25,16 +25,16 @@
 //! Ignored by default. Run explicitly under each profile in release mode:
 //!
 //! ```text
-//! cargo test -p pqhybridsign-shrincs --release --no-default-features \
+//! cargo test -p pqhybridsign --release --no-default-features \
 //!   --features <profile> --test generate_fixtures -- --ignored --nocapture
 //! ```
 //!
 //! Release mode is mandatory: debug is about 67 times slower. The two 256s
 //! profiles finish in seconds; each 128s profile costs roughly 7 minutes.
 //!
-//! Unlike `generate_vectors_stateful.rs`, this generator writes the JSON
-//! file itself under `tests/vectors/` rather than printing to stdout. Four
-//! profiles produce four files; paste-from-stdout does not scale.
+//! This generator writes the JSON file itself under `tests/vectors/` rather
+//! than printing to stdout. Four profiles produce four files;
+//! paste-from-stdout does not scale.
 
 use pqhybridsign::shrincs::{keygen, EdSh, ShrincsScheme, SrSh};
 use pqhybridsign::stateful::StatefulHybridSignatureScheme;

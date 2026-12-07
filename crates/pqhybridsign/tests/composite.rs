@@ -214,7 +214,7 @@ fn a_message_longer_than_the_stack_buffer_round_trips() {
 }
 
 /// Without `alloc`, `M'` lives in a 512-byte stack buffer. For the 26-byte
-/// suite label that leaves 484 bytes for `ctx` and `msg` together. Signing
+/// suite label that leaves 452 bytes for `ctx` and `msg` together. Signing
 /// past the ceiling must report `OutputBufferTooSmall` rather than truncate.
 ///
 /// Run with `cargo test -p pqhybridsign-core --no-default-features`.
@@ -226,8 +226,9 @@ fn without_alloc_an_oversized_message_reports_the_ceiling() {
     keypair_from_seed::<HashEdMl44>(&[9u8; 32], &mut sk, &mut pk).expect("keypair");
     let mut sig = vec![0u8; HashEdMl44::SIGNATURE_LEN];
 
-    // 1 prefix + 26 label + 1 length byte + 0 ctx + 484 msg = 512 exactly.
-    let at_ceiling = vec![0xa5u8; 484];
+    // 1 prefix + 26 label + 32 key commitment + 1 length byte + 0 ctx
+    // + 452 msg = 512 exactly.
+    let at_ceiling = vec![0xa5u8; 452];
     sign_deterministic::<HashEdMl44>(
         &signing_key::fixed::<HashEdMl44>(&sk),
         &at_ceiling,
@@ -235,7 +236,7 @@ fn without_alloc_an_oversized_message_reports_the_ceiling() {
         b"n",
         &mut sig,
     )
-    .expect("484 bytes is the largest message that fits");
+    .expect("452 bytes is the largest message that fits");
     assert!(verify::<HashEdMl44>(&pk, &at_ceiling, b"", &sig));
 
     let over = vec![0xa5u8; 1024];
@@ -249,7 +250,7 @@ fn without_alloc_an_oversized_message_reports_the_ceiling() {
         )
         .unwrap_err(),
         Error::OutputBufferTooSmall {
-            needed: 1 + 26 + 1 + 1024,
+            needed: 1 + 26 + pqhybridsign::message::KEY_COMMITMENT_LEN + 1 + 1024,
             actual: 512,
         }
     );

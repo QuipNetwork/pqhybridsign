@@ -118,7 +118,10 @@ fn check_inputs(
     let msg = hex::decode(&v.msg_hex).expect("msg");
     let commitment = message::public_key_commitment(&label, &pk);
     assert_eq!(hex::encode(commitment), v.key_commitment_hex);
-    let transcript = message::m_prime(&label, &commitment, &ctx, &msg).expect("transcript");
+    // A buffer the test owns, so the vectors are also checked without the
+    // `alloc` feature.
+    let mut transcript = vec![0; message::m_prime_len(&label, &ctx, &msg).expect("length")];
+    message::write_m_prime(&mut transcript, &label, &commitment, &ctx, &msg).expect("transcript");
     assert_eq!(hex::encode(&transcript), v.transcript_hex);
     Checked {
         sk,

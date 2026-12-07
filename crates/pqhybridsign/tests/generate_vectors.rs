@@ -54,7 +54,9 @@ struct LatticeVector<'a> {
 
 fn vector_json(name: &str, label: &[u8], pk: &[u8], sig: &[u8]) -> String {
     let commitment = message::public_key_commitment(label, pk);
-    let transcript = message::m_prime(label, &commitment, CTX, MSG).expect("encode transcript");
+    let mut transcript = vec![0; message::m_prime_len(label, CTX, MSG).expect("length")];
+    message::write_m_prime(&mut transcript, label, &commitment, CTX, MSG)
+        .expect("encode transcript");
     serde_json::to_string_pretty(&LatticeVector {
         key_commitment_hex: hex::encode(commitment),
         transcript_hex: hex::encode(transcript),
