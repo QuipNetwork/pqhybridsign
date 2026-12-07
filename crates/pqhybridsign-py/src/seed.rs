@@ -6,27 +6,36 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use zeroize::{Zeroize, Zeroizing};
 
-use pqhybridsign_abi::{AbiError, CHAIN_CODE_LEN, MASTER_SEED_LEN};
+use pqhybridsign_abi::{AbiError, CHAIN_CODE_LEN, MASTER_SEED_LEN, ROOT_SEED_LEN};
 
 use crate::bytes_in::extract_bytes;
 use crate::errors::to_py_err;
 use crate::suite::PySuite;
 
-/// Wrap a 32-byte phrase seed in `bytes`, then wipe the Rust copy.
-fn seed_bytes(
+/// Wrap an `N`-byte seed in `bytes`, then wipe the Rust copy.
+fn seed_bytes<const N: usize>(
     py: Python<'_>,
-    derive: impl FnOnce(&mut [u8; MASTER_SEED_LEN]) -> Result<(), AbiError>,
+    derive: impl FnOnce(&mut [u8; N]) -> Result<(), AbiError>,
 ) -> PyResult<Py<PyBytes>> {
-    let mut seed = [0u8; MASTER_SEED_LEN];
+    let mut seed = [0u8; N];
     let out = derive(&mut seed).map(|()| PyBytes::new(py, &seed).unbind());
     seed.zeroize();
     out.map_err(to_py_err)
 }
 
-/// The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
-/// QUIP HD v1 (DESIGN.md, "Mnemonic derivation"). Pass it with a classical
-/// seed from `substrate_seed` or `ed25519_bip44_seed` to
-/// `keygen_from_component_seeds` with the same suite.
+/// Borrow a 64-byte BIP-39 root seed. The Rust copy is wiped on drop.
+fn root_seed(py: Python<'_>, root: &Bound<'_, PyAny>) -> PyResult<Zeroizing<[u8; ROOT_SEED_LEN]>> {
+    let bytes = Zeroizing::new(extract_bytes(py, root)?);
+    let mut out = Zeroizing::new([0u8; ROOT_SEED_LEN]);
+    if bytes.len() != ROOT_SEED_LEN {
+        return Err(to_py_err(AbiError::BadLength));
+    }
+    out.copy_from_slice(&bytes);
+    Ok(out)
+}
+
+/// The 64-byte BIP-39 root seed of a recovery phrase. It is not a key: pass
+/// it to `pq_seed` and `ed25519_bip44_seed`.
 ///
 /// The returned seed is a Python `bytes` object and holds secret material.
 /// A `bytes` object cannot be zeroized, and this binding cannot reach into
@@ -36,62 +45,108 @@ fn seed_bytes(
 ///
 /// # Errors
 ///
-/// `WrongEntryPointForSuiteError` for ED_SH and SR_SH, which have no QUIP HD
-/// level. `HdIndexOutOfRangeError` if `account` or `index` is `2**31` or
-/// more. `InvalidMnemonicError` if `phrase` is not a valid English BIP39
-/// mnemonic. `OverflowError` if `account` or `index` is negative or 2**32 or
-/// more: it does not fit the 32-bit level, so pyo3 refuses it before this
-/// function runs.
+/// `InvalidMnemonicError` if `phrase` is not a valid English BIP39 mnemonic.
 #[pyfunction]
-#[pyo3(signature = (suite, phrase, passphrase=None, account=0, index=0))]
-fn pq_seed(
+#[pyo3(signature = (phrase, passphrase=None))]
+fn bip39_root_seed_from_mnemonic(
     py: Python<'_>,
-    suite: PySuite,
     phrase: &str,
     passphrase: Option<&str>,
-    account: u32,
-    index: u32,
 ) -> PyResult<Py<PyBytes>> {
-    seed_bytes(py, |out| {
-        pqhybridsign_abi::pq_seed(suite.into(), phrase, passphrase, account, index, out)
+    seed_bytes::<ROOT_SEED_LEN>(py, |out| {
+        pqhybridsign_abi::bip39_root_seed_from_mnemonic(phrase, passphrase, out)
     })
 }
 
-/// The classical seed that polkadot.js and `subkey` derive from a BIP-39
-/// recovery phrase. It gives the same sr25519 or ed25519 account as those
-/// wallets. The returned seed holds secret material; see `pq_seed` for the
-/// zeroizing caveat.
+/// The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and
+/// `index` of `root` (DESIGN.md, "Mnemonic derivation"). Pass it with a
+/// classical seed to `keygen_from_component_seeds` with the same suite. The
+/// returned seed holds secret material; see `bip39_root_seed_from_mnemonic`
+/// for the zeroizing caveat.
 ///
 /// # Errors
 ///
-/// `InvalidMnemonicError` if `phrase` is not a valid English BIP39 mnemonic.
+/// `WrongEntryPointForSuiteError` for ED_SH and SR_SH, which have no QUIP HD
+/// level. `HdIndexOutOfRangeError` if `account` or `index` is `2**31` or
+/// more. `BadLengthError` if `root` is not 64 bytes. `OverflowError` if
+/// `account` or `index` is negative or 2**32 or more: it does not fit the
+/// 32-bit level, so pyo3 refuses it before this function runs.
 #[pyfunction]
-#[pyo3(signature = (phrase, password=None))]
-fn substrate_seed(py: Python<'_>, phrase: &str, password: Option<&str>) -> PyResult<Py<PyBytes>> {
-    seed_bytes(py, |out| {
-        pqhybridsign_abi::substrate_seed(phrase, password, out)
+#[pyo3(signature = (suite, root, account=0, index=0))]
+fn pq_seed(
+    py: Python<'_>,
+    suite: PySuite,
+    root: &Bound<'_, PyAny>,
+    account: u32,
+    index: u32,
+) -> PyResult<Py<PyBytes>> {
+    let root = root_seed(py, root)?;
+    seed_bytes::<MASTER_SEED_LEN>(py, |out| {
+        pqhybridsign_abi::pq_seed(suite.into(), &root, account, index, out)
     })
 }
 
 /// The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of
-/// the BIP-39 seed. It gives the same ed25519 account as Ledger and
-/// Talisman. The returned seed holds secret material; see `pq_seed`
-/// for the zeroizing caveat.
+/// `root`: the same ed25519 account as Ledger and Talisman. The returned
+/// seed holds secret material; see `bip39_root_seed_from_mnemonic` for the
+/// zeroizing caveat.
 ///
 /// # Errors
 ///
 /// As `pq_seed`, without the suite errors.
 #[pyfunction]
-#[pyo3(signature = (phrase, passphrase=None, account=0, index=0))]
+#[pyo3(signature = (root, account=0, index=0))]
 fn ed25519_bip44_seed(
     py: Python<'_>,
-    phrase: &str,
-    passphrase: Option<&str>,
+    root: &Bound<'_, PyAny>,
     account: u32,
     index: u32,
 ) -> PyResult<Py<PyBytes>> {
-    seed_bytes(py, |out| {
-        pqhybridsign_abi::ed25519_bip44_seed(phrase, passphrase, account, index, out)
+    let root = root_seed(py, root)?;
+    seed_bytes::<MASTER_SEED_LEN>(py, |out| {
+        pqhybridsign_abi::ed25519_bip44_seed(&root, account, index, out)
+    })
+}
+
+/// The sr25519 seed of the Substrate secret URI `phrase` + `path`, as
+/// `subkey`, polkadot.js and Talisman derive it. `path` is empty for the
+/// root account, or hard junctions such as `//0` or `//polkadot//0`. The
+/// returned seed holds secret material; see `bip39_root_seed_from_mnemonic`
+/// for the zeroizing caveat.
+///
+/// # Errors
+///
+/// `InvalidMnemonicError` if `phrase` is not a valid English BIP39 mnemonic.
+/// `InvalidDerivationPathError` if `path` is not hard junctions only.
+#[pyfunction]
+#[pyo3(signature = (phrase, password=None, path=""))]
+fn substrate_sr25519_seed(
+    py: Python<'_>,
+    phrase: &str,
+    password: Option<&str>,
+    path: &str,
+) -> PyResult<Py<PyBytes>> {
+    seed_bytes::<MASTER_SEED_LEN>(py, |out| {
+        pqhybridsign_abi::substrate_sr25519_seed(phrase, password, path, out)
+    })
+}
+
+/// The ed25519 seed of the Substrate secret URI `phrase` + `path`.
+/// Otherwise as `substrate_sr25519_seed`.
+///
+/// # Errors
+///
+/// As `substrate_sr25519_seed`.
+#[pyfunction]
+#[pyo3(signature = (phrase, password=None, path=""))]
+fn substrate_ed25519_seed(
+    py: Python<'_>,
+    phrase: &str,
+    password: Option<&str>,
+    path: &str,
+) -> PyResult<Py<PyBytes>> {
+    seed_bytes::<MASTER_SEED_LEN>(py, |out| {
+        pqhybridsign_abi::substrate_ed25519_seed(phrase, password, path, out)
     })
 }
 
@@ -115,7 +170,7 @@ fn ed25519_bip44_seed(
 /// junction on a second host.
 ///
 /// The returned seed is a Python `bytes` object and holds secret material;
-/// see `pq_seed` for the same zeroizing caveat.
+/// see `bip39_root_seed_from_mnemonic` for the same zeroizing caveat.
 ///
 /// # Errors
 ///
@@ -197,9 +252,11 @@ fn derive_hard_junction_path(
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(bip39_root_seed_from_mnemonic, m)?)?;
     m.add_function(wrap_pyfunction!(pq_seed, m)?)?;
-    m.add_function(wrap_pyfunction!(substrate_seed, m)?)?;
     m.add_function(wrap_pyfunction!(ed25519_bip44_seed, m)?)?;
+    m.add_function(wrap_pyfunction!(substrate_sr25519_seed, m)?)?;
+    m.add_function(wrap_pyfunction!(substrate_ed25519_seed, m)?)?;
     m.add_function(wrap_pyfunction!(derive_hard_junction, m)?)?;
     m.add_function(wrap_pyfunction!(derive_hard_junction_path, m)?)?;
     Ok(())

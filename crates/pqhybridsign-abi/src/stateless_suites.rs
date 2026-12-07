@@ -50,7 +50,7 @@ pub fn keygen_from_seed(
 }
 
 /// Derive a keypair for `suite` from separately derived component seeds:
-/// a 32-byte classical seed ([`crate::substrate_seed`] or
+/// a 32-byte classical seed ([`crate::substrate_sr25519_seed`], [`crate::substrate_ed25519_seed`] or
 /// [`crate::ed25519_bip44_seed`]) and a 32-byte post-quantum seed
 /// ([`crate::pq_seed`]).
 ///

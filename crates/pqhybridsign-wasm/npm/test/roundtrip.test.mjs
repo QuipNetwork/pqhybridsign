@@ -191,51 +191,59 @@ class MemoryStatelessBudget {
 const VRF_INPUT = new TextEncoder().encode("epoch-7/slot-42/randomness");
 const VRF_CTX = new TextEncoder().encode("leadership-score");
 
-// Phrase seeds: core KATs through this binding. The core crate pins the rest.
+// Mnemonic seeds: core KATs through this binding. The core crate pins the rest.
 const LEGAL = "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const LEGAL_PQ_SR_FN_512 = "742631f4c9c30deeaa966c0e1a449be8b9c2466bd87f3b55d8076d713e32d9e4";
-const LEGAL_SUBSTRATE = "6fa2796b0071cac425d8a7851038318c2c37dcebfe4bae73197ce93e75909bd2";
 const LEGAL_BIP44_1_7 = "906963256a91397f8846e3437b39db0da5a5c7f5472144fffe094b3fb927aa5c";
-// The polkadot.js sr25519 account for LEGAL.
-const LEGAL_SR_ACCOUNT = "625e25364c7b68e0a83065ccb40afed43f8fe933e669b24f3d69a57eddb3b715";
+const LEGAL_ED_POLKADOT_0 = "6bb6c89c43244b2f94e4b770f8ea1df6174053293cb699b1f8e6ef9aebf85a51";
+// The polkadot.js sr25519 account LEGAL//0.
+const LEGAL_SR_ACCOUNT_0 = "2621d61eb7dc578366e21f197a343b49dfeb4c0aade440c014f67ead72ce642c";
 const hex = (bytes) => Buffer.from(bytes).toString("hex");
 
-test("phrase seeds reach the core KATs and feed keygenFromComponentSeeds", async () => {
-  const pq = await pqhs.pqSeed("SR-FN-512", LEGAL);
+test("mnemonic seeds reach the core KATs and feed keygenFromComponentSeeds", async () => {
+  const root = await pqhs.bip39RootSeedFromMnemonic(LEGAL);
+  assert.equal(root.length, 64);
+  assert.deepEqual(await pqhs.bip39RootSeedFromMnemonic(LEGAL, ""), root);
+  const pq = await pqhs.pqSeed("SR-FN-512", root);
   assert.equal(hex(pq), LEGAL_PQ_SR_FN_512);
-  assert.deepEqual(await pqhs.pqSeed("SR-FN-512", LEGAL, "", 0, 0), pq);
-  const classical = await pqhs.substrateSeed(LEGAL);
-  assert.equal(hex(classical), LEGAL_SUBSTRATE);
-  assert.equal(hex(await pqhs.ed25519Bip44Seed(LEGAL, null, 1, 7)), LEGAL_BIP44_1_7);
+  assert.deepEqual(await pqhs.pqSeed("SR-FN-512", root, 0, 0), pq);
+  assert.equal(hex(await pqhs.ed25519Bip44Seed(root, 1, 7)), LEGAL_BIP44_1_7);
+  assert.equal(hex(await pqhs.substrateEd25519Seed(LEGAL, null, "//polkadot//0")), LEGAL_ED_POLKADOT_0);
+  const classical = await pqhs.substrateSr25519Seed(LEGAL, null, "//0");
   const { publicKey } = await pqhs.keygenFromComponentSeeds("SR-FN-512", classical, pq);
-  assert.equal(hex(publicKey.subarray(0, 32)), LEGAL_SR_ACCOUNT);
+  assert.equal(hex(publicKey.subarray(0, 32)), LEGAL_SR_ACCOUNT_0);
   await assert.rejects(() => pqhs.keygenFromComponentSeeds("SR-FN-512", classical.subarray(0, 31), pq));
 });
 
-test("phrase seeds refuse stateful suites, bad levels and bad phrases", async () => {
-  await assert.rejects(() => pqhs.pqSeed("ED-SH", LEGAL), /does not accept this suite/);
-  await assert.rejects(() => pqhs.pqSeed("XX-YY", LEGAL), /unknown suite/);
+test("mnemonic seeds refuse stateful suites, bad levels, paths and phrases", async () => {
+  const root = await pqhs.bip39RootSeedFromMnemonic(LEGAL);
+  await assert.rejects(() => pqhs.pqSeed("ED-SH", root), /does not accept this suite/);
+  await assert.rejects(() => pqhs.pqSeed("XX-YY", root), /unknown suite/);
+  await assert.rejects(() => pqhs.pqSeed("SR-FN-512", root.subarray(0, 63)), /length/);
   for (const bad of [-1, 2 ** 31, 2 ** 32 + 1, 1.5, Number.NaN]) {
-    await assert.rejects(() => pqhs.pqSeed("SR-FN-512", LEGAL, null, bad), /account/);
-    await assert.rejects(() => pqhs.ed25519Bip44Seed(LEGAL, null, 0, bad), /index/);
+    await assert.rejects(() => pqhs.pqSeed("SR-FN-512", root, bad), /account/);
+    await assert.rejects(() => pqhs.ed25519Bip44Seed(root, 0, bad), /index/);
   }
   for (const derive of [
-    () => pqhs.pqSeed("SR-FN-512", "legal winner"),
-    () => pqhs.substrateSeed("legal winner"),
-    () => pqhs.ed25519Bip44Seed("legal winner"),
+    () => pqhs.bip39RootSeedFromMnemonic("legal winner"),
+    () => pqhs.substrateSr25519Seed("legal winner"),
+    () => pqhs.substrateEd25519Seed("legal winner"),
   ]) {
     await assert.rejects(derive, /not a valid English BIP39/);
   }
+  await assert.rejects(() => pqhs.substrateSr25519Seed(LEGAL, null, "/0"), /derivation path/);
 });
 
-test("phrase seeds refuse wrong-typed arguments with a TypeError", async () => {
-  await assert.rejects(() => pqhs.pqSeed(42, LEGAL), TypeError);
-  await assert.rejects(() => pqhs.pqSeed("SR-FN-512", 42), TypeError);
-  await assert.rejects(() => pqhs.pqSeed("SR-FN-512", LEGAL, 1234), TypeError);
-  await assert.rejects(() => pqhs.substrateSeed(LEGAL, 1234), TypeError);
+test("mnemonic seeds refuse wrong-typed arguments with a TypeError", async () => {
+  await assert.rejects(() => pqhs.bip39RootSeedFromMnemonic(42), TypeError);
+  await assert.rejects(() => pqhs.bip39RootSeedFromMnemonic(LEGAL, 1234), TypeError);
+  await assert.rejects(() => pqhs.substrateSr25519Seed(LEGAL, 1234), TypeError);
+  await assert.rejects(() => pqhs.substrateEd25519Seed(LEGAL, null, 0), TypeError);
+  const root = await pqhs.bip39RootSeedFromMnemonic(LEGAL);
+  await assert.rejects(() => pqhs.pqSeed(42, root), TypeError);
   for (const bad of ["", "1", true]) {
-    await assert.rejects(() => pqhs.pqSeed("SR-FN-512", LEGAL, null, bad), TypeError);
-    await assert.rejects(() => pqhs.ed25519Bip44Seed(LEGAL, null, 0, bad), TypeError);
+    await assert.rejects(() => pqhs.pqSeed("SR-FN-512", root, bad), TypeError);
+    await assert.rejects(() => pqhs.ed25519Bip44Seed(root, 0, bad), TypeError);
   }
 });
 

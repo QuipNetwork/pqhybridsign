@@ -816,43 +816,49 @@ def test_every_name_in_all_appears_in_the_type_stub():
     assert not stale, f"stub names with no runtime counterpart: {sorted(stale)}"
 
 
-# Phrase seeds: core KATs through this binding. The core crate pins the rest.
+# Mnemonic seeds: core KATs through this binding. The core crate pins the rest.
 LEGAL = "legal winner thank year wave sausage worth useful legal winner thank yellow"
 
 
-def test_phrase_seeds_match_the_core_kats_and_feed_keygen():
-    pq = phs.pq_seed(phs.Suite.SR_FN_512, LEGAL)
+def test_mnemonic_seeds_match_the_core_kats_and_feed_keygen():
+    root = phs.bip39_root_seed_from_mnemonic(LEGAL)
+    assert len(root) == 64
+    assert phs.bip39_root_seed_from_mnemonic(LEGAL, "") == root
+    pq = phs.pq_seed(phs.Suite.SR_FN_512, root)
     assert pq.hex() == "742631f4c9c30deeaa966c0e1a449be8b9c2466bd87f3b55d8076d713e32d9e4"
-    assert phs.pq_seed(phs.Suite.SR_FN_512, LEGAL, "", 0, 0) == pq
-    classical = phs.substrate_seed(LEGAL)
-    assert classical.hex() == "6fa2796b0071cac425d8a7851038318c2c37dcebfe4bae73197ce93e75909bd2"
-    bip44 = phs.ed25519_bip44_seed(LEGAL, None, 1, 7)
+    bip44 = phs.ed25519_bip44_seed(root, 1, 7)
     assert bip44.hex() == "906963256a91397f8846e3437b39db0da5a5c7f5472144fffe094b3fb927aa5c"
+    ed = phs.substrate_ed25519_seed(LEGAL, None, "//polkadot//0")
+    assert ed.hex() == "6bb6c89c43244b2f94e4b770f8ea1df6174053293cb699b1f8e6ef9aebf85a51"
+    classical = phs.substrate_sr25519_seed(LEGAL, path="//0")
     _sk, pk = phs.keygen_from_component_seeds(phs.Suite.SR_FN_512, classical, pq)
-    # The polkadot.js sr25519 account for the phrase.
-    assert pk[:32].hex() == "625e25364c7b68e0a83065ccb40afed43f8fe933e669b24f3d69a57eddb3b715"
+    # The polkadot.js sr25519 account LEGAL//0.
+    assert pk[:32].hex() == "2621d61eb7dc578366e21f197a343b49dfeb4c0aade440c014f67ead72ce642c"
     with pytest.raises(phs.BadLengthError):
         phs.keygen_from_component_seeds(phs.Suite.SR_FN_512, classical[:31], pq)
 
 
-def test_phrase_seed_refusals():
+def test_mnemonic_seed_refusals():
+    root = phs.bip39_root_seed_from_mnemonic(LEGAL)
     for suite in (phs.Suite.ED_SH, phs.Suite.SR_SH):
         with pytest.raises(phs.WrongEntryPointForSuiteError):
-            phs.pq_seed(suite, LEGAL)
+            phs.pq_seed(suite, root)
     with pytest.raises(phs.InvalidMnemonicError):
-        phs.pq_seed(phs.Suite.SR_FN_512, " ".join(["abandon"] * 12))
+        phs.bip39_root_seed_from_mnemonic(" ".join(["abandon"] * 12))
     with pytest.raises(phs.InvalidMnemonicError):
-        phs.substrate_seed("legal winner")
-    with pytest.raises(phs.InvalidMnemonicError):
-        phs.ed25519_bip44_seed("legal winner")
+        phs.substrate_sr25519_seed("legal winner")
+    with pytest.raises(phs.InvalidDerivationPathError):
+        phs.substrate_ed25519_seed(LEGAL, path="/0")
+    with pytest.raises(phs.BadLengthError):
+        phs.pq_seed(phs.Suite.SR_FN_512, root[:63])
     with pytest.raises(phs.HdIndexOutOfRangeError):
-        phs.pq_seed(phs.Suite.SR_FN_512, LEGAL, account=2**31)
+        phs.pq_seed(phs.Suite.SR_FN_512, root, account=2**31)
     with pytest.raises(phs.HdIndexOutOfRangeError):
-        phs.ed25519_bip44_seed(LEGAL, index=2**32 - 1)
+        phs.ed25519_bip44_seed(root, index=2**32 - 1)
     with pytest.raises(OverflowError):
-        phs.pq_seed(phs.Suite.SR_FN_512, LEGAL, index=-1)
+        phs.pq_seed(phs.Suite.SR_FN_512, root, index=-1)
     with pytest.raises(OverflowError):
-        phs.ed25519_bip44_seed(LEGAL, account=2**32)
+        phs.ed25519_bip44_seed(root, account=2**32)
 
 
 # Any 32 bytes are a valid parent master seed.

@@ -223,20 +223,16 @@ export interface RawModule {
   StatefulKey: {
     open(suite: string, secretKey: Uint8Array): RawStatefulKey;
   };
+  bip39RootSeedFromMnemonic(phrase: string, passphrase?: string | null): Uint8Array;
   pqSeed(
     suite: string,
-    phrase: string,
-    passphrase?: string | null,
+    root: Uint8Array,
     account?: number | null,
     index?: number | null,
   ): Uint8Array;
-  substrateSeed(phrase: string, password?: string | null): Uint8Array;
-  ed25519Bip44Seed(
-    phrase: string,
-    passphrase?: string | null,
-    account?: number | null,
-    index?: number | null,
-  ): Uint8Array;
+  ed25519Bip44Seed(root: Uint8Array, account?: number | null, index?: number | null): Uint8Array;
+  substrateSr25519Seed(phrase: string, password?: string | null, path?: string | null): Uint8Array;
+  substrateEd25519Seed(phrase: string, password?: string | null, path?: string | null): Uint8Array;
   deriveHardJunction(parentMaster: Uint8Array, chainCode: Uint8Array): Uint8Array;
   deriveHardJunctionPath(parentMaster: Uint8Array, chainCodes: Uint8Array[]): Uint8Array;
   vrfProofLen(suite: string): number;
@@ -326,11 +322,15 @@ export interface RawModule {
  * except that a WebAssembly trap is rethrown as {@link PqHybridSignPanic}
  * and the cached instance is discarded.
  *
- * A recovery phrase derives each half of a key on its own path:
- * `pqSeed` the post-quantum seed, and `substrateSeed` (polkadot.js and
- * `subkey`) or `ed25519Bip44Seed` (BIP-44, as Ledger and Talisman) the classical seed.
- * `keygenFromComponentSeeds` takes one of each. `deriveHardJunction` and
- * `deriveHardJunctionPath` derive a master seed from an existing one. **Deriving one child twice, on two
+ * A recovery phrase derives each half of a key on its own path.
+ * `bip39RootSeedFromMnemonic` gives the BIP-39 root, from which `pqSeed`
+ * derives the post-quantum seed and `ed25519Bip44Seed` the BIP-44 classical
+ * seed (Ledger and Talisman). `substrateSr25519Seed` and
+ * `substrateEd25519Seed` give the classical seed of a Substrate secret URI
+ * such as `phrase//0` (polkadot.js and `subkey`).
+ * `keygenFromComponentSeeds` takes one classical and one post-quantum seed.
+ * `deriveHardJunction` and `deriveHardJunctionPath` derive a master seed
+ * from an existing one. **Deriving one child twice, on two
  * different hosts, is the re-keygen hazard**: `deriveHardJunction` and
  * `deriveHardJunctionPath` are deterministic, so the same parent and the
  * same chain code reach the same child seed and therefore the same stateful
@@ -359,32 +359,48 @@ export interface RawModule {
  */
 export interface PqHybridSignApi {
   /**
-   * The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
-   * QUIP HD v1. `account` and `index` default to 0 and must be integers in
-   * [0, 2^31). ED-SH and SR-SH are rejected. A wrong-typed argument rejects
-   * with a `TypeError`.
+   * The 64-byte BIP-39 root seed of a recovery phrase. It is not a key: pass
+   * it to `pqSeed` and `ed25519Bip44Seed`.
+   */
+  bip39RootSeedFromMnemonic(phrase: string, passphrase?: string | null): Promise<Uint8Array>;
+  /**
+   * The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and
+   * `index` of `root`. `account` and `index` default to 0 and must be
+   * integers in [0, 2^31). ED-SH and SR-SH are rejected. A wrong-typed
+   * argument rejects with a `TypeError`.
    */
   pqSeed(
     suite: string,
-    phrase: string,
-    passphrase?: string | null,
+    root: Uint8Array,
     account?: number | null,
     index?: number | null,
   ): Promise<Uint8Array>;
   /**
-   * The classical seed that polkadot.js and `subkey` derive from a BIP-39
-   * recovery phrase: the same sr25519 or ed25519 account as those wallets.
-   */
-  substrateSeed(phrase: string, password?: string | null): Promise<Uint8Array>;
-  /**
-   * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'`
-   * of the BIP-39 seed: the same ed25519 account as Ledger and Talisman. `account` and `index` are as in `pqSeed`.
+   * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of
+   * `root`: the same ed25519 account as Ledger and Talisman. `account` and
+   * `index` are as in `pqSeed`.
    */
   ed25519Bip44Seed(
-    phrase: string,
-    passphrase?: string | null,
+    root: Uint8Array,
     account?: number | null,
     index?: number | null,
+  ): Promise<Uint8Array>;
+  /**
+   * The sr25519 seed of the Substrate secret URI `phrase` + `path`, as
+   * `subkey`, polkadot.js and Talisman derive it. `path` is empty or absent
+   * for the root account, or hard junctions such as `//0` or
+   * `//polkadot//0`.
+   */
+  substrateSr25519Seed(
+    phrase: string,
+    password?: string | null,
+    path?: string | null,
+  ): Promise<Uint8Array>;
+  /** The ed25519 seed of a Substrate secret URI, as `substrateSr25519Seed`. */
+  substrateEd25519Seed(
+    phrase: string,
+    password?: string | null,
+    path?: string | null,
   ): Promise<Uint8Array>;
   deriveHardJunction(parentMaster: Uint8Array, chainCode: Uint8Array): Promise<Uint8Array>;
   deriveHardJunctionPath(parentMaster: Uint8Array, chainCodes: Uint8Array[]): Promise<Uint8Array>;
@@ -422,8 +438,9 @@ export interface PqHybridSignApi {
   ): Promise<{ key: VrfKeyHandle; publicKey: Uint8Array }>;
   keygenFromSeed(suite: Suite, seed: Uint8Array): Promise<KeyPair>;
   /**
-   * A keypair from a 32-byte classical seed (`substrateSeed` or
-   * `ed25519Bip44Seed`) and a 32-byte post-quantum seed (`pqSeed`).
+   * A keypair from a 32-byte classical seed (`substrateSr25519Seed`,
+   * `substrateEd25519Seed` or `ed25519Bip44Seed`) and a 32-byte
+   * post-quantum seed (`pqSeed`).
    */
   keygenFromComponentSeeds(
     suite: Suite,
@@ -541,6 +558,15 @@ function checkPhraseArgs(phrase: unknown, passphrase: unknown): void {
 }
 
 /**
+ * Refuse a wrong-typed Substrate `path`.
+ */
+function checkPath(path: unknown): void {
+  if (path != null && typeof path !== "string") {
+    throw new TypeError("path must be a string, null or undefined");
+  }
+}
+
+/**
  * Refuse a wrong-typed `account` or `index`. wasm-bindgen would otherwise
  * coerce `""` or `true` to an account number.
  */
@@ -596,24 +622,34 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
   }
 
   return {
-    async pqSeed(suite, phrase, passphrase, account, index) {
+    async bip39RootSeedFromMnemonic(phrase, passphrase) {
+      checkPhraseArgs(phrase, passphrase);
+      return guard((raw) => raw.bip39RootSeedFromMnemonic(phrase, passphrase));
+    },
+
+    async pqSeed(suite, root, account, index) {
       if (typeof suite !== "string") {
         throw new TypeError("suite must be a string");
       }
-      checkPhraseArgs(phrase, passphrase);
       checkLevels(account, index);
-      return guard((raw) => raw.pqSeed(suite, phrase, passphrase, account, index));
+      return guard((raw) => raw.pqSeed(suite, root, account, index));
     },
 
-    async substrateSeed(phrase, password) {
+    async ed25519Bip44Seed(root, account, index) {
+      checkLevels(account, index);
+      return guard((raw) => raw.ed25519Bip44Seed(root, account, index));
+    },
+
+    async substrateSr25519Seed(phrase, password, path) {
       checkPhraseArgs(phrase, password);
-      return guard((raw) => raw.substrateSeed(phrase, password));
+      checkPath(path);
+      return guard((raw) => raw.substrateSr25519Seed(phrase, password, path));
     },
 
-    async ed25519Bip44Seed(phrase, passphrase, account, index) {
-      checkPhraseArgs(phrase, passphrase);
-      checkLevels(account, index);
-      return guard((raw) => raw.ed25519Bip44Seed(phrase, passphrase, account, index));
+    async substrateEd25519Seed(phrase, password, path) {
+      checkPhraseArgs(phrase, password);
+      checkPath(path);
+      return guard((raw) => raw.substrateEd25519Seed(phrase, password, path));
     },
 
     async deriveHardJunction(parentMaster, chainCode) {

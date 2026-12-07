@@ -98,7 +98,10 @@ class InvalidMnemonicError(PqHybridSignError):
     """The recovery phrase is not a valid English BIP39 mnemonic."""
 
 class HdIndexOutOfRangeError(PqHybridSignError):
-    """A QUIP HD account or index was 2**31 or more."""
+    """A QUIP HD or BIP-44 account or index was 2**31 or more."""
+
+class InvalidDerivationPathError(PqHybridSignError):
+    """A Substrate derivation path was not hard junctions only."""
 
 class InvalidProofError(PqHybridSignError):
     """The hybrid VRF proof did not verify; no output bytes were derived.
@@ -234,7 +237,8 @@ def keygen_from_component_seeds(
     suite: Suite, classical_seed: ReadableBuffer, pq_seed: ReadableBuffer
 ) -> tuple[bytes, bytes]:
     """Derive a keypair for `suite` (one of the four stateless suites) from a
-    32-byte classical seed (`substrate_seed` or `ed25519_bip44_seed`) and a 32-byte
+    32-byte classical seed (`substrate_sr25519_seed`, `substrate_ed25519_seed`
+    or `ed25519_bip44_seed`) and a 32-byte
     post-quantum seed (`pq_seed`).
 
     Returns `(secret_key, public_key)`, with the caveat of
@@ -460,40 +464,51 @@ def verify_with_stored_public_key_stateless(
     rotation and recovery authorizations, and for any other message
     deliberately signed on the few-time stateless path."""
 
+def bip39_root_seed_from_mnemonic(phrase: str, passphrase: Optional[str] = None) -> bytes:
+    """The 64-byte BIP-39 root seed of a recovery phrase. It is not a key:
+    pass it to `pq_seed` and `ed25519_bip44_seed`.
+
+    Raises `InvalidMnemonicError` for an invalid phrase."""
+
 def pq_seed(
     suite: Suite,
-    phrase: str,
-    passphrase: Optional[str] = None,
+    root: ReadableBuffer,
     account: int = 0,
     index: int = 0,
 ) -> bytes:
-    """The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase,
-    by QUIP HD v1. Pass it with a classical seed to
+    """The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and
+    `index` of `root`. Pass it with a classical seed to
     `keygen_from_component_seeds` with the same suite.
 
     Raises `WrongEntryPointForSuiteError` for ED_SH and SR_SH,
     `HdIndexOutOfRangeError` if `account` or `index` is in [2**31, 2**32),
     `OverflowError` if `account` or `index` is negative or 2**32 or more
-    (it does not fit the 32-bit level), and `InvalidMnemonicError` for an
-    invalid phrase."""
+    (it does not fit the 32-bit level), and `BadLengthError` if `root` is
+    not 64 bytes."""
 
-def substrate_seed(phrase: str, password: Optional[str] = None) -> bytes:
-    """The classical seed that polkadot.js and `subkey` derive from a BIP-39
-    recovery phrase: the same sr25519 or ed25519 account as those wallets.
-
-    Raises `InvalidMnemonicError` for an invalid phrase."""
-
-def ed25519_bip44_seed(
-    phrase: str,
-    passphrase: Optional[str] = None,
-    account: int = 0,
-    index: int = 0,
-) -> bytes:
+def ed25519_bip44_seed(root: ReadableBuffer, account: int = 0, index: int = 0) -> bytes:
     """The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'`
-    of the BIP-39 seed: the same ed25519 account as Ledger and Talisman.
+    of `root`: the same ed25519 account as Ledger and Talisman.
 
-    Raises `HdIndexOutOfRangeError`, `OverflowError` and
-    `InvalidMnemonicError` as `pq_seed` does."""
+    Raises `HdIndexOutOfRangeError`, `OverflowError` and `BadLengthError`
+    as `pq_seed` does."""
+
+def substrate_sr25519_seed(
+    phrase: str, password: Optional[str] = None, path: str = ""
+) -> bytes:
+    """The sr25519 seed of the Substrate secret URI `phrase` + `path`, as
+    `subkey`, polkadot.js and Talisman derive it. `path` is empty for the
+    root account, or hard junctions such as `//0` or `//polkadot//0`.
+
+    Raises `InvalidMnemonicError` for an invalid phrase and
+    `InvalidDerivationPathError` for a path that is not hard junctions
+    only."""
+
+def substrate_ed25519_seed(
+    phrase: str, password: Optional[str] = None, path: str = ""
+) -> bytes:
+    """The ed25519 seed of the Substrate secret URI `phrase` + `path`.
+    Otherwise as `substrate_sr25519_seed`."""
 
 def derive_hard_junction(
     parent_master: ReadableBuffer, chain_code: ReadableBuffer

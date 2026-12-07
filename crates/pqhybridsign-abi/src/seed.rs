@@ -77,22 +77,42 @@ pub fn derive_hard_junction_path(
     Ok(())
 }
 
-/// The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
-/// QUIP HD v1 (`pqhybridsign::mnemonic::pq_seed`; `None` is an empty
-/// passphrase). Pass it with a classical seed from [`substrate_seed`] or
-/// [`ed25519_bip44_seed`] to [`crate::keygen_from_component_seeds`] with the same
+/// Length of a BIP-39 root seed, in bytes.
+pub const ROOT_SEED_LEN: usize = mnemonic::ROOT_SEED_LEN;
+
+/// The 64-byte BIP-39 root seed of a recovery phrase
+/// (`pqhybridsign::mnemonic::bip39_root_seed_from_mnemonic`; `None` is an
+/// empty passphrase). It is not a key: pass it to [`pq_seed`] and
+/// [`ed25519_bip44_seed`]. `out` holds secret material. Wipe it when
+/// finished.
+///
+/// # Errors
+///
+/// [`AbiError::InvalidMnemonic`] if `phrase` is not a valid English BIP39
+/// mnemonic.
+pub fn bip39_root_seed_from_mnemonic(
+    phrase: &str,
+    passphrase: Option<&str>,
+    out: &mut [u8; ROOT_SEED_LEN],
+) -> Result<(), AbiError> {
+    let seed = mnemonic::bip39_root_seed_from_mnemonic(phrase, passphrase.unwrap_or(""))?;
+    out.copy_from_slice(&*seed);
+    Ok(())
+}
+
+/// The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and
+/// `index` of `root` (`pqhybridsign::mnemonic::pq_seed`). Pass it with a
+/// classical seed to [`crate::keygen_from_component_seeds`] with the same
 /// `suite`. `out` holds secret material. Wipe it when finished.
 ///
 /// # Errors
 ///
 /// [`AbiError::WrongEntryPointForSuite`] for EdSh and SrSh, which have no
 /// QUIP HD level. [`AbiError::HdIndexOutOfRange`] if `account` or `index`
-/// is `2^31` or more. [`AbiError::InvalidMnemonic`] if `phrase` is not a
-/// valid English BIP39 mnemonic.
+/// is `2^31` or more.
 pub fn pq_seed(
     suite: Suite,
-    phrase: &str,
-    passphrase: Option<&str>,
+    root: &[u8; ROOT_SEED_LEN],
     account: u32,
     index: u32,
     out: &mut [u8; MASTER_SEED_LEN],
@@ -104,47 +124,68 @@ pub fn pq_seed(
         Suite::SrFn512 => HybridSuite::SrFn512,
         Suite::EdSh | Suite::SrSh => return Err(AbiError::WrongEntryPointForSuite),
     };
-    let seed = mnemonic::pq_seed(hybrid, phrase, passphrase.unwrap_or(""), account, index)?;
-    out.copy_from_slice(&*seed);
-    Ok(())
-}
-
-/// The classical seed that polkadot.js and `subkey` derive from a BIP-39
-/// recovery phrase (`pqhybridsign::mnemonic::substrate_seed`; `None` is an
-/// empty password). It gives the same sr25519 or ed25519 account as those
-/// wallets. `out` holds secret material. Wipe it when finished.
-///
-/// # Errors
-///
-/// [`AbiError::InvalidMnemonic`] if `phrase` is not a valid English BIP39
-/// mnemonic.
-pub fn substrate_seed(
-    phrase: &str,
-    password: Option<&str>,
-    out: &mut [u8; MASTER_SEED_LEN],
-) -> Result<(), AbiError> {
-    let seed = mnemonic::substrate_seed(phrase, password.unwrap_or(""))?;
+    let seed = mnemonic::pq_seed(root, hybrid, account, index)?;
     out.copy_from_slice(&*seed);
     Ok(())
 }
 
 /// The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of
-/// the BIP-39 seed (`pqhybridsign::mnemonic::ed25519_bip44_seed`; `None` is an empty
-/// passphrase). It gives the same ed25519 account as Ledger and Talisman. `out` holds secret material. Wipe it when finished.
+/// `root` (`pqhybridsign::mnemonic::ed25519_bip44_seed`): the same ed25519
+/// account as Ledger and Talisman. `out` holds secret material. Wipe it when
+/// finished.
 ///
 /// # Errors
 ///
 /// [`AbiError::HdIndexOutOfRange`] if `account` or `index` is `2^31` or
-/// more. [`AbiError::InvalidMnemonic`] if `phrase` is not a valid English
-/// BIP39 mnemonic.
+/// more.
 pub fn ed25519_bip44_seed(
-    phrase: &str,
-    passphrase: Option<&str>,
+    root: &[u8; ROOT_SEED_LEN],
     account: u32,
     index: u32,
     out: &mut [u8; MASTER_SEED_LEN],
 ) -> Result<(), AbiError> {
-    let seed = mnemonic::ed25519_bip44_seed(phrase, passphrase.unwrap_or(""), account, index)?;
+    let seed = mnemonic::ed25519_bip44_seed(root, account, index)?;
+    out.copy_from_slice(&*seed);
+    Ok(())
+}
+
+/// The sr25519 seed of the Substrate secret URI `phrase` + `path`, as
+/// `subkey`, polkadot.js and Talisman derive it
+/// (`pqhybridsign::mnemonic::substrate_sr25519_seed`; `None` is an empty
+/// password). `path` is empty for the root account, or hard junctions such
+/// as `//0` or `//polkadot//0`. `out` holds secret material. Wipe it when
+/// finished.
+///
+/// # Errors
+///
+/// [`AbiError::InvalidMnemonic`] if `phrase` is not a valid English BIP39
+/// mnemonic. [`AbiError::InvalidDerivationPath`] if `path` is not hard
+/// junctions only.
+pub fn substrate_sr25519_seed(
+    phrase: &str,
+    password: Option<&str>,
+    path: &str,
+    out: &mut [u8; MASTER_SEED_LEN],
+) -> Result<(), AbiError> {
+    let seed = mnemonic::substrate_sr25519_seed(phrase, password.unwrap_or(""), path)?;
+    out.copy_from_slice(&*seed);
+    Ok(())
+}
+
+/// The ed25519 seed of the Substrate secret URI `phrase` + `path`
+/// (`pqhybridsign::mnemonic::substrate_ed25519_seed`). Otherwise as
+/// [`substrate_sr25519_seed`].
+///
+/// # Errors
+///
+/// As [`substrate_sr25519_seed`].
+pub fn substrate_ed25519_seed(
+    phrase: &str,
+    password: Option<&str>,
+    path: &str,
+    out: &mut [u8; MASTER_SEED_LEN],
+) -> Result<(), AbiError> {
+    let seed = mnemonic::substrate_ed25519_seed(phrase, password.unwrap_or(""), path)?;
     out.copy_from_slice(&*seed);
     Ok(())
 }
@@ -203,9 +244,19 @@ mod tests {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
+    fn root() -> [u8; ROOT_SEED_LEN] {
+        let mut root = [0u8; ROOT_SEED_LEN];
+        bip39_root_seed_from_mnemonic(LEGAL, None, &mut root).unwrap();
+        root
+    }
+
     /// The core crate's KATs, through the suite mapping.
     #[test]
-    fn phrase_seeds_match_the_core_kats() {
+    fn mnemonic_seeds_match_the_core_kats() {
+        let root = root();
+        let mut empty = [0u8; ROOT_SEED_LEN];
+        bip39_root_seed_from_mnemonic(LEGAL, Some(""), &mut empty).unwrap();
+        assert_eq!(empty, root, "None and an empty passphrase agree");
         let kats = [
             (
                 Suite::EdMl44,
@@ -226,71 +277,70 @@ mod tests {
         ];
         for (suite, want) in kats {
             let mut out = [0u8; MASTER_SEED_LEN];
-            pq_seed(suite, LEGAL, None, 0, 0, &mut out).unwrap();
+            pq_seed(suite, &root, 0, 0, &mut out).unwrap();
             assert_eq!(hex(&out), want, "{suite:?}");
-            let mut empty = [0u8; MASTER_SEED_LEN];
-            pq_seed(suite, LEGAL, Some(""), 0, 0, &mut empty).unwrap();
-            assert_eq!(empty, out, "None and an empty passphrase agree");
         }
         let mut out = [0u8; MASTER_SEED_LEN];
-        substrate_seed(LEGAL, None, &mut out).unwrap();
-        assert_eq!(
-            hex(&out),
-            "6fa2796b0071cac425d8a7851038318c2c37dcebfe4bae73197ce93e75909bd2"
-        );
-        ed25519_bip44_seed(LEGAL, None, 1, 7, &mut out).unwrap();
+        ed25519_bip44_seed(&root, 1, 7, &mut out).unwrap();
         assert_eq!(
             hex(&out),
             "906963256a91397f8846e3437b39db0da5a5c7f5472144fffe094b3fb927aa5c"
         );
+        substrate_ed25519_seed(LEGAL, None, "//polkadot//0", &mut out).unwrap();
+        assert_eq!(
+            hex(&out),
+            "6bb6c89c43244b2f94e4b770f8ea1df6174053293cb699b1f8e6ef9aebf85a51"
+        );
     }
 
     #[test]
-    fn phrase_seeds_refuse_stateful_suites_bad_levels_and_bad_phrases() {
+    fn mnemonic_seeds_refuse_stateful_suites_bad_levels_paths_and_phrases() {
+        let root = root();
         let mut out = [0u8; MASTER_SEED_LEN];
         for suite in [Suite::EdSh, Suite::SrSh] {
             assert_eq!(
-                pq_seed(suite, LEGAL, None, 0, 0, &mut out),
+                pq_seed(suite, &root, 0, 0, &mut out),
                 Err(AbiError::WrongEntryPointForSuite)
             );
         }
         assert_eq!(
-            pq_seed(Suite::SrFn512, LEGAL, None, 1 << 31, 0, &mut out),
+            pq_seed(Suite::SrFn512, &root, 1 << 31, 0, &mut out),
             Err(AbiError::HdIndexOutOfRange)
         );
         assert_eq!(
-            ed25519_bip44_seed(LEGAL, None, 0, u32::MAX, &mut out),
+            ed25519_bip44_seed(&root, 0, u32::MAX, &mut out),
             Err(AbiError::HdIndexOutOfRange)
         );
+        let mut root_out = [0u8; ROOT_SEED_LEN];
         assert_eq!(
-            pq_seed(Suite::SrFn512, "legal winner", None, 0, 0, &mut out),
+            bip39_root_seed_from_mnemonic("legal winner", None, &mut root_out),
             Err(AbiError::InvalidMnemonic)
         );
         assert_eq!(
-            substrate_seed("legal winner", None, &mut out),
+            substrate_sr25519_seed("legal winner", None, "", &mut out),
             Err(AbiError::InvalidMnemonic)
         );
         assert_eq!(
-            ed25519_bip44_seed("legal winner", None, 0, 0, &mut out),
-            Err(AbiError::InvalidMnemonic)
+            substrate_ed25519_seed(LEGAL, None, "/0", &mut out),
+            Err(AbiError::InvalidDerivationPath)
         );
     }
 
     /// The classical half of the public key is the polkadot.js sr25519
-    /// account for the phrase.
+    /// account `LEGAL//0`.
     #[test]
     fn component_keygen_gives_the_polkadot_js_account() {
         let mut classical = [0u8; MASTER_SEED_LEN];
-        substrate_seed(LEGAL, None, &mut classical).unwrap();
+        substrate_sr25519_seed(LEGAL, None, "//0", &mut classical).unwrap();
         let mut pq = [0u8; MASTER_SEED_LEN];
-        pq_seed(Suite::SrFn512, LEGAL, None, 0, 0, &mut pq).unwrap();
+        pq_seed(Suite::SrFn512, &root(), 0, 0, &mut pq).unwrap();
         let mut sk = vec![0u8; crate::secret_key_len(Suite::SrFn512)];
         let mut pk = vec![0u8; crate::public_key_len(Suite::SrFn512)];
         crate::keygen_from_component_seeds(Suite::SrFn512, &classical, &pq, &mut sk, &mut pk)
             .unwrap();
         assert_eq!(
             hex(&pk[..32]),
-            "625e25364c7b68e0a83065ccb40afed43f8fe933e669b24f3d69a57eddb3b715"
+            "2621d61eb7dc578366e21f197a343b49dfeb4c0aade440c014f67ead72ce642c"
         );
         assert_eq!(
             crate::keygen_from_component_seeds(

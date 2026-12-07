@@ -20,34 +20,45 @@ removed, and every version field is 0.2.0.
   JavaScript `masterSeedFromMnemonic`. Its output was the Substrate secret
   seed, which is also the classical key of an ordinary Substrate account
   made from the same phrase. Used as a hybrid master seed, that classical
-  key gave every hybrid key, post-quantum half included. The same seed is
-  now `mnemonic::substrate_seed`, and it seeds only the classical half.
+  key gave every hybrid key, post-quantum half included.
+  `bip39_root_seed_from_mnemonic` replaces it and returns the 64-byte BIP-39
+  root, which is never a key. The Substrate seed is now
+  `mnemonic::substrate_sr25519_seed` and `substrate_ed25519_seed`, and it
+  seeds only the classical half.
 
 ### Added
 
+- `mnemonic::bip39_root_seed_from_mnemonic`: the 64-byte BIP-39 root.
 - `mnemonic::pq_seed` and `HybridSuite`: the post-quantum seed of a stateless
-  suite's key from a BIP-39 phrase, by QUIP HD v1 as the QUIP EVM SDK's
-  `hd.ts` derives it. The algorithm levels are provisional.
-- `mnemonic::substrate_seed`: the classical seed of polkadot.js and `subkey`.
+  suite's key at an `account` and `index` of the root, by QUIP HD v1 as the
+  QUIP EVM SDK's `hd.ts` derives it. The algorithm levels are provisional.
 - `mnemonic::ed25519_bip44_seed`: the ed25519 seed at the BIP-44 path
-  `m/44'/354'/account'/0'/index'` of the BIP-39 seed, as Ledger, Talisman
-  and polkadot.js `hdLedger` derive it.
+  `m/44'/354'/account'/0'/index'` of the root, as Ledger, Talisman and
+  polkadot.js `hdLedger` derive it.
+- `mnemonic::substrate_sr25519_seed` and `substrate_ed25519_seed`: the
+  classical seed of a Substrate secret URI with hard junctions, such as
+  `phrase//0` or `phrase//polkadot//0`, as `subkey`, polkadot.js and
+  Talisman derive it.
 - `composite::keypair_from_component_seeds` and
   `composite_delta::keypair_from_component_seeds`: a keypair from separate
   classical and post-quantum seeds. See DESIGN.md, "Mnemonic derivation".
-- `Error::HdIndexOutOfRange`, behind the feature.
-- Bindings: `pq_seed`, `substrate_seed`, `ed25519_bip44_seed`,
-  `keygen_from_component_seeds` and `AbiError::HdIndexOutOfRange` (23) in
-  the ABI, the same with a `pqhs_` prefix and `PQHS_ERR_HD_INDEX_OUT_OF_RANGE`
-  (23) in C, the same names and `HdIndexOutOfRangeError` in Python, and
-  `pqSeed`, `substrateSeed`, `ed25519Bip44Seed` and `keygenFromComponentSeeds` in
-  JavaScript.
+- `Error::HdIndexOutOfRange` and `Error::InvalidDerivationPath`, behind the
+  feature.
+- Bindings: the five seed functions and `keygen_from_component_seeds`, with
+  `AbiError::HdIndexOutOfRange` (23) and `AbiError::InvalidDerivationPath`
+  (24) in the ABI. C has the same names with a `pqhs_` prefix,
+  `PQHS_ROOT_SEED_LEN`, `PQHS_ERR_HD_INDEX_OUT_OF_RANGE` (23) and
+  `PQHS_ERR_INVALID_DERIVATION_PATH` (24). Python has the same names,
+  `HdIndexOutOfRangeError` and `InvalidDerivationPathError`. JavaScript has
+  `bip39RootSeedFromMnemonic`, `pqSeed`, `ed25519Bip44Seed`,
+  `substrateSr25519Seed`, `substrateEd25519Seed` and
+  `keygenFromComponentSeeds`.
 
 ### Dependencies
 
 - The default `mnemonic` feature adds `bip39`, `unicode-normalization`
-  0.1.26 and `tinyvec` 1.13.3 to every default build, and makes `hmac` a
-  direct dependency. A build that never handles a recovery phrase can turn
+  0.1.26, `tinyvec` 1.13.3 and `blake2` 0.10.6 to every default build, and
+  makes `hmac` a direct dependency. A build that never handles a recovery phrase can turn
   default features off.
 - `pbkdf2` is no longer a dependency, and `sha2` gains its `compress`
   feature. PBKDF2-HMAC-SHA512 runs in this crate so its state can be wiped.

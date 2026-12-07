@@ -82,8 +82,9 @@ mod vrf;
 pub use error::AbiError;
 pub use handle::{sign_stateful_with_handle, sign_stateless_with_handle, StatefulKeyHandle};
 pub use seed::{
-    derive_hard_junction, derive_hard_junction_path, ed25519_bip44_seed, pq_seed, substrate_seed,
-    CHAIN_CODE_LEN, MASTER_SEED_LEN,
+    bip39_root_seed_from_mnemonic, derive_hard_junction, derive_hard_junction_path,
+    ed25519_bip44_seed, pq_seed, substrate_ed25519_seed, substrate_sr25519_seed, CHAIN_CODE_LEN,
+    MASTER_SEED_LEN, ROOT_SEED_LEN,
 };
 pub use sizes::{public_key_len, secret_key_len, signature_len, stored_public_key_len};
 pub use stateful_suites::{

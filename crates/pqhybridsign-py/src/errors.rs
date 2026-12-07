@@ -120,8 +120,13 @@ sub_exception!(
 );
 sub_exception!(
     HdIndexOutOfRangeError,
-    "A QUIP HD account or index was 2**31 or more. Every level is hardened, so a level names \
-     the child before the 2**31 offset."
+    "A QUIP HD or BIP-44 account or index was 2**31 or more. Every level is hardened, so a \
+     level names the child before the 2**31 offset."
+);
+sub_exception!(
+    InvalidDerivationPathError,
+    "A Substrate derivation path was not hard junctions only: a soft (/) junction, a /// \
+     password, an empty or 0x junction, or a number above 2**64 - 1."
 );
 sub_exception!(
     InvalidProofError,
@@ -155,6 +160,7 @@ pub(crate) fn to_py_err(e: AbiError) -> PyErr {
         AbiError::InvalidMnemonic => InvalidMnemonicError::new_err(msg),
         AbiError::InvalidProof => InvalidProofError::new_err(msg),
         AbiError::HdIndexOutOfRange => HdIndexOutOfRangeError::new_err(msg),
+        AbiError::InvalidDerivationPath => InvalidDerivationPathError::new_err(msg),
         AbiError::ComponentFailure => ComponentFailureError::new_err(msg),
         // `AbiError` is `#[non_exhaustive]`, so this arm is required by the
         // compiler even though every variant that exists today now has its
@@ -234,6 +240,10 @@ pub(crate) fn register(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> 
     m.add(
         "HdIndexOutOfRangeError",
         py.get_type::<HdIndexOutOfRangeError>(),
+    )?;
+    m.add(
+        "InvalidDerivationPathError",
+        py.get_type::<InvalidDerivationPathError>(),
     )?;
     Ok(())
 }

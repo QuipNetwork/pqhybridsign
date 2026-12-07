@@ -93,6 +93,11 @@ pub enum Error {
     /// BIP39 mnemonic: wrong word count, an unknown word, or a bad checksum.
     #[cfg(feature = "mnemonic")]
     InvalidMnemonic,
+    /// A Substrate derivation path was not hard junctions only: a soft
+    /// (`/`) junction, a `///` password, an empty or `0x` junction, or a
+    /// number above `u64::MAX`.
+    #[cfg(feature = "mnemonic")]
+    InvalidDerivationPath,
     /// A QUIP HD or BIP-44 path level was `2^31` or more. Every level is
     /// hardened, so a level names the child before the `2^31` offset is added.
     #[cfg(feature = "mnemonic")]
@@ -156,8 +161,12 @@ impl fmt::Display for Error {
             #[cfg(feature = "mnemonic")]
             Self::InvalidMnemonic => write!(f, "not a valid English BIP39 mnemonic phrase"),
             #[cfg(feature = "mnemonic")]
+            Self::InvalidDerivationPath => {
+                write!(f, "not a hard-only Substrate derivation path")
+            }
+            #[cfg(feature = "mnemonic")]
             Self::HdIndexOutOfRange { index } => {
-                write!(f, "QUIP HD level {index} is not below 2^31")
+                write!(f, "HD path level {index} is not below 2^31")
             }
         }
     }

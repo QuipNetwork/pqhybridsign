@@ -1086,9 +1086,9 @@ static int check_null_pointer_and_profile(void) {
 /* Phrase -> junction -> keypair -> VRF, end to end                    */
 /* ------------------------------------------------------------------ */
 
-/* A fixed recovery phrase becomes an SR-ML-44 QUIP HD seed, a hard junction
- * derives a child seed from it, an SR-ML-44 keypair is generated from that child, and the
- * VRF is evaluated, verified, and turned into output bytes. SR-ML-44 rather than
+/* A fixed recovery phrase becomes a BIP-39 root and an SR-ML-44 QUIP HD
+ * seed, a hard junction derives a child seed from it, an SR-ML-44 keypair is
+ * generated from that child, and the VRF is evaluated, verified, and turned into output bytes. SR-ML-44 rather than
  * ED-SH/SR-SH: this path needs no stateless budget store, so it exercises the
  * seed and VRF entry points without dragging in the budget vtable checked
  * elsewhere in this file. */
@@ -1105,7 +1105,10 @@ static int check_seed_and_vrf(void) {
     uint8_t *proof = NULL;
 
     uint8_t master[PQHS_MASTER_SEED_LEN];
-    int rc = pqhs_pq_seed(3, phrase, NULL, 0, 0, master, sizeof(master));
+    uint8_t root[PQHS_ROOT_SEED_LEN];
+    int rc = pqhs_bip39_root_seed_from_mnemonic(phrase, NULL, root, sizeof(root));
+    if (rc != PQHS_OK) return fail("bip39_root_seed_from_mnemonic", rc);
+    rc = pqhs_pq_seed(3, root, sizeof(root), 0, 0, master, sizeof(master));
     if (rc != PQHS_OK) return fail("pq_seed", rc);
 
     uint8_t chain_code[PQHS_CHAIN_CODE_LEN];
@@ -1168,10 +1171,10 @@ done:
     return failures;
 }
 
-/* Phrase seeds: each function reaches a core KAT, the component keygen
- * gives the polkadot.js sr25519 account, and each refusal maps to its own
- * code. The core crate pins the derivations themselves. */
-static int check_phrase_seeds(void) {
+/* Mnemonic seeds: each function reaches a core KAT, the component keygen
+ * gives the polkadot.js sr25519 account LEGAL//0, and each refusal maps to
+ * its own code. The core crate pins the derivations themselves. */
+static int check_mnemonic_seeds(void) {
     const char *phrase =
         "legal winner thank year wave sausage worth useful legal winner thank yellow";
     static const uint8_t want_pq_sr_fn512[PQHS_MASTER_SEED_LEN] = {
@@ -1182,32 +1185,45 @@ static int check_phrase_seeds(void) {
         0x90, 0x69, 0x63, 0x25, 0x6a, 0x91, 0x39, 0x7f, 0x88, 0x46, 0xe3, 0x43, 0x7b, 0x39, 0xdb, 0x0d,
         0xa5, 0xa5, 0xc7, 0xf5, 0x47, 0x21, 0x44, 0xff, 0xfe, 0x09, 0x4b, 0x3f, 0xb9, 0x27, 0xaa, 0x5c,
     };
-    static const uint8_t want_sr_account[32] = {
-        0x62, 0x5e, 0x25, 0x36, 0x4c, 0x7b, 0x68, 0xe0, 0xa8, 0x30, 0x65, 0xcc, 0xb4, 0x0a, 0xfe, 0xd4,
-        0x3f, 0x8f, 0xe9, 0x33, 0xe6, 0x69, 0xb2, 0x4f, 0x3d, 0x69, 0xa5, 0x7e, 0xdd, 0xb3, 0xb7, 0x15,
+    static const uint8_t want_ed_polkadot_0[PQHS_MASTER_SEED_LEN] = {
+        0x6b, 0xb6, 0xc8, 0x9c, 0x43, 0x24, 0x4b, 0x2f, 0x94, 0xe4, 0xb7, 0x70, 0xf8, 0xea, 0x1d, 0xf6,
+        0x17, 0x40, 0x53, 0x29, 0x3c, 0xb6, 0x99, 0xb1, 0xf8, 0xe6, 0xef, 0x9a, 0xeb, 0xf8, 0x5a, 0x51,
+    };
+    static const uint8_t want_sr_account_0[32] = {
+        0x26, 0x21, 0xd6, 0x1e, 0xb7, 0xdc, 0x57, 0x83, 0x66, 0xe2, 0x1f, 0x19, 0x7a, 0x34, 0x3b, 0x49,
+        0xdf, 0xeb, 0x4c, 0x0a, 0xad, 0xe4, 0x40, 0xc0, 0x14, 0xf6, 0x7e, 0xad, 0x72, 0xce, 0x64, 0x2c,
     };
     int failures = 0;
+    uint8_t root[PQHS_ROOT_SEED_LEN];
+    int rc = pqhs_bip39_root_seed_from_mnemonic(phrase, NULL, root, sizeof(root));
+    if (rc != PQHS_OK) return fail("bip39_root_seed_from_mnemonic", rc);
+    uint8_t again[PQHS_ROOT_SEED_LEN];
+    rc = pqhs_bip39_root_seed_from_mnemonic(phrase, "", again, sizeof(again));
+    failures += expect_rc("root with an empty passphrase", rc, PQHS_OK);
+    failures += expect_true("a null and an empty passphrase agree",
+                            memcmp(root, again, sizeof(root)) == 0);
+
     uint8_t pq[PQHS_MASTER_SEED_LEN];
-    int rc = pqhs_pq_seed(4, phrase, NULL, 0, 0, pq, sizeof(pq));
+    rc = pqhs_pq_seed(4, root, sizeof(root), 0, 0, pq, sizeof(pq));
     if (rc != PQHS_OK) return fail("pq_seed SR-FN-512", rc);
     failures += expect_true("the SR-FN-512 PQ seed matches the core KAT",
                             memcmp(pq, want_pq_sr_fn512, sizeof(pq)) == 0);
 
-    uint8_t again[PQHS_MASTER_SEED_LEN];
-    rc = pqhs_pq_seed(4, phrase, "", 0, 0, again, sizeof(again));
-    failures += expect_rc("pq_seed with an empty passphrase", rc, PQHS_OK);
-    failures += expect_true("a null and an empty passphrase agree",
-                            memcmp(pq, again, sizeof(pq)) == 0);
-
     uint8_t bip44[PQHS_MASTER_SEED_LEN];
-    rc = pqhs_ed25519_bip44_seed(phrase, NULL, 1, 7, bip44, sizeof(bip44));
+    rc = pqhs_ed25519_bip44_seed(root, sizeof(root), 1, 7, bip44, sizeof(bip44));
     failures += expect_rc("ed25519_bip44_seed", rc, PQHS_OK);
     failures += expect_true("the BIP-44 seed matches the core KAT",
                             memcmp(bip44, want_bip44_1_7, sizeof(bip44)) == 0);
 
+    uint8_t ed[PQHS_MASTER_SEED_LEN];
+    rc = pqhs_substrate_ed25519_seed(phrase, NULL, "//polkadot//0", ed, sizeof(ed));
+    failures += expect_rc("substrate_ed25519_seed", rc, PQHS_OK);
+    failures += expect_true("the ed25519 //polkadot//0 seed matches the core KAT",
+                            memcmp(ed, want_ed_polkadot_0, sizeof(ed)) == 0);
+
     uint8_t classical[PQHS_MASTER_SEED_LEN];
-    rc = pqhs_substrate_seed(phrase, NULL, classical, sizeof(classical));
-    if (rc != PQHS_OK) return fail("substrate_seed", rc);
+    rc = pqhs_substrate_sr25519_seed(phrase, NULL, "//0", classical, sizeof(classical));
+    if (rc != PQHS_OK) return fail("substrate_sr25519_seed", rc);
     size_t sk_len, pk_len;
     if (pqhs_secret_key_len(4, &sk_len) != PQHS_OK) return fail("sr_fn512 secret_key_len", 1);
     if (pqhs_public_key_len(4, &pk_len) != PQHS_OK) return fail("sr_fn512 public_key_len", 1);
@@ -1216,13 +1232,13 @@ static int check_phrase_seeds(void) {
     if (!sk || !pk) {
         free(sk);
         free(pk);
-        return fail("phrase keygen allocation", 1);
+        return fail("mnemonic keygen allocation", 1);
     }
     rc = pqhs_keygen_from_component_seeds(4, classical, sizeof(classical), pq, sizeof(pq), sk,
                                           sk_len, pk, pk_len);
     failures += expect_rc("keygen_from_component_seeds", rc, PQHS_OK);
-    failures += expect_true("the classical half is the polkadot.js account",
-                            memcmp(pk, want_sr_account, sizeof(want_sr_account)) == 0);
+    failures += expect_true("the classical half is the polkadot.js account LEGAL//0",
+                            memcmp(pk, want_sr_account_0, sizeof(want_sr_account_0)) == 0);
     failures += expect_rc("a short classical seed",
                           pqhs_keygen_from_component_seeds(4, classical, sizeof(classical) - 1, pq,
                                                            sizeof(pq), sk, sk_len, pk, pk_len),
@@ -1231,23 +1247,31 @@ static int check_phrase_seeds(void) {
     free(pk);
 
     failures += expect_rc("ED-SH has no QUIP HD level",
-                          pqhs_pq_seed(5, phrase, NULL, 0, 0, pq, sizeof(pq)),
+                          pqhs_pq_seed(5, root, sizeof(root), 0, 0, pq, sizeof(pq)),
                           PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE);
     failures += expect_rc("an unknown suite code",
-                          pqhs_pq_seed(9, phrase, NULL, 0, 0, pq, sizeof(pq)),
+                          pqhs_pq_seed(9, root, sizeof(root), 0, 0, pq, sizeof(pq)),
                           PQHS_ERR_INVALID_SUITE);
     failures += expect_rc("an account of 2^31",
-                          pqhs_ed25519_bip44_seed(phrase, NULL, 0x80000000u, 0, pq, sizeof(pq)),
+                          pqhs_ed25519_bip44_seed(root, sizeof(root), 0x80000000u, 0, pq, sizeof(pq)),
                           PQHS_ERR_HD_INDEX_OUT_OF_RANGE);
     failures += expect_rc("an invalid phrase",
-                          pqhs_substrate_seed("legal winner", NULL, pq, sizeof(pq)),
+                          pqhs_substrate_sr25519_seed("legal winner", NULL, NULL, pq, sizeof(pq)),
                           PQHS_ERR_INVALID_MNEMONIC);
-    failures += expect_rc("a short output buffer",
-                          pqhs_pq_seed(4, phrase, NULL, 0, 0, pq, sizeof(pq) - 1),
+    failures += expect_rc("a soft junction",
+                          pqhs_substrate_sr25519_seed(phrase, NULL, "/0", pq, sizeof(pq)),
+                          PQHS_ERR_INVALID_DERIVATION_PATH);
+    failures += expect_rc("a short root",
+                          pqhs_pq_seed(4, root, sizeof(root) - 1, 0, 0, pq, sizeof(pq)),
                           PQHS_ERR_BAD_LENGTH);
-    failures += expect_rc("a null phrase", pqhs_pq_seed(4, NULL, NULL, 0, 0, pq, sizeof(pq)),
+    failures += expect_rc("a short output buffer",
+                          pqhs_pq_seed(4, root, sizeof(root), 0, 0, pq, sizeof(pq) - 1),
+                          PQHS_ERR_BAD_LENGTH);
+    failures += expect_rc("a null phrase",
+                          pqhs_bip39_root_seed_from_mnemonic(NULL, NULL, root, sizeof(root)),
                           PQHS_ERR_NULL_POINTER);
-    failures += expect_rc("a null output", pqhs_pq_seed(4, phrase, NULL, 0, 0, NULL, sizeof(pq)),
+    failures += expect_rc("a null output",
+                          pqhs_pq_seed(4, root, sizeof(root), 0, 0, NULL, sizeof(pq)),
                           PQHS_ERR_NULL_POINTER);
     return failures;
 }
@@ -1263,7 +1287,7 @@ int main(void) {
     failures += check_malformed_verify_input();
     failures += check_null_pointer_and_profile();
     failures += check_seed_and_vrf();
-    failures += check_phrase_seeds();
+    failures += check_mnemonic_seeds();
 
     if (failures == 0) {
         printf("OK: all C ABI checks passed\n");

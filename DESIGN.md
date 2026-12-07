@@ -831,7 +831,7 @@ algorithm registry and a recovery profile for stateful keys open.
 
 ```
 phrase = NFKD(join(" ", split_js_whitespace(trim(input))))   -- English BIP-39, checksum checked
-seed64 = PBKDF2-HMAC-SHA512(phrase, "mnemonic" || NFKD(passphrase), 2048, 64)
+seed64 = PBKDF2-HMAC-SHA512(phrase, "mnemonic" || NFKD(passphrase), 2048, 64)   -- the root
 I      = HMAC-SHA512("QUIP seed", seed64)                    key, chain = I[..32], I[32..]
 I      = HMAC-SHA512(chain, 0x00 || key || ser32BE(level + 2^31))   for each level
 pq     = key at m / 0x514E' / algorithm' / 20049' / account' / index'
@@ -852,17 +852,33 @@ recovery profile is settled.
 | `0x302` | H3, SrMl44 |
 | `0x402` | H4, SrFn512 |
 
+`bip39_root_seed_from_mnemonic` returns `seed64`, the root. The root is
+never a key. `pq_seed` and `ed25519_bip44_seed` derive leaves from it.
+
 The classical seed comes from one of two wallet derivations:
 
-- `substrate_seed`: polkadot.js `mnemonicToMiniSecret` and `subkey`.
-  PBKDF2-HMAC-SHA512 over the phrase's entropy, salted with `"mnemonic" ||
-  password`, first 32 bytes. It seeds sr25519 and ed25519 keys, and Substrate
-  hard junctions such as `//Alice` apply to it in the integration.
 - `ed25519_bip44_seed`: the BIP-44 path `m/44'/354'/account'/0'/index'` of
   `seed64`, with BIP32-Ed25519 child keys, as Ledger, Talisman and polkadot.js
   `hdLedger` derive it. Wallets that use SLIP-10 for ed25519 derive a
   different key at the same path. Coin type 354 serves every network, so one
   phrase gives one account everywhere. Use it for ed25519 keys only.
+- `substrate_sr25519_seed` and `substrate_ed25519_seed`: the Substrate secret
+  URI `phrase//junction//...`, as `subkey`, polkadot.js and Talisman derive
+  it. The root is the mini-secret, PBKDF2-HMAC-SHA512 over the phrase's
+  entropy, salted with `"mnemonic" || password`, first 32 bytes. Each hard
+  junction then derives a child: schnorrkel hard derivation for sr25519, and
+  `blake2_256(SCALE("Ed25519HDKD") || seed || chain code)` for ed25519. A
+  decimal junction is a little-endian `u64` chain code, and any other name is
+  its SCALE encoding, hashed when longer than 32 bytes, as in `sp-core`.
+  Soft junctions, `///` passwords, `0x` junctions and numbers above
+  `u64::MAX` are refused, because polkadot.js and `sp-core` read the last two
+  differently.
+
+Subwallets follow each wallet's convention. A BIP-44 or QUIP HD subwallet is
+an `account` or `index` level, as MetaMask increments the address index, and
+a Substrate subwallet is a junction such as `//0`, `//1` or `//polkadot`.
+Pair the classical and post-quantum leaves at the same index. Every level is
+hardened, so each subwallet needs the root.
 
 The Substrate root is PBKDF2 over the entropy, and the BIP-39 root is PBKDF2
 over the phrase text. Neither reveals the other or the phrase. The BIP-44
@@ -870,10 +886,14 @@ seed and the QUIP HD seed share `seed64`, and each comes from it through
 hardened HMAC steps under different keys.
 
 The PBKDF2 and HMAC states, the NFKD copies of the phrase and the passphrase,
-and every node are wiped after use. `bip39`'s parser stack, the `compress512`
-stack frames, the `unicode-normalization` decomposition buffer and the
-`hmac` state of the BIP32-Ed25519 root chain code can still hold secret data, and
-the crate cannot reach them.
+and every node are wiped after use. The crate cannot reach these copies, which
+can still hold secret data:
+
+- `bip39`'s parser stack and the `compress512` stack frames.
+- The `unicode-normalization` decomposition buffer.
+- The `hmac` state of the BIP32-Ed25519 root chain code.
+- The BLAKE2b state of the ed25519 junctions, and schnorrkel's transcript for
+  the sr25519 junctions.
 
 ## Error handling
 

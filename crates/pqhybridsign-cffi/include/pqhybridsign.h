@@ -22,7 +22,7 @@
  * --- Every entry point returns an error code ---
  *
  * `0` (PQHS_OK) is success. A nonzero return is one of the PQHS_ERR_*
- * constants below: 1..=23 mirror the Rust `pqhybridsign_abi::AbiError`
+ * constants below: 1..=24 mirror the Rust `pqhybridsign_abi::AbiError`
  * codes one for one, and 100 and above are this binding's own codes for
  * situations that only exist at a raw-pointer boundary. pqhs_error_message
  * turns any of them into a human-readable string. pqhs_verify is the one
@@ -334,11 +334,19 @@
 #define PQHS_ERR_INVALID_PROOF 22
 
 /**
- * A QUIP HD account or index passed to [`crate::pqhs_pq_seed`] was
- * `2^31` or more: every level is hardened, so a level names the child
- * before the `2^31` offset. Mirrors `AbiError::HdIndexOutOfRange`.
+ * A QUIP HD or BIP-44 account or index passed to [`crate::pqhs_pq_seed`]
+ * or [`crate::pqhs_ed25519_bip44_seed`] was `2^31` or more: every level is
+ * hardened, so a level names the child before the `2^31` offset. Mirrors
+ * `AbiError::HdIndexOutOfRange`.
  */
 #define PQHS_ERR_HD_INDEX_OUT_OF_RANGE 23
+
+/**
+ * A Substrate derivation path passed to [`crate::pqhs_substrate_sr25519_seed`]
+ * or [`crate::pqhs_substrate_ed25519_seed`] was not hard junctions only.
+ * Mirrors `AbiError::InvalidDerivationPath`.
+ */
+#define PQHS_ERR_INVALID_DERIVATION_PATH 24
 
 /**
  * A required pointer argument was null while its paired length was
@@ -371,8 +379,8 @@
 
 /**
  * Width in bytes of a master seed, everywhere one crosses this boundary:
- * the `out` of [`pqhs_pq_seed`], [`pqhs_substrate_seed`] and
- * [`pqhs_ed25519_bip44_seed`],
+ * the `out` of [`pqhs_pq_seed`], [`pqhs_ed25519_bip44_seed`],
+ * [`pqhs_substrate_sr25519_seed`] and [`pqhs_substrate_ed25519_seed`],
  * [`pqhs_derive_hard_junction`]'s `parent` and `out`, and
  * [`pqhs_derive_hard_junction_path`]'s `parent` and `out`.
  *
@@ -393,6 +401,15 @@
  * reference to the Rust constant it mirrors.
  */
 #define PQHS_CHAIN_CODE_LEN 32
+
+/**
+ * Width in bytes of a BIP-39 root seed: the `out` of
+ * [`pqhs_bip39_root_seed_from_mnemonic`] and the `root` of
+ * [`pqhs_pq_seed`] and [`pqhs_ed25519_bip44_seed`].
+ *
+ * See [`PQHS_MASTER_SEED_LEN`] for why this is a literal.
+ */
+#define PQHS_ROOT_SEED_LEN 64
 
 /**
  * Width in bytes of a key identity: the value
@@ -712,7 +729,7 @@ int pqhs_keygen_from_seed(uint8_t suite,
 
 /**
  * Derive a stateless keypair for `suite` from separately derived
- * component seeds: a 32-byte classical seed (`pqhs_substrate_seed` or
+ * component seeds: a 32-byte classical seed (`pqhs_substrate_sr25519_seed`, `pqhs_substrate_ed25519_seed` or
  * `pqhs_ed25519_bip44_seed`) and a 32-byte post-quantum seed (`pqhs_pq_seed`).
  *
  * # Errors
@@ -797,23 +814,18 @@ int pqhs_keygen_stateful_from_seed(uint8_t suite,
 const char *pqhs_profile_name(void);
 
 /**
- * The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
- * QUIP HD v1 (DESIGN.md, "Mnemonic derivation"). Pass it with a classical
- * seed from `pqhs_substrate_seed` or `pqhs_ed25519_bip44_seed` to
- * `pqhs_keygen_from_component_seeds` with the same `suite`. A null
- * `passphrase` is the empty string. `out` holds secret material. Wipe it
- * when finished.
+ * The `PQHS_ROOT_SEED_LEN`-byte BIP-39 root seed of a recovery phrase. It
+ * is not a key: pass it to `pqhs_pq_seed` and `pqhs_ed25519_bip44_seed`. A
+ * null `passphrase` is the empty string. `out` holds secret material. Wipe
+ * it when finished.
  *
  * # Errors
  *
- * `PQHS_ERR_INVALID_SUITE` if `suite` is not `1..=6`.
- * `PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE` for ED-SH and SR-SH, which have no
- * QUIP HD level. `PQHS_ERR_HD_INDEX_OUT_OF_RANGE` if `account` or `index`
- * is `2^31` or more. `PQHS_ERR_INVALID_MNEMONIC` if `phrase` (or a non-null
- * `passphrase`) is not valid UTF-8, or `phrase` is not a valid English
- * BIP39 mnemonic. `PQHS_ERR_BAD_LENGTH` if `out_len` is not
- * `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `phrase` is null, or
- * if `out` is null while `out_len` is nonzero.
+ * `PQHS_ERR_INVALID_MNEMONIC` if `phrase` (or a non-null `passphrase`) is
+ * not valid UTF-8, or `phrase` is not a valid English BIP39 mnemonic.
+ * `PQHS_ERR_BAD_LENGTH` if `out_len` is not `PQHS_ROOT_SEED_LEN`.
+ * `PQHS_ERR_NULL_POINTER` if `phrase` is null, or if `out` is null while
+ * `out_len` is nonzero.
  *
  * # Safety
  *
@@ -823,55 +835,109 @@ const char *pqhs_profile_name(void);
  * exactly `out_len` bytes for the duration of this call, and must not be
  * aliased by another live pointer.
  */
+int pqhs_bip39_root_seed_from_mnemonic(const char *phrase,
+                                       const char *passphrase,
+                                       uint8_t *out,
+                                       size_t out_len);
+
+/**
+ * The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and
+ * `index` of `root` (DESIGN.md, "Mnemonic derivation"). Pass it with a
+ * classical seed to `pqhs_keygen_from_component_seeds` with the same
+ * `suite`. `out` holds secret material. Wipe it when finished.
+ *
+ * # Errors
+ *
+ * `PQHS_ERR_INVALID_SUITE` if `suite` is not `1..=6`.
+ * `PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE` for ED-SH and SR-SH, which have no
+ * QUIP HD level. `PQHS_ERR_HD_INDEX_OUT_OF_RANGE` if `account` or `index`
+ * is `2^31` or more. `PQHS_ERR_BAD_LENGTH` if `root_len` is not
+ * `PQHS_ROOT_SEED_LEN` or `out_len` is not `PQHS_MASTER_SEED_LEN`.
+ * `PQHS_ERR_NULL_POINTER` if `root` or `out` is null while its length is
+ * nonzero.
+ *
+ * # Safety
+ *
+ * `root`, if non-null, must be valid for reads of exactly `root_len` bytes,
+ * and `out`, if non-null, valid for a write of exactly `out_len` bytes, for
+ * the duration of this call. `out` must not be aliased by another live
+ * pointer.
+ */
 int pqhs_pq_seed(uint8_t suite,
-                 const char *phrase,
-                 const char *passphrase,
+                 const uint8_t *root,
+                 size_t root_len,
                  uint32_t account,
                  uint32_t index,
                  uint8_t *out,
                  size_t out_len);
 
 /**
- * The classical seed that polkadot.js and `subkey` derive from a BIP-39
- * recovery phrase. It gives the same sr25519 or ed25519 account as those
- * wallets. A null `password` is the empty string. `out` holds secret
- * material. Wipe it when finished.
- *
- * # Errors
- *
- * `PQHS_ERR_INVALID_MNEMONIC` if `phrase` (or a non-null `password`) is not
- * valid UTF-8, or `phrase` is not a valid English BIP39 mnemonic.
- * `PQHS_ERR_BAD_LENGTH` if `out_len` is not `PQHS_MASTER_SEED_LEN`.
- * `PQHS_ERR_NULL_POINTER` if `phrase` is null, or if `out` is null while
- * `out_len` is nonzero.
- *
- * # Safety
- *
- * As [`pqhs_pq_seed`].
- */
-int pqhs_substrate_seed(const char *phrase, const char *password, uint8_t *out, size_t out_len);
-
-/**
  * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of
- * the BIP-39 seed. It gives the same ed25519 account as Ledger and
- * Talisman. A null `passphrase` is the empty string. `out` holds
+ * `root`: the same ed25519 account as Ledger and Talisman. `out` holds
  * secret material. Wipe it when finished.
  *
  * # Errors
  *
- * `PQHS_ERR_HD_INDEX_OUT_OF_RANGE` if `account` or `index` is `2^31` or
- * more. Otherwise as [`pqhs_substrate_seed`].
+ * As [`pqhs_pq_seed`], without the suite errors.
  *
  * # Safety
  *
  * As [`pqhs_pq_seed`].
  */
-int pqhs_ed25519_bip44_seed(const char *phrase,
-                            const char *passphrase,
+int pqhs_ed25519_bip44_seed(const uint8_t *root,
+                            size_t root_len,
                             uint32_t account,
                             uint32_t index,
                             uint8_t *out,
                             size_t out_len);
+
+/**
+ * The sr25519 seed of the Substrate secret URI `phrase` + `path`, as
+ * `subkey`, polkadot.js and Talisman derive it. A null or empty `path` is
+ * the root account; otherwise `path` is hard junctions such as `//0` or
+ * `//polkadot//0`. A null `password` is the empty string. `out` holds
+ * secret material. Wipe it when finished.
+ *
+ * # Errors
+ *
+ * `PQHS_ERR_INVALID_DERIVATION_PATH` if `path` is not valid UTF-8 or not
+ * hard junctions only. `PQHS_ERR_INVALID_MNEMONIC` if `phrase` (or a
+ * non-null `password`) is not valid UTF-8, or `phrase` is not a valid
+ * English BIP39 mnemonic. `PQHS_ERR_BAD_LENGTH` if `out_len` is not
+ * `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `phrase` is null, or
+ * if `out` is null while `out_len` is nonzero.
+ *
+ * # Safety
+ *
+ * `phrase`, `password` and `path`, if non-null, must each point at a byte
+ * sequence valid for reads up to and including its first NUL byte, for the
+ * duration of this call. `out`, if non-null, must be valid for a write of
+ * exactly `out_len` bytes for the duration of this call, and must not be
+ * aliased by another live pointer.
+ */
+int pqhs_substrate_sr25519_seed(const char *phrase,
+                                const char *password,
+                                const char *path,
+                                uint8_t *out,
+                                size_t out_len);
+
+/**
+ * The ed25519 seed of the Substrate secret URI `phrase` + `path`.
+ * Otherwise as [`pqhs_substrate_sr25519_seed`].
+ *
+ * # Errors
+ *
+ * As [`pqhs_substrate_sr25519_seed`].
+ *
+ * # Safety
+ *
+ * As [`pqhs_substrate_sr25519_seed`].
+ */
+int pqhs_substrate_ed25519_seed(const char *phrase,
+                                const char *password,
+                                const char *path,
+                                uint8_t *out,
+                                size_t out_len);
 
 /**
  * Derive a hard-junction child master seed.

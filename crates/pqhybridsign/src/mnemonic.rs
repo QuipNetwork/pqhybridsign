@@ -1,31 +1,40 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Component seeds from a BIP-39 recovery phrase.
+//! Component seeds from a BIP-39 mnemonic.
 //!
-//! A phrase derives each half of a hybrid key on its own path. Neither
+//! A mnemonic derives each half of a hybrid key on its own path. Neither
 //! half's seed reveals the root or the other half, so a classical key can
 //! be shared with an existing wallet without exposing the post-quantum key.
 //!
+//! - [`bip39_root_seed_from_mnemonic`]: the 64-byte BIP-39 root seed. It is
+//!   never a key. [`pq_seed`] and [`ed25519_bip44_seed`] derive leaves from it.
 //! - [`pq_seed`]: the post-quantum seed, by QUIP HD v1, byte for byte as the
 //!   QUIP EVM SDK's `hd.ts` (ethereum-sdk `src/v1/shrincs/hd.ts` at
 //!   `77204ed8`).
-//! - [`substrate_seed`]: the classical seed that polkadot.js and `subkey`
-//!   derive from the phrase, for sr25519 and ed25519 keys.
 //! - [`ed25519_bip44_seed`]: the ed25519 seed at the BIP-44 path
-//!   `m/44'/354'/account'/0'/index'` of the BIP-39 seed, as Ledger, Talisman
-//!   and polkadot.js `hdLedger` derive it.
+//!   `m/44'/354'/account'/0'/index'`, as Ledger, Talisman and polkadot.js
+//!   `hdLedger` derive it.
+//! - [`substrate_sr25519_seed`] and [`substrate_ed25519_seed`]: the classical
+//!   seed of a Substrate secret URI `mnemonic//junction//...`, as `subkey`,
+//!   polkadot.js and Talisman derive it.
 //!
-//! Pass one classical seed and the post-quantum seed to the suite's
-//! `keypair_from_component_seeds`. DESIGN.md, "Mnemonic derivation", has the
-//! input rules and the provisional algorithm levels.
+//! Each `account` or `index` level, and each `//` junction, gives an
+//! indexed subwallet. Pass one classical seed and the post-quantum seed to
+//! the suite's `keypair_from_component_seeds`. DESIGN.md, "Mnemonic
+//! derivation", has the input rules and the provisional algorithm levels.
 
 use crate::error::{Error, Result};
 use crate::secret_sha512::{pbkdf2_hmac_sha512, SecretHmacSha512};
 use alloc::string::String;
 use alloc::vec::Vec;
+use blake2::{digest::consts::U32, Blake2b, Digest};
 use hmac::{digest::KeyInit, Hmac, Mac};
+use schnorrkel::{derive::ChainCode, ExpansionMode, MiniSecretKey};
 use sha2::Sha256;
 use unicode_normalization::UnicodeNormalization;
 use zeroize::{Zeroize, Zeroizing};
+
+/// BLAKE2b with a 32-byte output, Substrate's `blake2_256`.
+type Blake2b256 = Blake2b<U32>;
 
 /// The BIP-32 hardened offset.
 const HARDENED_OFFSET: u32 = 0x8000_0000;
@@ -66,37 +75,141 @@ impl HybridSuite {
     }
 }
 
-/// The 32-byte post-quantum seed of `suite`'s key at
-/// `m / 0x514E' / suite.pq_algorithm()' / 20049' / account' / index'`.
-///
-/// # Errors
-///
-/// [`Error::HdIndexOutOfRange`] when `account` or `index` is `2^31` or more,
-/// checked before the PBKDF2 work. [`Error::InvalidMnemonic`] when the phrase
-/// is not a valid English BIP-39 mnemonic.
-pub fn pq_seed(
-    suite: HybridSuite,
-    phrase: &str,
-    passphrase: &str,
-    account: u32,
-    index: u32,
-) -> Result<Zeroizing<[u8; 32]>> {
-    check_levels(account, index)?;
-    let seed = bip39_seed(phrase, passphrase)?;
-    Ok(quip_leaf(&*seed, suite.pq_algorithm(), account, index))
-}
+/// Length of the BIP-39 root seed, in bytes.
+pub const ROOT_SEED_LEN: usize = 64;
 
-/// The 32-byte classical seed that polkadot.js `mnemonicToMiniSecret` and
-/// `subkey` derive from `phrase`: PBKDF2-HMAC-SHA512 over the phrase's
-/// entropy, salted with `"mnemonic" || password`, first 32 bytes. Both
-/// sr25519 and ed25519 keys use it. `password` is not normalized, as in
-/// Substrate.
+/// The 64-byte BIP-39 root seed of `phrase` and `passphrase`:
+/// PBKDF2-HMAC-SHA512 over the NFKD phrase text, salted with
+/// `"mnemonic" || NFKD(passphrase)`, 2048 rounds, as `@scure/bip39`
+/// computes it for `hd.ts`.
+///
+/// The root is not a key. Derive leaves from it with [`pq_seed`] and
+/// [`ed25519_bip44_seed`]. Whoever holds it can derive every leaf.
 ///
 /// # Errors
 ///
 /// [`Error::InvalidMnemonic`] when the phrase is not a valid English BIP-39
 /// mnemonic.
-pub fn substrate_seed(phrase: &str, password: &str) -> Result<Zeroizing<[u8; 32]>> {
+pub fn bip39_root_seed_from_mnemonic(
+    phrase: &str,
+    passphrase: &str,
+) -> Result<Zeroizing<[u8; ROOT_SEED_LEN]>> {
+    let (phrase, _) = parse(phrase)?;
+    let passphrase = nfkd_wiped(passphrase);
+    let mut seed = Zeroizing::new([0u8; ROOT_SEED_LEN]);
+    pbkdf2_hmac_sha512(
+        phrase.as_bytes(),
+        &[b"mnemonic", passphrase.as_bytes()],
+        PBKDF2_ROUNDS,
+        &mut seed,
+    );
+    Ok(seed)
+}
+
+/// The 32-byte post-quantum seed of `suite`'s key at
+/// `m / 0x514E' / suite.pq_algorithm()' / 20049' / account' / index'` of
+/// `root`.
+///
+/// # Errors
+///
+/// [`Error::HdIndexOutOfRange`] when `account` or `index` is `2^31` or more.
+pub fn pq_seed(
+    root: &[u8; ROOT_SEED_LEN],
+    suite: HybridSuite,
+    account: u32,
+    index: u32,
+) -> Result<Zeroizing<[u8; 32]>> {
+    check_levels(account, index)?;
+    Ok(quip_leaf(root, suite.pq_algorithm(), account, index))
+}
+
+/// The 32-byte ed25519 seed at the BIP-44 path
+/// `m/44'/354'/account'/0'/index'` of `root`, with BIP32-Ed25519 child keys,
+/// as Ledger, Talisman and polkadot.js `hdLedger` derive it. Wallets that use
+/// SLIP-10 for ed25519 derive a different key at the same path. It is an
+/// ed25519 seed: an sr25519 key from it matches no wallet account.
+///
+/// # Errors
+///
+/// [`Error::HdIndexOutOfRange`] when `account` or `index` is `2^31` or more.
+pub fn ed25519_bip44_seed(
+    root: &[u8; ROOT_SEED_LEN],
+    account: u32,
+    index: u32,
+) -> Result<Zeroizing<[u8; 32]>> {
+    check_levels(account, index)?;
+    let mut node = bip32_ed25519_master(root);
+    for level in [44, POLKADOT_COIN, account, 0, index] {
+        bip32_ed25519_child(&mut node, level + HARDENED_OFFSET);
+    }
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(&node[..32]);
+    Ok(out)
+}
+
+/// The 32-byte sr25519 seed of the Substrate secret URI
+/// `phrase` + `path` + `///password`, as `subkey`, polkadot.js and Talisman
+/// derive it: the mini-secret from the phrase's entropy, then schnorrkel
+/// hard derivation for each `//` junction. `path` is empty for the root
+/// account, or hard junctions such as `//0`, `//polkadot` or
+/// `//polkadot//0`.
+///
+/// # Errors
+///
+/// [`Error::InvalidMnemonic`] when the phrase is not a valid English BIP-39
+/// mnemonic. [`Error::InvalidDerivationPath`] for a soft (`/`) junction, a
+/// `///` password, an empty or `0x` junction, or a number above `u64::MAX`.
+pub fn substrate_sr25519_seed(
+    phrase: &str,
+    password: &str,
+    path: &str,
+) -> Result<Zeroizing<[u8; 32]>> {
+    let codes = chain_codes(path)?;
+    let mut seed = mini_secret(phrase, password)?;
+    for code in &codes {
+        let mut mini = MiniSecretKey::from_bytes(&seed[..]).map_err(|_| Error::ComponentFailure)?;
+        let mut secret = mini.expand(ExpansionMode::Ed25519);
+        mini.zeroize();
+        let (mut child, _) = secret.hard_derive_mini_secret_key(Some(ChainCode(*code)), b"");
+        secret.zeroize();
+        seed.copy_from_slice(child.as_bytes());
+        child.zeroize();
+    }
+    Ok(seed)
+}
+
+/// The 32-byte ed25519 seed of the Substrate secret URI
+/// `phrase` + `path` + `///password`, as `subkey`, polkadot.js and Talisman
+/// derive it: the mini-secret from the phrase's entropy, then
+/// `blake2_256(SCALE("Ed25519HDKD") || seed || chain code)` for each `//`
+/// junction. `path` is as in [`substrate_sr25519_seed`].
+///
+/// # Errors
+///
+/// As [`substrate_sr25519_seed`].
+pub fn substrate_ed25519_seed(
+    phrase: &str,
+    password: &str,
+    path: &str,
+) -> Result<Zeroizing<[u8; 32]>> {
+    let codes = chain_codes(path)?;
+    let mut seed = mini_secret(phrase, password)?;
+    for code in &codes {
+        let mut hash = Blake2b256::new();
+        // SCALE encoding of the string: a compact length, then the bytes.
+        hash.update([(ED25519_HDKD.len() as u8) << 2]);
+        hash.update(ED25519_HDKD);
+        hash.update(&seed[..]);
+        hash.update(code);
+        seed.copy_from_slice(&hash.finalize());
+    }
+    Ok(seed)
+}
+
+/// The Substrate mini-secret: PBKDF2-HMAC-SHA512 over the phrase's entropy,
+/// salted with `"mnemonic" || password`, first 32 bytes. `password` is not
+/// normalized, as in Substrate.
+fn mini_secret(phrase: &str, password: &str) -> Result<Zeroizing<[u8; 32]>> {
     let (_, mnemonic) = parse(phrase)?;
     let (mut entropy, len) = mnemonic.to_entropy_array();
     let mut seed = Zeroizing::new([0u8; 64]);
@@ -112,33 +225,58 @@ pub fn substrate_seed(phrase: &str, password: &str) -> Result<Zeroizing<[u8; 32]
     Ok(out)
 }
 
-/// The 32-byte ed25519 seed at the BIP-44 path
-/// `m/44'/354'/account'/0'/index'` of the standard BIP-39 seed, with
-/// BIP32-Ed25519 child keys, as Ledger, Talisman and polkadot.js `hdLedger`
-/// derive it. Wallets that use SLIP-10 for ed25519 derive a different key at
-/// the same path. It is an ed25519 seed: an sr25519 key from it matches no
-/// wallet account.
-///
-/// # Errors
-///
-/// [`Error::HdIndexOutOfRange`] when `account` or `index` is `2^31` or more,
-/// checked before the PBKDF2 work. [`Error::InvalidMnemonic`] when the phrase
-/// is not a valid English BIP-39 mnemonic.
-pub fn ed25519_bip44_seed(
-    phrase: &str,
-    passphrase: &str,
-    account: u32,
-    index: u32,
-) -> Result<Zeroizing<[u8; 32]>> {
-    check_levels(account, index)?;
-    let seed = bip39_seed(phrase, passphrase)?;
-    let mut node = bip32_ed25519_master(&*seed);
-    for level in [44, POLKADOT_COIN, account, 0, index] {
-        bip32_ed25519_child(&mut node, level + HARDENED_OFFSET);
+/// The domain string of Substrate's ed25519 hard derivation.
+const ED25519_HDKD: &[u8] = b"Ed25519HDKD";
+
+/// The 32-byte chain codes of a hard-only Substrate path, as `sp-core`'s
+/// `DeriveJunction` encodes them: a decimal number as a little-endian `u64`,
+/// any other name as its SCALE encoding, hashed with BLAKE2b-256 when longer
+/// than 32 bytes. polkadot.js reads a `0x` name as hex where `sp-core` reads
+/// it as text, so the two derive different keys and such a name is refused.
+/// So is a number above `u64::MAX`, which polkadot.js reads as a number and
+/// `sp-core` as text.
+fn chain_codes(path: &str) -> Result<Vec<[u8; 32]>> {
+    if path.is_empty() {
+        return Ok(Vec::new());
     }
-    let mut out = Zeroizing::new([0u8; 32]);
-    out.copy_from_slice(&node[..32]);
-    Ok(out)
+    let rest = path
+        .strip_prefix("//")
+        .ok_or(Error::InvalidDerivationPath)?;
+    rest.split("//")
+        .map(|junction| {
+            if junction.is_empty() || junction.contains('/') || junction.starts_with("0x") {
+                return Err(Error::InvalidDerivationPath);
+            }
+            let mut code = [0u8; 32];
+            if junction.bytes().all(|b| b.is_ascii_digit()) {
+                let n: u64 = junction.parse().map_err(|_| Error::InvalidDerivationPath)?;
+                code[..8].copy_from_slice(&n.to_le_bytes());
+                return Ok(code);
+            }
+            let mut encoded = Vec::with_capacity(junction.len() + 4);
+            scale_compact_len(junction.len(), &mut encoded);
+            encoded.extend_from_slice(junction.as_bytes());
+            if encoded.len() > code.len() {
+                code.copy_from_slice(&Blake2b256::digest(&encoded));
+            } else {
+                code[..encoded.len()].copy_from_slice(&encoded);
+            }
+            Ok(code)
+        })
+        .collect()
+}
+
+/// SCALE compact encoding of a length.
+fn scale_compact_len(len: usize, out: &mut Vec<u8>) {
+    // Lengths of a junction name fit the one-, two- and four-byte modes.
+    let n = len as u32;
+    if n < 1 << 6 {
+        out.push((n << 2) as u8);
+    } else if n < 1 << 14 {
+        out.extend_from_slice(&((n << 2) as u16 | 0b01).to_le_bytes());
+    } else {
+        out.extend_from_slice(&((n << 2) | 0b10).to_le_bytes());
+    }
 }
 
 fn check_levels(account: u32, index: u32) -> Result<()> {
@@ -278,24 +416,6 @@ fn parse(phrase: &str) -> Result<(Zeroizing<String>, bip39::Mnemonic)> {
     Ok((phrase, mnemonic))
 }
 
-/// The standard BIP-39 seed, as `@scure/bip39` computes it for `hd.ts`.
-///
-/// Every copy of the phrase and the passphrase made here, the PBKDF2 HMAC
-/// states and the intermediate blocks are wiped. DESIGN.md lists the copies
-/// that dependencies keep.
-fn bip39_seed(phrase: &str, passphrase: &str) -> Result<Zeroizing<[u8; 64]>> {
-    let (phrase, _) = parse(phrase)?;
-    let passphrase = nfkd_wiped(passphrase);
-    let mut seed = Zeroizing::new([0u8; 64]);
-    pbkdf2_hmac_sha512(
-        phrase.as_bytes(),
-        &[b"mnemonic", passphrase.as_bytes()],
-        PBKDF2_ROUNDS,
-        &mut seed,
-    );
-    Ok(seed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,6 +424,10 @@ mod tests {
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn root(phrase: &str, passphrase: &str) -> Zeroizing<[u8; ROOT_SEED_LEN]> {
+        bip39_root_seed_from_mnemonic(phrase, passphrase).expect("valid phrase")
     }
 
     const LEGAL: &str =
@@ -333,14 +457,19 @@ mod tests {
         );
     }
 
-    /// `hd.test.ts`: "matches the reference BIP-39 vector (Trezor vector 1)".
+    /// `hd.test.ts`: "matches the reference BIP-39 vector (Trezor vector 1)",
+    /// and the root polkadot.js `mnemonicToLegacySeed(.., 64)` gives.
     #[test]
-    fn the_trezor_bip39_vector_reproduces() {
+    fn root_seeds_match_the_reference_vectors() {
         let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon \
                       abandon abandon abandon about";
         assert_eq!(
-            hex(&*bip39_seed(phrase, "TREZOR").expect("valid phrase")),
+            hex(&*root(phrase, "TREZOR")),
             "c55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e53495531f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04"
+        );
+        assert_eq!(
+            hex(&*root(LEGAL, "")),
+            "878386efb78845b3355bd15ea4d39ef97d179cb712b77d5c12b6be415fffeffe5f377ba02bf3f8544ab800b955e51fbff09828f682052a20faa6addbbddfb096"
         );
     }
 
@@ -406,19 +535,36 @@ mod tests {
             ),
         ];
         for (suite, phrase, passphrase, account, index, want) in kats {
-            let seed = pq_seed(suite, phrase, passphrase, account, index).expect("valid");
+            let seed = pq_seed(&root(phrase, passphrase), suite, account, index).expect("valid");
             assert_eq!(hex(&*seed), want, "{suite:?} {account}/{index}");
         }
     }
 
-    /// polkadot.js 14.0.3 `mnemonicToMiniSecret`, and the public keys of
-    /// `sr25519PairFromSeed` and `ed25519PairFromSeed` on it. The seeds are
+    fn sr25519_public(seed: &[u8; 32]) -> String {
+        let pq = [7u8; 32];
+        let mut sk = [0u8; <crate::SrMl44 as Suite>::SECRET_KEY_LEN];
+        let mut pk = [0u8; <crate::SrMl44 as Suite>::PUBLIC_KEY_LEN];
+        composite::keypair_from_component_seeds::<crate::SrMl44>(seed, &pq, &mut sk, &mut pk)
+            .expect("keygen");
+        hex(&pk[..32])
+    }
+
+    fn ed25519_public(seed: &[u8; 32]) -> String {
+        let mut sk = [0u8; 64];
+        let mut pk = [0u8; 32];
+        crate::classical::Ed25519::derive(seed, &mut sk, &mut pk).expect("ed25519");
+        hex(&pk)
+    }
+
+    /// polkadot.js 14.0.3: `mnemonicToMiniSecret`, then `keyFromPath` on
+    /// `sr25519PairFromSeed` and `ed25519PairFromSeed`. The root seeds are
     /// also the chain's existing golden vectors.
     #[test]
     fn substrate_seeds_and_keys_match_polkadot_js() {
         let kats = [
             (
                 BOTTOM,
+                "",
                 "",
                 "fac7959dbfe72f052e5a0c3c8d6530f202b02fd8f9f5ca3580ec8deb7797479e",
                 "46ebddef8cd9bb167dc30878d7113b7e168e6f0646beffd77d69d39bad76b47a",
@@ -427,43 +573,98 @@ mod tests {
             (
                 BOTTOM,
                 "hunter2",
+                "",
                 "87c2da7b75b1caac6e5f78b4c979ac67e1aec40ce0210453fd54046b56aa6810",
                 "3e42df60803eedb25adb98ba149416c587527ffacec753fea4be20563c62e631",
                 "018ab16df99d9d2d3b202b7540a4a31a856041d8e26b28dc700f00dec2c7ef56",
             ),
             (
+                VOID,
+                "",
+                "",
+                "7316d66bc0ad15affde3eee7903fdbd893f5089961c9cd53144bc4b3f16e965b",
+                "0c4c666bdae258d7e45b7fe632777ecc25ba906140282ceeb0c204dc1de94d5a",
+                "840c22f5f93e1fec1520eea7c4ee8b387697b9e95d557549458767c77e73d5b6",
+            ),
+            (
                 LEGAL,
+                "",
                 "",
                 "6fa2796b0071cac425d8a7851038318c2c37dcebfe4bae73197ce93e75909bd2",
                 "625e25364c7b68e0a83065ccb40afed43f8fe933e669b24f3d69a57eddb3b715",
                 "7b4344ead732d6beeeded95d39e330ef0c16ae806046b296737dababb8a0b80d",
             ),
             (
-                VOID,
+                LEGAL,
                 "",
-                "7316d66bc0ad15affde3eee7903fdbd893f5089961c9cd53144bc4b3f16e965b",
-                "0c4c666bdae258d7e45b7fe632777ecc25ba906140282ceeb0c204dc1de94d5a",
-                "840c22f5f93e1fec1520eea7c4ee8b387697b9e95d557549458767c77e73d5b6",
+                "//0",
+                "629537675735ea30c17cb1ad79e7acce24e0a48b28c86eb0ce0cbf5da09e0fd5",
+                "2621d61eb7dc578366e21f197a343b49dfeb4c0aade440c014f67ead72ce642c",
+                "5911985f04152e64641cd5e21600597bb3cd02794dbe98de5e57af7d6448b0ab",
+            ),
+            (
+                LEGAL,
+                "",
+                "//1",
+                "eb733bad3bd0ec5ee6eb5c189667668783471e55c25eee826e89c76841f27e04",
+                "bc6bf9cdfc96de1f25b76dbe2fb2a53d8ad87dca35dc52dede8e1f0e69be6b45",
+                "6a61faf29e8c01903d24fe8dad244472ea79061b6f1becff574f6b5130dba043",
+            ),
+            (
+                LEGAL,
+                "",
+                "//42",
+                "7b6e07ee2c0595aa1ac37ecd97d96cf376ac7981a9de14dc21bfac3b2698d9b5",
+                "b60a24437369156b0dfd3c326ec04add7920ca12ebf7b6eec0b13137e6bcf136",
+                "e6073b1f9c1e5387d9e5e7fdb3b9c689e19671521e2321e496f3cadc197f92fc",
+            ),
+            (
+                LEGAL,
+                "",
+                "//016",
+                "abf918a3d92d4e840b6c4c00ab0d1da3fac03c1ed54c066cb5763d557b4abb1c",
+                "1639a91bcc12f0f6a5715a86c38bd57f1ad3355ac38085e06afd77d664f0463a",
+                "645d82ac7387d90423f7cbe3dba522b122411e03fa13e4739ddb6d869b860aea",
+            ),
+            (
+                LEGAL,
+                "",
+                "//polkadot",
+                "4bd06ff77dccd6aea0913fb4de93f5f2155930b650c32c5ec6ff9f3b9665f030",
+                "269412acb6a9f2717946ed02414efc22459c69ff1a24979bcacb00448e6b3e57",
+                "8d2dc3936bdef08f00b229b457c08d6161cd5789605d0d45ecfd0d04695d3938",
+            ),
+            (
+                LEGAL,
+                "",
+                "//polkadot//0",
+                "6bb6c89c43244b2f94e4b770f8ea1df6174053293cb699b1f8e6ef9aebf85a51",
+                "3ac5824742b8859186cccd3016b63168aa2903e955257723bede565f9935db1a",
+                "03d1d7d36f88830cd03c0a7c53651b46299b4aef0f8a40cfcd2b1bef424ac657",
+            ),
+            (
+                LEGAL,
+                "",
+                "//this-junction-name-is-longer-than-thirty-two-bytes",
+                "17d3b40294ddb130bffb1df93c0a5cfb314f0ec415730bf14ec3fd4b10029f52",
+                "344c23827c7bea5eac5ef37d4d199c332580ca446efd184e2259d8c16b96843f",
+                "5f147426a94639c4c891328237c02cdaac3c8b67a3c2ca0594da20373b30d639",
+            ),
+            (
+                BOTTOM,
+                "hunter2",
+                "//0",
+                "c5123c3d695f81cc74e27f473eb244cca4d43fce5c731bd05201ffe028c0a09e",
+                "22ae8668099efcf054240e3652e674869a4b12fd7ae0ac6f4e61885ea16ea914",
+                "50d0746c489eb47f6bc781b143c7cde93bdcfbe1b92dcccc576af2d6ab495104",
             ),
         ];
-        for (phrase, password, seed, sr_pk, ed_pk) in kats {
-            let classical = substrate_seed(phrase, password).expect("valid");
-            assert_eq!(hex(&*classical), seed);
-            let pq = [7u8; 32];
-            let mut sk = [0u8; <crate::SrMl44 as Suite>::SECRET_KEY_LEN];
-            let mut pk = [0u8; <crate::SrMl44 as Suite>::PUBLIC_KEY_LEN];
-            composite::keypair_from_component_seeds::<crate::SrMl44>(
-                &classical, &pq, &mut sk, &mut pk,
-            )
-            .expect("keygen");
-            assert_eq!(hex(&pk[..32]), sr_pk);
-            let mut sk = [0u8; <crate::EdMl44 as Suite>::SECRET_KEY_LEN];
-            let mut pk = [0u8; <crate::EdMl44 as Suite>::PUBLIC_KEY_LEN];
-            composite::keypair_from_component_seeds::<crate::EdMl44>(
-                &classical, &pq, &mut sk, &mut pk,
-            )
-            .expect("keygen");
-            assert_eq!(hex(&pk[..32]), ed_pk);
+        for (phrase, password, path, ed_seed, sr_pk, ed_pk) in kats {
+            let ed = substrate_ed25519_seed(phrase, password, path).expect("valid");
+            assert_eq!(hex(&*ed), ed_seed, "{path}");
+            assert_eq!(ed25519_public(&ed), ed_pk, "{path}");
+            let sr = substrate_sr25519_seed(phrase, password, path).expect("valid");
+            assert_eq!(sr25519_public(&sr), sr_pk, "{path}");
         }
     }
 
@@ -514,22 +715,20 @@ mod tests {
             ),
         ];
         for (phrase, passphrase, account, index, seed, ed_pk) in kats {
-            let classical = ed25519_bip44_seed(phrase, passphrase, account, index).expect("valid");
+            let classical =
+                ed25519_bip44_seed(&root(phrase, passphrase), account, index).expect("valid");
             assert_eq!(hex(&*classical), seed, "{account}/{index}");
-            let mut sk = [0u8; 64];
-            let mut pk = [0u8; 32];
-            crate::classical::Ed25519::derive(&classical, &mut sk, &mut pk).expect("ed25519");
-            assert_eq!(hex(&pk), ed_pk);
+            assert_eq!(ed25519_public(&classical), ed_pk);
         }
     }
 
-    /// Each half's seed is independent of the other: a keypair from the
-    /// component seeds carries the Substrate classical key and the QUIP HD
-    /// post-quantum key unchanged, and differs from the raw-seed HKDF split.
+    /// A keypair from the component seeds carries the Substrate classical key
+    /// and the QUIP HD post-quantum key unchanged, and differs from the
+    /// raw-seed HKDF split.
     #[test]
     fn component_keygen_keeps_the_halves_separate() {
-        let classical = substrate_seed(LEGAL, "").expect("valid");
-        let pq = pq_seed(HybridSuite::SrFn512, LEGAL, "", 0, 0).expect("valid");
+        let classical = substrate_sr25519_seed(LEGAL, "", "").expect("valid");
+        let pq = pq_seed(&root(LEGAL, ""), HybridSuite::SrFn512, 0, 0).expect("valid");
         let mut sk = [0u8; <crate::SrFn512 as crate::suite::DeltaSuite>::SECRET_KEY_LEN];
         let mut pk = [0u8; <crate::SrFn512 as crate::suite::DeltaSuite>::PUBLIC_KEY_LEN];
         composite_delta::keypair_from_component_seeds::<crate::SrFn512>(
@@ -568,52 +767,66 @@ mod tests {
     /// words, U+0085 does not.
     #[test]
     fn inputs_normalize_as_hd_ts_does() {
-        let leaf = |phrase: &str, passphrase: &str| {
-            pq_seed(HybridSuite::SrFn512, phrase, passphrase, 0, 0).map(|l| *l)
-        };
-        let want = leaf(BOTTOM, "").expect("valid");
+        let want = *root(BOTTOM, "");
         for phrase in [
             BOTTOM.replace("fit", "\u{fb01}t"),
             BOTTOM.replace("walk", "\u{ff57}\u{ff41}\u{ff4c}\u{ff4b}"),
             format!("\u{feff} {}\n", BOTTOM.replacen(' ', "\u{a0}\u{3000}", 1)),
         ] {
-            assert_eq!(leaf(&phrase, ""), Ok(want));
+            assert_eq!(*root(&phrase, ""), want);
         }
-        assert_eq!(leaf(LEGAL, "caf\u{e9}"), leaf(LEGAL, "cafe\u{301}"));
+        assert_eq!(*root(LEGAL, "caf\u{e9}"), *root(LEGAL, "cafe\u{301}"));
         assert_eq!(
-            leaf(&BOTTOM.replacen(' ', "\u{85}", 1), ""),
-            Err(Error::InvalidMnemonic)
+            bip39_root_seed_from_mnemonic(&BOTTOM.replacen(' ', "\u{85}", 1), "").err(),
+            Some(Error::InvalidMnemonic)
         );
     }
 
     #[test]
-    fn bad_phrases_and_levels_are_refused() {
+    fn bad_phrases_levels_and_paths_are_refused() {
         for phrase in [
             "legal winner",
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
             "legal winner thank year wave sausage worth useful legal winner thank yelow",
         ] {
-            assert_eq!(
-                pq_seed(HybridSuite::SrFn512, phrase, "", 0, 0).err(),
-                Some(Error::InvalidMnemonic)
-            );
-            assert_eq!(substrate_seed(phrase, "").err(), Some(Error::InvalidMnemonic));
-            assert_eq!(ed25519_bip44_seed(phrase, "", 0, 0).err(), Some(Error::InvalidMnemonic));
+            assert_eq!(bip39_root_seed_from_mnemonic(phrase, "").err(), Some(Error::InvalidMnemonic));
+            assert_eq!(substrate_sr25519_seed(phrase, "", "").err(), Some(Error::InvalidMnemonic));
+            assert_eq!(substrate_ed25519_seed(phrase, "", "").err(), Some(Error::InvalidMnemonic));
         }
-        // The level is reported even for an invalid phrase, so the range
-        // check runs before the PBKDF2 work.
+        let root = root(LEGAL, "");
         for (account, index) in [(HARDENED_OFFSET, 0), (0, HARDENED_OFFSET)] {
             let want = Some(Error::HdIndexOutOfRange {
                 index: HARDENED_OFFSET,
             });
             assert_eq!(
-                pq_seed(HybridSuite::EdMl44, "legal winner", "", account, index).err(),
+                pq_seed(&root, HybridSuite::EdMl44, account, index).err(),
                 want
+            );
+            assert_eq!(ed25519_bip44_seed(&root, account, index).err(), want);
+        }
+        // Checked before the PBKDF2 work, so an invalid phrase reports the path.
+        for path in [
+            "/0",
+            "//0/1",
+            "///pw",
+            "//0///pw",
+            "//",
+            "//0//",
+            "0",
+            "//0x10",
+            "//18446744073709551616",
+        ] {
+            assert_eq!(
+                substrate_sr25519_seed("legal winner", "", path).err(),
+                Some(Error::InvalidDerivationPath),
+                "{path}"
             );
             assert_eq!(
-                ed25519_bip44_seed("legal winner", "", account, index).err(),
-                want
+                substrate_ed25519_seed("legal winner", "", path).err(),
+                Some(Error::InvalidDerivationPath),
+                "{path}"
             );
         }
+        assert!(substrate_sr25519_seed(LEGAL, "", "//18446744073709551615").is_ok());
     }
 }

@@ -36,6 +36,9 @@ bip39 = { version = "2.2", default-features = false, optional = true, features =
 # normalizes into a `String` it never wipes. The version is the one that
 # `bip39`'s optional NFKD dependency resolved to.
 unicode-normalization = { version = "0.1.26", default-features = false, optional = true }
+# BLAKE2b-256 for Substrate hard junctions in `mnemonic`: the ed25519 HDKD
+# step and long junction names. The 0.10 line shares `digest` 0.10 with `sha2`.
+blake2 = { version = "0.10.6", default-features = false, optional = true }
 # HMAC-SHA256 for the BIP32-Ed25519 root chain code. Already in the tree through
 # `hkdf`.
 hmac = { version = "0.12", default-features = false, optional = true }
@@ -93,7 +96,14 @@ alloc = []
 # the passphrase, so this feature pulls in `bip39` and
 # `unicode-normalization`. Verifier and `no_std` builds that never see a
 # phrase turn default features off.
-mnemonic = ["alloc", "dep:bip39", "dep:unicode-normalization", "dep:hmac", "zeroize/alloc"]
+mnemonic = [
+    "alloc",
+    "dep:bip39",
+    "dep:blake2",
+    "dep:unicode-normalization",
+    "dep:hmac",
+    "zeroize/alloc",
+]
 # ED-SH/SR-SH stateful hash-based suites, on by default. This is the friendly
 # on-switch: it selects the 256s profile. To use another profile, disable
 # default features and name it (each profile turns the suites on by itself).

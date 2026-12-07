@@ -256,6 +256,24 @@ export class VrfKey {
 export function adoptKey(journal: any, identity: Uint8Array): void;
 
 /**
+ * The 64-byte BIP-39 root seed of a recovery phrase. It is not a key: pass
+ * it to `pqSeed` and `ed25519Bip44Seed`.
+ *
+ * # Secret copies
+ *
+ * `phrase`, `passphrase` and the seed buffer are wiped on every path. This
+ * function cannot reach the JavaScript strings, the returned `Uint8Array`,
+ * or the partial copy that wasm-bindgen's `passStringToWasm0` can leave in
+ * linear memory when it reallocates for non-ASCII input. The same holds for
+ * `substrateSr25519Seed` and `substrateEd25519Seed`.
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic.
+ */
+export function bip39RootSeedFromMnemonic(phrase: string, passphrase?: string | null): Uint8Array;
+
+/**
  * Derive a hard-junction child master seed.
  *
  * # The re-keygen hazard
@@ -313,14 +331,15 @@ export function deriveVrfStatelessKey(suite: string, master: Uint8Array): any;
 
 /**
  * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of
- * the BIP-39 seed: the same ed25519 account as Ledger and Talisman. `account` and `index` default to 0.
+ * `root`: the same ed25519 account as Ledger and Talisman. `account` and
+ * `index` default to 0.
  *
  * # Errors
  *
- * A JavaScript `Error` if `account` or `index` is not an integer in
- * `[0, 2^31)`, or if `phrase` is not a valid English BIP39 mnemonic.
+ * A JavaScript `Error` if `root` is not 64 bytes, or if `account` or
+ * `index` is not an integer in `[0, 2^31)`.
  */
-export function ed25519Bip44Seed(phrase: string, passphrase?: string | null, account?: number | null, index?: number | null): Uint8Array;
+export function ed25519Bip44Seed(root: Uint8Array, account?: number | null, index?: number | null): Uint8Array;
 
 /**
  * The 32-byte identity of the key `public_key` describes, for a stateful
@@ -357,7 +376,8 @@ export function keyIdentityFromSecretKey(suite: string, secret_key: Uint8Array):
 
 /**
  * Derive a keypair for `suite` from separately derived component seeds:
- * a 32-byte classical seed (`substrateSeed` or `ed25519Bip44Seed`) and a 32-byte
+ * a 32-byte classical seed (`substrateSr25519Seed`, `substrateEd25519Seed` or
+ * `ed25519Bip44Seed`) and a 32-byte
  * post-quantum seed (`pqSeed`).
  *
  * # Errors
@@ -402,29 +422,20 @@ export function keygenFromSeed(suite: string, seed: Uint8Array): KeyPair;
 export function keygenStatefulFromSeed(suite: string, seed: Uint8Array, max_stateful_signatures: number): KeyPair;
 
 /**
- * The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
- * QUIP HD v1 (DESIGN.md, "Mnemonic derivation"). Pass it with a classical
- * seed from `substrateSeed` or `ed25519Bip44Seed` to `keygenFromComponentSeeds`
- * with the same suite. `account` and `index` default to 0. They are
- * JavaScript numbers, because a wasm-bindgen `u32` would silently wrap a
- * negative or oversized number into another account.
- *
- * # Secret copies
- *
- * `phrase`, `passphrase` and the seed buffer are wiped on every path. This
- * function cannot reach the JavaScript strings, the returned `Uint8Array`,
- * or the partial copy that wasm-bindgen's `passStringToWasm0` can leave in
- * linear memory when it reallocates for non-ASCII input. The same holds for
- * `substrateSeed` and `ed25519Bip44Seed`.
+ * The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and
+ * `index` of `root` (DESIGN.md, "Mnemonic derivation"). Pass it with a
+ * classical seed to `keygenFromComponentSeeds` with the same suite.
+ * `account` and `index` default to 0. They are JavaScript numbers, because
+ * a wasm-bindgen `u32` would silently wrap a negative or oversized number
+ * into another account.
  *
  * # Errors
  *
  * A JavaScript `Error` if `suite` is not a suite name, or is ED-SH or
- * SR-SH ("this entry point does not accept this suite"), if `account` or
- * `index` is not an integer in `[0, 2^31)`, or if `phrase` is not a valid
- * English BIP39 mnemonic.
+ * SR-SH ("this entry point does not accept this suite"), if `root` is not
+ * 64 bytes, or if `account` or `index` is not an integer in `[0, 2^31)`.
  */
-export function pqSeed(suite: string, phrase: string, passphrase?: string | null, account?: number | null, index?: number | null): Uint8Array;
+export function pqSeed(suite: string, root: Uint8Array, account?: number | null, index?: number | null): Uint8Array;
 
 /**
  * The SHRINCS profile this build links against, for example
@@ -595,14 +606,26 @@ export function signatureLen(suite: string): number;
 export function storedPublicKeyLen(suite: string): number;
 
 /**
- * The classical seed that polkadot.js and `subkey` derive from a BIP-39
- * recovery phrase: the same sr25519 or ed25519 account as those wallets.
+ * The ed25519 seed of the Substrate secret URI `phrase` + `path`.
+ * Otherwise as `substrateSr25519Seed`.
  *
  * # Errors
  *
- * A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic.
+ * As `substrateSr25519Seed`.
  */
-export function substrateSeed(phrase: string, password?: string | null): Uint8Array;
+export function substrateEd25519Seed(phrase: string, password?: string | null, path?: string | null): Uint8Array;
+
+/**
+ * The sr25519 seed of the Substrate secret URI `phrase` + `path`, as
+ * `subkey`, polkadot.js and Talisman derive it. `path` is empty or absent
+ * for the root account, or hard junctions such as `//0` or `//polkadot//0`.
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic,
+ * or if `path` is not hard junctions only.
+ */
+export function substrateSr25519Seed(phrase: string, password?: string | null, path?: string | null): Uint8Array;
 
 /**
  * Verify `sig` over `msg` under `ctx` for `suite`, against `public_key`.
@@ -826,17 +849,18 @@ export interface InitOutput {
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_start: () => void;
     readonly adoptKey: (a: any, b: number, c: number) => [number, number];
+    readonly bip39RootSeedFromMnemonic: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly deriveHardJunction: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly deriveHardJunctionPath: (a: number, b: number, c: any) => [number, number, number];
     readonly deriveVrfStatelessKey: (a: number, b: number, c: number, d: number) => [number, number, number];
-    readonly ed25519Bip44Seed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
+    readonly ed25519Bip44Seed: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly keyIdentity: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly keyIdentityFromSecretKey: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly keygenFromComponentSeeds: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly keygenFromSeed: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly keygenStatefulFromSeed: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly memory: WebAssembly.Memory;
-    readonly pqSeed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
+    readonly pqSeed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly profileName: () => [number, number];
     readonly publicKeyLen: (a: number, b: number) => [number, number, number];
     readonly secretKeyLen: (a: number, b: number) => [number, number, number];
@@ -851,7 +875,8 @@ export interface InitOutput {
     readonly statefulkey_signStateful: (a: number, b: any, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly statefulkey_signStateless: (a: number, b: any, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly storedPublicKeyLen: (a: number, b: number) => [number, number, number];
-    readonly substrateSeed: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly substrateEd25519Seed: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+    readonly substrateSr25519Seed: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly verify: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly verifyStateful: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly verifyStateless: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];

@@ -287,13 +287,16 @@ not per-slot leader election.
 
 ### Phrase and junction derivation
 
-Behind the default `mnemonic` feature, an English BIP-39 phrase derives each half
-of a key on its own path. `mnemonic::pq_seed` gives the post-quantum seed by QUIP
-HD v1. `mnemonic::substrate_seed` (polkadot.js and `subkey`) or
-`mnemonic::ed25519_bip44_seed` (BIP-44, as Ledger and Talisman) gives the classical seed, so
-the classical half is the same account those wallets hold.
-`keypair_from_component_seeds` takes one of each. DESIGN.md gives the
-derivations.
+Behind the default `mnemonic` feature, an English BIP-39 phrase derives each
+half of a key on its own path. `mnemonic::bip39_root_seed_from_mnemonic` gives
+the BIP-39 root. From it, `mnemonic::pq_seed` gives the post-quantum seed by
+QUIP HD v1, and `mnemonic::ed25519_bip44_seed` the BIP-44 classical seed that
+Ledger and Talisman use. `mnemonic::substrate_sr25519_seed` and
+`mnemonic::substrate_ed25519_seed` give the classical seed of a Substrate
+secret URI such as `phrase//0`, as polkadot.js and `subkey` do. The classical
+half is then the same account those wallets hold, and each `account`,
+`index` or `//` junction is a subwallet. `keypair_from_component_seeds` takes
+one classical and one post-quantum seed. DESIGN.md gives the derivations.
 
 `derive_hard_junction` derives a child master seed from a parent seed and a
 32-byte chain code, and both components are then re-derived from the child.

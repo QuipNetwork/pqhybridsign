@@ -465,7 +465,8 @@ pub fn keygen_from_seed(suite: &str, seed: Vec<u8>) -> Result<KeyPair, JsValue> 
 }
 
 /// Derive a keypair for `suite` from separately derived component seeds:
-/// a 32-byte classical seed (`substrateSeed` or `ed25519Bip44Seed`) and a 32-byte
+/// a 32-byte classical seed (`substrateSr25519Seed`, `substrateEd25519Seed` or
+/// `ed25519Bip44Seed`) and a 32-byte
 /// post-quantum seed (`pqSeed`).
 ///
 /// # Errors
@@ -1512,24 +1513,18 @@ impl StatefulKey {
 
 // ---- Master seed derivation: recovery phrases and hard junctions ----
 
-/// Wrap a 32-byte phrase seed in a `Uint8Array`, then wipe the Rust copy.
-fn seed_array(
-    derive: impl FnOnce(
-        &mut [u8; pqhybridsign_abi::MASTER_SEED_LEN],
-    ) -> Result<(), pqhybridsign_abi::AbiError>,
+/// Wrap an `N`-byte seed in a `Uint8Array`, then wipe the Rust copy.
+fn seed_array<const N: usize>(
+    derive: impl FnOnce(&mut [u8; N]) -> Result<(), pqhybridsign_abi::AbiError>,
 ) -> Result<Uint8Array, JsValue> {
-    let mut out = [0u8; pqhybridsign_abi::MASTER_SEED_LEN];
+    let mut out = [0u8; N];
     let value = derive(&mut out).map(|()| Uint8Array::from(&out[..]));
     out.zeroize();
     value.map_err(js_error)
 }
 
-/// The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
-/// QUIP HD v1 (DESIGN.md, "Mnemonic derivation"). Pass it with a classical
-/// seed from `substrateSeed` or `ed25519Bip44Seed` to `keygenFromComponentSeeds`
-/// with the same suite. `account` and `index` default to 0. They are
-/// JavaScript numbers, because a wasm-bindgen `u32` would silently wrap a
-/// negative or oversized number into another account.
+/// The 64-byte BIP-39 root seed of a recovery phrase. It is not a key: pass
+/// it to `pqSeed` and `ed25519Bip44Seed`.
 ///
 /// # Secret copies
 ///
@@ -1537,82 +1532,143 @@ fn seed_array(
 /// function cannot reach the JavaScript strings, the returned `Uint8Array`,
 /// or the partial copy that wasm-bindgen's `passStringToWasm0` can leave in
 /// linear memory when it reallocates for non-ASCII input. The same holds for
-/// `substrateSeed` and `ed25519Bip44Seed`.
+/// `substrateSr25519Seed` and `substrateEd25519Seed`.
 ///
 /// # Errors
 ///
-/// A JavaScript `Error` if `suite` is not a suite name, or is ED-SH or
-/// SR-SH ("this entry point does not accept this suite"), if `account` or
-/// `index` is not an integer in `[0, 2^31)`, or if `phrase` is not a valid
-/// English BIP39 mnemonic.
-#[wasm_bindgen(js_name = pqSeed)]
-pub fn pq_seed(
-    suite: &str,
+/// A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic.
+#[wasm_bindgen(js_name = bip39RootSeedFromMnemonic)]
+pub fn bip39_root_seed_from_mnemonic(
     phrase: String,
     passphrase: Option<String>,
-    account: Option<f64>,
-    index: Option<f64>,
 ) -> Result<Uint8Array, JsValue> {
     // First, before any `?`: every return path below then wipes the copies.
     let phrase = Zeroizing::new(phrase);
     let passphrase = passphrase.map(Zeroizing::new);
+    seed_array::<{ pqhybridsign_abi::ROOT_SEED_LEN }>(|out| {
+        pqhybridsign_abi::bip39_root_seed_from_mnemonic(
+            &phrase,
+            passphrase.as_deref().map(String::as_str),
+            out,
+        )
+    })
+}
+
+/// Copy a 64-byte root seed, then wipe the argument.
+fn root_seed(
+    mut root: Vec<u8>,
+) -> Result<Zeroizing<[u8; pqhybridsign_abi::ROOT_SEED_LEN]>, JsValue> {
+    let mut out = Zeroizing::new([0u8; pqhybridsign_abi::ROOT_SEED_LEN]);
+    let ok = root.len() == out.len();
+    if ok {
+        out.copy_from_slice(&root);
+    }
+    root.zeroize();
+    if ok {
+        Ok(out)
+    } else {
+        Err(js_error(pqhybridsign_abi::AbiError::BadLength))
+    }
+}
+
+/// The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and
+/// `index` of `root` (DESIGN.md, "Mnemonic derivation"). Pass it with a
+/// classical seed to `keygenFromComponentSeeds` with the same suite.
+/// `account` and `index` default to 0. They are JavaScript numbers, because
+/// a wasm-bindgen `u32` would silently wrap a negative or oversized number
+/// into another account.
+///
+/// # Errors
+///
+/// A JavaScript `Error` if `suite` is not a suite name, or is ED-SH or
+/// SR-SH ("this entry point does not accept this suite"), if `root` is not
+/// 64 bytes, or if `account` or `index` is not an integer in `[0, 2^31)`.
+#[wasm_bindgen(js_name = pqSeed)]
+pub fn pq_seed(
+    suite: &str,
+    root: Vec<u8>,
+    account: Option<f64>,
+    index: Option<f64>,
+) -> Result<Uint8Array, JsValue> {
+    let root = root_seed(root)?;
     // Every suite name parses; the ABI refuses ED-SH and SR-SH with its own
     // `WrongEntryPointForSuite` text ("this entry point does not accept this
     // suite"), not `stateless_suite`'s message about signing.
     let suite = any_suite(suite).map_err(js_error)?;
     let account = hd_level(account, "account")?;
     let index = hd_level(index, "index")?;
-    seed_array(|out| {
-        pqhybridsign_abi::pq_seed(
-            suite,
+    seed_array::<{ pqhybridsign_abi::MASTER_SEED_LEN }>(|out| {
+        pqhybridsign_abi::pq_seed(suite, &root, account, index, out)
+    })
+}
+
+/// The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of
+/// `root`: the same ed25519 account as Ledger and Talisman. `account` and
+/// `index` default to 0.
+///
+/// # Errors
+///
+/// A JavaScript `Error` if `root` is not 64 bytes, or if `account` or
+/// `index` is not an integer in `[0, 2^31)`.
+#[wasm_bindgen(js_name = ed25519Bip44Seed)]
+pub fn ed25519_bip44_seed(
+    root: Vec<u8>,
+    account: Option<f64>,
+    index: Option<f64>,
+) -> Result<Uint8Array, JsValue> {
+    let root = root_seed(root)?;
+    let account = hd_level(account, "account")?;
+    let index = hd_level(index, "index")?;
+    seed_array::<{ pqhybridsign_abi::MASTER_SEED_LEN }>(|out| {
+        pqhybridsign_abi::ed25519_bip44_seed(&root, account, index, out)
+    })
+}
+
+/// The sr25519 seed of the Substrate secret URI `phrase` + `path`, as
+/// `subkey`, polkadot.js and Talisman derive it. `path` is empty or absent
+/// for the root account, or hard junctions such as `//0` or `//polkadot//0`.
+///
+/// # Errors
+///
+/// A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic,
+/// or if `path` is not hard junctions only.
+#[wasm_bindgen(js_name = substrateSr25519Seed)]
+pub fn substrate_sr25519_seed(
+    phrase: String,
+    password: Option<String>,
+    path: Option<String>,
+) -> Result<Uint8Array, JsValue> {
+    let phrase = Zeroizing::new(phrase);
+    let password = password.map(Zeroizing::new);
+    seed_array::<{ pqhybridsign_abi::MASTER_SEED_LEN }>(|out| {
+        pqhybridsign_abi::substrate_sr25519_seed(
             &phrase,
-            passphrase.as_deref().map(String::as_str),
-            account,
-            index,
+            password.as_deref().map(String::as_str),
+            path.as_deref().unwrap_or(""),
             out,
         )
     })
 }
 
-/// The classical seed that polkadot.js and `subkey` derive from a BIP-39
-/// recovery phrase: the same sr25519 or ed25519 account as those wallets.
+/// The ed25519 seed of the Substrate secret URI `phrase` + `path`.
+/// Otherwise as `substrateSr25519Seed`.
 ///
 /// # Errors
 ///
-/// A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic.
-#[wasm_bindgen(js_name = substrateSeed)]
-pub fn substrate_seed(phrase: String, password: Option<String>) -> Result<Uint8Array, JsValue> {
-    let phrase = Zeroizing::new(phrase);
-    let password = password.map(Zeroizing::new);
-    seed_array(|out| {
-        pqhybridsign_abi::substrate_seed(&phrase, password.as_deref().map(String::as_str), out)
-    })
-}
-
-/// The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of
-/// the BIP-39 seed: the same ed25519 account as Ledger and Talisman. `account` and `index` default to 0.
-///
-/// # Errors
-///
-/// A JavaScript `Error` if `account` or `index` is not an integer in
-/// `[0, 2^31)`, or if `phrase` is not a valid English BIP39 mnemonic.
-#[wasm_bindgen(js_name = ed25519Bip44Seed)]
-pub fn ed25519_bip44_seed(
+/// As `substrateSr25519Seed`.
+#[wasm_bindgen(js_name = substrateEd25519Seed)]
+pub fn substrate_ed25519_seed(
     phrase: String,
-    passphrase: Option<String>,
-    account: Option<f64>,
-    index: Option<f64>,
+    password: Option<String>,
+    path: Option<String>,
 ) -> Result<Uint8Array, JsValue> {
     let phrase = Zeroizing::new(phrase);
-    let passphrase = passphrase.map(Zeroizing::new);
-    let account = hd_level(account, "account")?;
-    let index = hd_level(index, "index")?;
-    seed_array(|out| {
-        pqhybridsign_abi::ed25519_bip44_seed(
+    let password = password.map(Zeroizing::new);
+    seed_array::<{ pqhybridsign_abi::MASTER_SEED_LEN }>(|out| {
+        pqhybridsign_abi::substrate_ed25519_seed(
             &phrase,
-            passphrase.as_deref().map(String::as_str),
-            account,
-            index,
+            password.as_deref().map(String::as_str),
+            path.as_deref().unwrap_or(""),
             out,
         )
     })
