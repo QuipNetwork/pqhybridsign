@@ -278,16 +278,15 @@ where
     );
 }
 
-#[test]
-fn ed_sh_matches_the_golden_vector() {
-    let v: Vector = serde_json::from_str(include_str!("vectors/h5.json")).expect("parse");
-    assert_eq!(v.suite, "ED-SH");
-    check::<EdSh>(&v);
+/// Parse a checked-in vector and confirm it names `suite`.
+fn vector(json: &str, suite: &str) -> Vector {
+    let v: Vector = serde_json::from_str(json).expect("parse");
+    assert_eq!(v.suite, suite);
+    v
 }
 
 #[test]
-fn sr_sh_matches_the_golden_vector() {
-    let v: Vector = serde_json::from_str(include_str!("vectors/h6.json")).expect("parse");
-    assert_eq!(v.suite, "SR-SH");
-    check::<SrSh>(&v);
+fn stateful_suites_match_their_golden_vectors() {
+    check::<EdSh>(&vector(include_str!("vectors/h5.json"), "ED-SH"));
+    check::<SrSh>(&vector(include_str!("vectors/h6.json"), "SR-SH"));
 }

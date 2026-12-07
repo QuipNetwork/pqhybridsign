@@ -193,19 +193,11 @@ mod tests {
     }
 
     #[test]
-    fn different_nonce_changes_the_context() {
+    fn a_different_nonce_or_key_version_changes_the_context() {
         let m_prime = b"same message";
-        let a = to_action_context(m_prime, ZERO, ZERO);
-        let b = to_action_context(m_prime, NONZERO_NONCE, ZERO);
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn different_key_version_changes_the_context() {
-        let m_prime = b"same message";
-        let a = to_action_context(m_prime, ZERO, ZERO);
-        let b = to_action_context(m_prime, ZERO, NONZERO_KEY_VERSION);
-        assert_ne!(a, b);
+        let base = to_action_context(m_prime, ZERO, ZERO);
+        assert_ne!(base, to_action_context(m_prime, NONZERO_NONCE, ZERO));
+        assert_ne!(base, to_action_context(m_prime, ZERO, NONZERO_KEY_VERSION));
     }
 
     #[test]
@@ -225,24 +217,18 @@ mod tests {
     }
 
     #[test]
-    fn validation_rejects_zero_domain_separator() {
-        let mut ctx = to_action_context(b"any message", ZERO, ZERO);
-        ctx.domain_separator = ZERO;
-        assert!(!valid_action_context(&ctx));
-    }
-
-    #[test]
-    fn validation_rejects_zero_action_type() {
-        let mut ctx = to_action_context(b"any message", ZERO, ZERO);
-        ctx.action_type = ZERO;
-        assert!(!valid_action_context(&ctx));
-    }
-
-    #[test]
-    fn validation_rejects_zero_payload_hash() {
-        let mut ctx = to_action_context(b"any message", ZERO, ZERO);
-        ctx.payload_hash = ZERO;
-        assert!(!valid_action_context(&ctx));
+    fn validation_rejects_each_required_field_when_zero() {
+        type ClearField = fn(&mut ActionContext);
+        let clear: [(&str, ClearField); 3] = [
+            ("domain_separator", |ctx| ctx.domain_separator = ZERO),
+            ("action_type", |ctx| ctx.action_type = ZERO),
+            ("payload_hash", |ctx| ctx.payload_hash = ZERO),
+        ];
+        for (field, clear_field) in clear {
+            let mut ctx = to_action_context(b"any message", ZERO, ZERO);
+            clear_field(&mut ctx);
+            assert!(!valid_action_context(&ctx), "a zero {field} was accepted");
+        }
     }
 
     #[test]

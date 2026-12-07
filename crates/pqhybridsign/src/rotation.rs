@@ -1028,31 +1028,25 @@ mod tests {
 
     #[cfg(feature = "alloc")]
     #[test]
-    fn an_invalid_stateless_half_is_rejected_even_with_a_valid_classical_half() {
+    fn either_half_tampered_alone_is_rejected() {
         let (sk, pk) = stateful_composite::keygen::<FakeH>(&[3u8; 32], 1).expect("keygen");
         let p = payload_for(&pk);
         let ctx = b"chain";
         let mut sig = alloc::vec![0u8; rotation_signature_len::<FakeH>()];
         sign_rotation::<FakeH>(&sk, &mut MemoryStore::default(), ctx, &p, &mut sig)
             .expect("sign_rotation");
+        assert!(verify_rotation::<FakeH>(&pk, ctx, &p, &sig).is_some());
 
-        let last = sig.len() - 1;
-        sig[last] ^= 0x01;
-        assert!(verify_rotation::<FakeH>(&pk, ctx, &p, &sig).is_none());
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn an_invalid_classical_half_is_rejected_even_with_a_valid_stateless_half() {
-        let (sk, pk) = stateful_composite::keygen::<FakeH>(&[4u8; 32], 1).expect("keygen");
-        let p = payload_for(&pk);
-        let ctx = b"chain";
-        let mut sig = alloc::vec![0u8; rotation_signature_len::<FakeH>()];
-        sign_rotation::<FakeH>(&sk, &mut MemoryStore::default(), ctx, &p, &mut sig)
-            .expect("sign_rotation");
-
-        sig[0] ^= 0x01;
-        assert!(verify_rotation::<FakeH>(&pk, ctx, &p, &sig).is_none());
+        // The first byte is in the classical half, the last in the
+        // stateless half; the other half stays valid each time.
+        for at in [0, sig.len() - 1] {
+            let mut bad = sig.clone();
+            bad[at] ^= 0x01;
+            assert!(
+                verify_rotation::<FakeH>(&pk, ctx, &p, &bad).is_none(),
+                "a flipped byte at {at} was accepted"
+            );
+        }
     }
 
     #[cfg(feature = "alloc")]

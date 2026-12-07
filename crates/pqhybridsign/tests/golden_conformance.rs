@@ -157,17 +157,10 @@ where
 }
 
 #[test]
-fn ed_sh_fixture_golden_vectors_verify() {
-    let f = fixture::ed_sh();
-    let other = fixture::sr_sh();
-    check_suite::<EdSh>(f, "ED-SH", &other.public_key);
-}
-
-#[test]
-fn sr_sh_fixture_golden_vectors_verify() {
-    let f = fixture::sr_sh();
-    let other = fixture::ed_sh();
-    check_suite::<SrSh>(f, "SR-SH", &other.public_key);
+fn stateful_fixture_golden_vectors_verify() {
+    // Each suite's fixture, with the other suite's key as the foreign one.
+    check_suite::<EdSh>(fixture::ed_sh(), "ED-SH", &fixture::sr_sh().public_key);
+    check_suite::<SrSh>(fixture::sr_sh(), "SR-SH", &fixture::ed_sh().public_key);
 }
 
 /// Both stateful public-key constructors refuse a key whose Ed25519 half has

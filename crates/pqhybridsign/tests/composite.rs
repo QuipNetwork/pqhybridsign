@@ -116,27 +116,19 @@ fn hedged_signatures_verify() {
 }
 
 #[test]
-fn a_flipped_byte_in_the_classical_half_fails() {
+fn a_flipped_byte_anywhere_in_either_half_fails() {
     let (pk, sig) = signed(b"hello", b"");
-    for i in 0..HashEdMl44::SPLIT {
+    for i in 0..HashEdMl44::SIGNATURE_LEN {
+        let half = if i < HashEdMl44::SPLIT {
+            "classical"
+        } else {
+            "post-quantum"
+        };
         let mut bad = sig.clone();
         bad[i] ^= 1;
         assert!(
             !verify::<HashEdMl44>(&pk, b"hello", b"", &bad),
-            "classical byte {i} was not covered"
-        );
-    }
-}
-
-#[test]
-fn a_flipped_byte_in_the_post_quantum_half_fails() {
-    let (pk, sig) = signed(b"hello", b"");
-    for i in HashEdMl44::SPLIT..HashEdMl44::SIGNATURE_LEN {
-        let mut bad = sig.clone();
-        bad[i] ^= 1;
-        assert!(
-            !verify::<HashEdMl44>(&pk, b"hello", b"", &bad),
-            "post-quantum byte {i} was not covered"
+            "{half} byte {i} was not covered"
         );
     }
 }

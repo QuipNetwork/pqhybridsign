@@ -257,17 +257,32 @@ pub fn derive_hard_junction_path(
 mod tests {
     use super::*;
 
-    /// A fixed value, recomputed with Python `hmac` and `hashlib` as
-    /// HKDF-SHA256 (salt "hybrid-sig", info "junction/hard/" || chain code).
+    /// Known-answer vectors computed independently of this code. They pin the
+    /// domain string and the info layout so a change to either fails here,
+    /// not just in a determinism test that could not tell them apart.
     #[test]
-    fn the_hard_junction_matches_an_independent_hkdf() {
-        let mut chain_code = [0u8; 32];
-        chain_code[0] = 1;
-        let child = derive_hard_junction(&[0x2a; 32], &chain_code).expect("derive");
-        assert_eq!(
-            hex::encode(child),
-            "ed1b2713b4b49b4f15d4ab3867b49ad980238d1294fa63ec25ec308e3b8ed185"
-        );
+    fn the_hard_junction_matches_independent_hkdf_vectors() {
+        let mut chain_code_one = [0u8; 32];
+        chain_code_one[0] = 1;
+        for (root, chain_code, expected) in [
+            // Recomputed with Python `hmac` and `hashlib` as HKDF-SHA256
+            // (salt "hybrid-sig", info "junction/hard/" || chain code).
+            (
+                [0x2a; 32],
+                chain_code_one,
+                "ed1b2713b4b49b4f15d4ab3867b49ad980238d1294fa63ec25ec308e3b8ed185",
+            ),
+            // A standalone HKDF-SHA256 extract/expand over `hkdf` 0.12, not
+            // this crate.
+            (
+                [9u8; 32],
+                [7u8; 32],
+                "949e575e305f4aca84004570a6e023634ad491b113e280ee6fabe2cb72d06331",
+            ),
+        ] {
+            let child = derive_hard_junction(&root, &chain_code).expect("derive");
+            assert_eq!(hex::encode(child), expected);
+        }
     }
 
     const ED_ML44: &[u8] = b"hybrid-ed25519-mldsa44-v1\0";
@@ -379,19 +394,6 @@ mod tests {
         let (classical, pq) = seeds(&parent, ED_ML44);
         assert_ne!(*child, classical);
         assert_ne!(*child, pq);
-    }
-
-    /// Known-answer vector computed independently of this code (a standalone
-    /// HKDF-SHA256 extract/expand over `hkdf` 0.12, not this crate). Pins the
-    /// domain string and the info layout so a change to either fails here,
-    /// not just in a determinism test that could not tell them apart.
-    #[test]
-    fn the_hard_junction_layout_is_pinned() {
-        let child = derive_hard_junction(&[9u8; 32], &[7u8; 32]).expect("derive");
-        assert_eq!(
-            hex::encode(child),
-            "949e575e305f4aca84004570a6e023634ad491b113e280ee6fabe2cb72d06331"
-        );
     }
 
     /// EdSh's registry label, exactly as `hybrid_stateful_suite!` declares it
