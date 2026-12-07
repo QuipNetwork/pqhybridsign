@@ -66,21 +66,25 @@ for (const [i, suite] of STATELESS_SUITES.entries()) {
     const sig = await pqhs.sign(suite, secretKey, MSG, CTX);
     assert.equal(await pqhs.verify(suite, publicKey, MSG, CTX, sig), true);
   });
-
-  test(`${suite}: verify resolves false for a tampered message`, async () => {
-    const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(i + 1));
-    const sig = await pqhs.sign(suite, secretKey, MSG, CTX);
-    const tampered = new TextEncoder().encode("a different message entirely");
-    assert.equal(await pqhs.verify(suite, publicKey, tampered, CTX, sig), false);
-  });
-
-  test(`${suite}: signDeterministic with a fixed nonce is repeatable`, async () => {
-    const { secretKey } = await pqhs.keygenFromSeed(suite, seed(i + 1));
-    const sigA = await pqhs.signDeterministic(suite, secretKey, MSG, CTX, NONCE);
-    const sigB = await pqhs.signDeterministic(suite, secretKey, MSG, CTX, NONCE);
-    assert.deepEqual(sigA, sigB);
-  });
 }
+
+// The core and ABI tests pin the cryptography per suite. Past one successful
+// dispatch per suite above, each behaviour runs on one suite here.
+test("ED-FN-512: verify resolves false for a tampered message", async () => {
+  const suite = "ED-FN-512";
+  const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(2));
+  const sig = await pqhs.sign(suite, secretKey, MSG, CTX);
+  const tampered = new TextEncoder().encode("a different message entirely");
+  assert.equal(await pqhs.verify(suite, publicKey, tampered, CTX, sig), false);
+});
+
+test("SR-ML-44: signDeterministic with a fixed nonce is repeatable", async () => {
+  const suite = "SR-ML-44";
+  const { secretKey } = await pqhs.keygenFromSeed(suite, seed(3));
+  const sigA = await pqhs.signDeterministic(suite, secretKey, MSG, CTX, NONCE);
+  const sigB = await pqhs.signDeterministic(suite, secretKey, MSG, CTX, NONCE);
+  assert.deepEqual(sigA, sigB);
+});
 
 for (const suite of STATEFUL_SUITES) {
   test(`${suite}: the stateless entry points reject and name the stateful ones`, async () => {
@@ -301,22 +305,24 @@ for (const [i, suite] of STATELESS_SUITES.entries()) {
     const proof = await pqhs.vrfProve(suite, secretKey, VRF_INPUT);
     assert.equal(await pqhs.vrfVerify(suite, publicKey, VRF_INPUT, proof), true);
   });
-
-  test(`${suite}: a tampered VRF proof does not verify`, async () => {
-    const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(i + 1));
-    const proof = await pqhs.vrfProve(suite, secretKey, VRF_INPUT);
-    proof[0] ^= 0x01;
-    assert.equal(await pqhs.vrfVerify(suite, publicKey, VRF_INPUT, proof), false);
-  });
-
-  test(`${suite}: vrfProveDeterministic repeats byte-for-byte and verifies`, async () => {
-    const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(i + 1));
-    const proofA = await pqhs.vrfProveDeterministic(suite, secretKey, VRF_INPUT);
-    const proofB = await pqhs.vrfProveDeterministic(suite, secretKey, VRF_INPUT);
-    assert.deepEqual(proofA, proofB);
-    assert.equal(await pqhs.vrfVerify(suite, publicKey, VRF_INPUT, proofA), true);
-  });
 }
+
+test("ED-ML-44: a tampered VRF proof does not verify", async () => {
+  const suite = "ED-ML-44";
+  const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(1));
+  const proof = await pqhs.vrfProve(suite, secretKey, VRF_INPUT);
+  proof[0] ^= 0x01;
+  assert.equal(await pqhs.vrfVerify(suite, publicKey, VRF_INPUT, proof), false);
+});
+
+test("SR-FN-512: vrfProveDeterministic repeats byte-for-byte and verifies", async () => {
+  const suite = "SR-FN-512";
+  const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(4));
+  const proofA = await pqhs.vrfProveDeterministic(suite, secretKey, VRF_INPUT);
+  const proofB = await pqhs.vrfProveDeterministic(suite, secretKey, VRF_INPUT);
+  assert.deepEqual(proofA, proofB);
+  assert.equal(await pqhs.vrfVerify(suite, publicKey, VRF_INPUT, proofA), true);
+});
 
 test("vrfMakeBytes is stable across two proofs of one input", async () => {
   const suite = "SR-ML-44";
@@ -361,24 +367,18 @@ test("vrfMakeBytes refuses a proof that does not verify", async () => {
   );
 });
 
-test("vrfProve refuses ED-SH and SR-SH and names deriveVrfStatelessKey", async () => {
+test("vrfProve and vrfProveDeterministic refuse ED-SH and SR-SH and name deriveVrfStatelessKey", async () => {
   // The placeholder key is 32 bytes, not a valid ED-SH/SR-SH secret key -- but the
   // suite gate runs before the key length is ever inspected, exactly as the
   // sibling sign() test above documents, so the placeholder is safe here.
-  for (const suite of STATEFUL_SUITES) {
-    await assert.rejects(
-      () => pqhs.vrfProve(suite, new Uint8Array(32), VRF_INPUT),
-      /deriveVrfStatelessKey/,
-    );
-  }
-});
-
-test("vrfProveDeterministic refuses ED-SH and SR-SH and names deriveVrfStatelessKey", async () => {
-  for (const suite of STATEFUL_SUITES) {
-    await assert.rejects(
-      () => pqhs.vrfProveDeterministic(suite, new Uint8Array(32), VRF_INPUT),
-      /deriveVrfStatelessKey/,
-    );
+  for (const prove of [pqhs.vrfProve, pqhs.vrfProveDeterministic]) {
+    for (const suite of STATEFUL_SUITES) {
+      await assert.rejects(
+        () => prove(suite, new Uint8Array(32), VRF_INPUT),
+        /deriveVrfStatelessKey/,
+        `${prove.name} ${suite}`,
+      );
+    }
   }
 });
 

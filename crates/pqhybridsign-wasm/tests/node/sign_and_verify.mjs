@@ -136,24 +136,29 @@ for (const [i, suite] of SUITES.entries()) {
         const sig = pqhs.sign(suite, secretKey, MSG, CTX);
         assert.ok(sig.length <= pqhs.signatureLen(suite));
         assert.equal(pqhs.verify(suite, publicKey, MSG, CTX, sig), true);
-    });
 
-    check(`${suite}: deterministic signing is repeatable`, () => {
-        const { secretKey, publicKey } = pqhs.keygenFromSeed(suite, seed(i + 1));
-        const nonce = new TextEncoder().encode("fixed-nonce");
-        const sigA = pqhs.signDeterministic(suite, secretKey, MSG, CTX, nonce);
-        const sigB = pqhs.signDeterministic(suite, secretKey, MSG, CTX, nonce);
-        assert.deepEqual(sigA, sigB);
-        assert.equal(pqhs.verify(suite, publicKey, MSG, CTX, sigA), true);
-    });
-
-    check(`${suite}: a tampered message fails to verify`, () => {
-        const { secretKey, publicKey } = pqhs.keygenFromSeed(suite, seed(i + 1));
-        const sig = pqhs.sign(suite, secretKey, MSG, CTX);
-        const tampered = new TextEncoder().encode("a different message entirely");
-        assert.equal(pqhs.verify(suite, publicKey, tampered, CTX, sig), false);
     });
 }
+
+// The core and ABI tests pin the cryptography per suite. Past one successful
+// dispatch per suite above, each behaviour below runs on one suite.
+check("SR-FN-512: deterministic signing is repeatable", () => {
+    const suite = "SR-FN-512";
+    const { secretKey, publicKey } = pqhs.keygenFromSeed(suite, seed(4));
+    const nonce = new TextEncoder().encode("fixed-nonce");
+    const sigA = pqhs.signDeterministic(suite, secretKey, MSG, CTX, nonce);
+    const sigB = pqhs.signDeterministic(suite, secretKey, MSG, CTX, nonce);
+    assert.deepEqual(sigA, sigB);
+    assert.equal(pqhs.verify(suite, publicKey, MSG, CTX, sigA), true);
+});
+
+check("ED-FN-512: a tampered message fails to verify", () => {
+    const suite = "ED-FN-512";
+    const { secretKey, publicKey } = pqhs.keygenFromSeed(suite, seed(2));
+    const sig = pqhs.sign(suite, secretKey, MSG, CTX);
+    const tampered = new TextEncoder().encode("a different message entirely");
+    assert.equal(pqhs.verify(suite, publicKey, tampered, CTX, sig), false);
+});
 
 check("a signature from one suite fails to verify under another", () => {
     const { secretKey: edMl44Sk, publicKey: edMl44Pk } = pqhs.keygenFromSeed("ED-ML-44", seed(1));
