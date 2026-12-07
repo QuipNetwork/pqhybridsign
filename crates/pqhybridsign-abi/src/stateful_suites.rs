@@ -94,6 +94,8 @@ fn keygen_stateful<S: StatefulSuite>(
 /// [`AbiError::WrongEntryPointForSuite`] for EdMl44-SrFn512, which have no journal and
 /// so no identity to bind one to. [`AbiError::BadLength`] if `public_key` is
 /// not [`crate::public_key_len`] bytes for `suite`.
+/// [`AbiError::ComponentFailure`] if the classical public key is rejected,
+/// for example a small-order Ed25519 key.
 pub fn key_identity(suite: Suite, public_key: &[u8]) -> Result<KeyIdentity, AbiError> {
     match suite {
         Suite::EdSh => key_identity_of::<EdSh>(public_key),

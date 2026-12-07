@@ -46,9 +46,11 @@ hmac = { version = "0.12", default-features = false, optional = true }
 # caller-supplied RNG to the proof instead of panicking on a `no_std` target
 # without `getrandom`. schnorrkel re-exports no path to it.
 merlin = { version = "3.0", default-features = false, optional = true }
-# Point checks for Ed25519/sr25519 key admission and verification, also used
-# by the optional RFC 9381 ECVRF. Already a dependency of both components.
-# Keep no_std / no-alloc support; zeroize is needed by the VRF's scalars.
+# Point decoding for Ed25519 and sr25519 key admission, and the curve
+# arithmetic for the optional RFC 9381 ECVRF. ed25519-zebra and schnorrkel
+# already depend on the 4.1 line, so only one copy is built.
+# `default-features = false` keeps `alloc` out of the no-allocator build, and
+# `zeroize` wipes the VRF's secret scalar and nonce.
 curve25519-dalek = { version = "4.1", default-features = false, features = [
     "zeroize",
 ] }
@@ -70,8 +72,8 @@ proptest = "1.11.0"
 # Compile-fail tests for the stateful API's type-level guards.
 trybuild = "1"
 # Independent oracle for the strict RFC 8032 ed25519 checks that
-# `ed25519-zebra` (ZIP-215) does not expose. Extra features are dev-only,
-# so the no-allocator library build stays alloc-free.
+# `ed25519-zebra` (ZIP-215) does not expose. Dev-only: `cargo build` never
+# pulls dev-dependencies, so the no-allocator build stays alloc-free.
 curve25519-dalek = { version = "4.1", default-features = false, features = [
     "precomputed-tables",
     "alloc",

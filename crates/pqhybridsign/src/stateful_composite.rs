@@ -99,9 +99,10 @@ impl<S: StatefulSuite> PublicKey<S> {
     /// only for bytes the caller already trusts: the value [`keygen`] handed
     /// back, or a verify key read from the caller's own storage.
     ///
-    /// Validates the total length and the classical component's public-key
-    /// admission policy. The PQ verification key is retained without checking
-    /// a stored commitment; use the constructor above for that binding.
+    /// The PQ verify key is not validated here, matching
+    /// [`crate::composite::verify`] and [`crate::composite_delta::verify`]:
+    /// a garbled PQ key produces a value that fails verification, rather
+    /// than an error that would need its own channel.
     ///
     /// # Errors
     ///
@@ -230,9 +231,9 @@ where
     /// caller cannot substitute a classical key either.
     ///
     /// Contrast [`from_bytes`](Self::from_bytes), which takes a whole
-    /// verify-form key and checks its length and classical key policy. Given an
-    /// attacker's own freshly generated key, `from_bytes` produces a public key that
-    /// verifies the attacker's own signatures perfectly well, because
+    /// verify-form key and checks its length and classical key. Given an
+    /// attacker's own freshly generated key, `from_bytes` produces a public key
+    /// that verifies the attacker's own signatures perfectly well, because
     /// nothing in it refers to what the verifier installed. This constructor
     /// is what ties the key on the wire to the key on the account.
     ///
@@ -242,7 +243,8 @@ where
     /// [`StatefulSuite::STORED_PUBLIC_KEY_LEN`] bytes or `pq_verify_key` is
     /// not [`PqStatefulScheme::VERIFY_KEY_LEN`] bytes.
     /// [`Error::ComponentFailure`] if `pq_verify_key` is not the key
-    /// `stored_public_key` commits to, or its classical public key is invalid.
+    /// `stored_public_key` commits to, or the classical key in
+    /// `stored_public_key` fails [`ClassicalScheme::public_key_is_valid`].
     pub fn from_stored_commitment_and_bundle(
         stored_public_key: &[u8],
         pq_verify_key: &[u8],
@@ -2403,7 +2405,7 @@ mod tests {
 
     #[cfg(feature = "profile-256s")]
     #[test]
-    fn qpa01_edsh_rejects_weak_imports_and_both_signature_paths() {
+    fn edsh_rejects_weak_imports_and_both_signature_paths() {
         use crate::shrincs::EdSh;
         use curve25519_dalek::constants::EIGHT_TORSION;
 
@@ -2477,8 +2479,8 @@ mod tests {
                     .err(),
                     Some(Error::ComponentFailure)
                 );
-                // Deliberately bypass admission to test verification against a
-                // legacy stored key; the PQ signature remains valid throughout.
+                // Bypass admission so this checks that verification itself
+                // rejects a weak classical key.
                 let weak_pk = PublicKey::<EdSh> {
                     bytes: weak_bytes,
                     _suite: PhantomData,

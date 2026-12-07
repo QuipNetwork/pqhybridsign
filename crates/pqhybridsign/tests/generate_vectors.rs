@@ -108,12 +108,11 @@ fn generate_h4() {
 
 const ED25519_LABEL: &[u8] = b"hybrid-ed25519-mldsa44-v1\0";
 
-/// Emit one ZIP-215/strict-RFC-8032 divergence vector for `msg`, and verify
-/// as it is generated that: `ed25519-zebra` accepts it, this crate rejects it, the cofactorless equation fails on this
-/// concrete message (not merely on average), and it is rejected for a
-/// small-order reason too. A vector that fails any of these checks would
-/// not demonstrate the divergence `tests/ed25519_strict.rs` pins, so this
-/// panics rather than emit a vector that does not hold up.
+/// Emit one weak-key vector for `msg`, checking as it is generated that
+/// `ed25519-zebra` (ZIP-215) accepts it, this crate's `Ed25519::verify`
+/// rejects it, the cofactorless equation fails on this concrete message (not
+/// merely on average), and it is rejected for a small-order reason too. This
+/// panics rather than emit a vector that lacks one of these properties.
 fn emit_zip215_negative(description: &str, msg: &[u8]) {
     let (pk, sig) = weak_classical_forgery();
 
@@ -121,11 +120,11 @@ fn emit_zip215_negative(description: &str, msg: &[u8]) {
         .unwrap()
         .verify(&sig.into(), msg)
         .is_ok();
-    assert!(!bool::from(Ed25519::verify(&pk, msg, ED25519_LABEL, &sig)));
     assert!(
         zebra_accepts,
         "{description}: expected ed25519-zebra (ZIP-215) to accept this vector"
     );
+    assert!(!bool::from(Ed25519::verify(&pk, msg, ED25519_LABEL, &sig)));
 
     let outcome = strict::check(&pk, msg, &sig);
     assert!(
@@ -160,8 +159,7 @@ fn emit_zip215_negative(description: &str, msg: &[u8]) {
 }
 
 /// Generator for `tests/vectors/ed25519_zip215_negative.json`. Ignored by
-/// default: run explicitly and capture the output when the vectors need
-/// regenerating. The library must reject every generated weak-key vector.
+/// default: run it with `--ignored --nocapture` to regenerate the file.
 ///
 /// Each vector uses the same order-8 forged public key (see
 /// `weak_classical_forgery`) with a different message, since the forgery is

@@ -12,11 +12,6 @@ Substrate.
 shipped. No cross-implementation test vectors exist yet. See
 [Limitations](#limitations).
 
-Ed25519 suites reject small-order public keys during verification and key
-admission (QPA-01). Integrators should use
-`ClassicalScheme::public_key_is_valid` when registering external Ed25519
-keys.
-
 ## Features
 
 - **Unforgeable while either half survives.** The security goal is EUF-CMA if
@@ -368,11 +363,6 @@ Download `pqhybridsign-clib-<tag>-linux-amd64.tar.gz` and its `.sha256` file
 from the release page on GitLab. The archive holds
 `libpqhybridsign_cffi.so`, `libpqhybridsign_cffi.a`, `include/pqhybridsign.h`,
 and `LICENSE`.
-
-Native release artifacts currently target Linux AMD64. Building the C archive
-with `scripts/build-clib.sh` requires an `x86_64-unknown-linux-gnu` Rust host
-and explicitly selects that target. CI schedules native packaging and the
-C++/Python artifact smoke tests on matching `linux, amd64` runners.
 
 ## Stateless signing
 

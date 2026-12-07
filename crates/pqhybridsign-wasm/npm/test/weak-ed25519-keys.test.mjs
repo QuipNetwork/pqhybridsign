@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// QPA-01 must remain enforced through the published Promise API.
+// Weak Ed25519 keys must stay rejected through the published Promise API.
 import { createRequire } from "node:module";
 import test from "node:test";
 import assert from "node:assert/strict";
 
 const require = createRequire(import.meta.url);
 const pqhs = require("../dist/index.node.cjs");
-const message = new TextEncoder().encode("QPA-01 npm regression");
-const context = new TextEncoder().encode("qpa01");
+const message = new TextEncoder().encode("weak key regression");
+const context = new TextEncoder().encode("weak-key");
 const identity = new Uint8Array(32);
 identity[0] = 1;
 const signAlias = identity.slice();
