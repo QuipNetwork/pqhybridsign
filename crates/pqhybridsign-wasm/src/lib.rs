@@ -1625,8 +1625,9 @@ pub fn substrate_ed25519_seed(
     })
 }
 
-/// A QUIP HD level from a JavaScript number: absent is 0; otherwise an
-/// integer in `[0, 2^31)`.
+/// An `account` or `index` level of [`pq_seed`] or [`ed25519_bip44_seed`]
+/// from a JavaScript number: absent is 0; otherwise an integer in
+/// `[0, 2^31)`.
 fn hd_level(value: Option<f64>, what: &str) -> Result<u32, JsValue> {
     let Some(value) = value else {
         return Ok(0);

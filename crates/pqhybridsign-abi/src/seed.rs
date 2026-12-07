@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Master seed derivation: recovery phrases and hard junctions.
+//! Seed derivation: BIP-39 mnemonics and hard junctions.
 
 use pqhybridsign::mnemonic::{self, HybridSuite};
 
@@ -291,7 +291,7 @@ mod tests {
     }
 
     #[test]
-    fn mnemonic_seeds_refuse_stateful_suites_bad_levels_paths_and_phrases() {
+    fn mnemonic_seeds_refuse_stateful_suites_bad_levels_paths_and_mnemonics() {
         let root = root();
         let mut out = [0u8; MASTER_SEED_LEN];
         for suite in [Suite::EdSh, Suite::SrSh] {

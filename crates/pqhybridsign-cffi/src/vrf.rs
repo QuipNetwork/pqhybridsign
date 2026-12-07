@@ -366,9 +366,10 @@ pub struct PqhsVrfKey {
 /// Derive a dedicated VRF key from `master` for `suite`, writing its public
 /// key into `pk_out` and returning an opaque handle through `out`.
 ///
-/// `master` is a `PQHS_MASTER_SEED_LEN`-byte master seed, the same one
-/// [`crate::pqhs_pq_seed`] or
-/// [`crate::pqhs_derive_hard_junction`] produces. `pk_out` must be exactly
+/// `master` is a `PQHS_MASTER_SEED_LEN`-byte hybrid master seed, such as one
+/// [`crate::pqhs_derive_hard_junction`] produces. Never pass a component seed
+/// from [`crate::pqhs_pq_seed`]: its holder could then derive the classical
+/// half of this key too. `pk_out` must be exactly
 /// [`crate::pqhs_public_key_len`] bytes for `suite`.
 ///
 /// **This key is not the identity key.** Deriving it under the same master

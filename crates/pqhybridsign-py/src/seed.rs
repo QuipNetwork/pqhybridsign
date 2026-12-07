@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Master seed derivation: recovery phrases and hard junctions.
+//! Seed derivation: BIP-39 mnemonics and hard junctions.
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;

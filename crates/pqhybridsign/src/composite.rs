@@ -13,7 +13,7 @@ use crate::{
     suite::Suite,
 };
 use subtle::Choice;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Largest `M'` this crate builds on the stack. Longer messages need the
 /// `alloc` feature.
@@ -92,12 +92,19 @@ fn derive_components<S: Suite>(
 ) -> Result<()> {
     let c_sk = <S::Classical as ClassicalScheme>::SECRET_KEY_LEN;
     let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
-    <S::Classical as ClassicalScheme>::derive(
+    let result = <S::Classical as ClassicalScheme>::derive(
         classical_seed,
         &mut sk_out[..c_sk],
         &mut pk_out[..c_pk],
-    )?;
-    <S::Pq as PqScheme>::derive(pq_seed, &mut sk_out[c_sk..], &mut pk_out[c_pk..])
+    )
+    .and_then(|()| <S::Pq as PqScheme>::derive(pq_seed, &mut sk_out[c_sk..], &mut pk_out[c_pk..]));
+    // `sk_out` is the caller's buffer, so no wiping type can own it. A
+    // failure after the classical half would otherwise leave that secret in
+    // it.
+    if result.is_err() {
+        sk_out.zeroize();
+    }
+    result
 }
 
 /// Hedged composite signing.

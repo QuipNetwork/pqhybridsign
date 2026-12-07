@@ -800,7 +800,7 @@ and its chaining state once the digest is written. The deterministic RNG, the
 sr25519 and FN-DSA nonce seeds, and the Ed25519 VRF key expansion and nonce
 use it. `SecretHmacSha512` and a PBKDF2-HMAC-SHA512 built on it keep the
 keyed ipad and opad states in `SecretSha512` values, so they are wiped too.
-The phrase derivations use them. The crate cannot wipe the stack
+The mnemonic derivations use them. The crate cannot wipe the stack
 frames of `compress512` or of `curve25519-dalek` scalar arithmetic, and either
 can leave secret words there.
 
@@ -815,8 +815,8 @@ from the seed. That resets the leaf counter to 1.
 
 ### Mnemonic derivation (the `mnemonic` feature)
 
-A recovery phrase derives each half of a hybrid key on its own path from the
-root. The phrase path has no shared hybrid master seed and no section 9 HKDF
+A BIP-39 mnemonic derives each half of a hybrid key on its own path from the
+root. The mnemonic path has no shared hybrid master seed and no section 9 HKDF
 split. A classical key can be the same account an existing wallet holds,
 and exposing it reveals neither the root nor the post-quantum seed. Exposing
 the post-quantum seed reveals neither the root nor the classical seed. Raw
@@ -830,8 +830,8 @@ standard. The paper leaves the master string, the network level, the
 algorithm registry and a recovery profile for stateful keys open.
 
 ```
-phrase = NFKD(join(" ", split_js_whitespace(trim(input))))   -- English BIP-39, checksum checked
-seed64 = PBKDF2-HMAC-SHA512(phrase, "mnemonic" || NFKD(passphrase), 2048, 64)   -- the root
+words  = NFKD(join(" ", split_js_whitespace(trim(mnemonic))))   -- English BIP-39, checksum checked
+seed64 = PBKDF2-HMAC-SHA512(words, "mnemonic" || NFKD(passphrase), 2048, 64)   -- the root
 I      = HMAC-SHA512("QUIP seed", seed64)                    key, chain = I[..32], I[32..]
 I      = HMAC-SHA512(chain, 0x00 || key || ser32BE(level + 2^31))   for each level
 pq     = key at m / 0x514E' / algorithm' / 20049' / account' / index'
@@ -861,18 +861,18 @@ The classical seed comes from one of two wallet derivations:
   `seed64`, with BIP32-Ed25519 child keys, as Ledger, Talisman and polkadot.js
   `hdLedger` derive it. Wallets that use SLIP-10 for ed25519 derive a
   different key at the same path. Coin type 354 serves every network, so one
-  phrase gives one account everywhere. Use it for ed25519 keys only.
+  mnemonic gives one account everywhere. Use it for ed25519 keys only.
 - `substrate_sr25519_seed` and `substrate_ed25519_seed`: the Substrate secret
-  URI `phrase//junction//...`, as `subkey`, polkadot.js and Talisman derive
-  it. The root is the mini-secret, PBKDF2-HMAC-SHA512 over the phrase's
+  URI `mnemonic//junction//...`, as `subkey`, polkadot.js and Talisman derive
+  it. The root is the mini-secret, PBKDF2-HMAC-SHA512 over the mnemonic's
   entropy, salted with `"mnemonic" || password`, first 32 bytes. Each hard
   junction then derives a child: schnorrkel hard derivation for sr25519, and
   `blake2_256(SCALE("Ed25519HDKD") || seed || chain code)` for ed25519. A
   decimal junction is a little-endian `u64` chain code, and any other name is
   its SCALE encoding, hashed when longer than 32 bytes, as in `sp-core`.
-  Soft junctions, `///` passwords, `0x` junctions and numbers above
-  `u64::MAX` are refused, because polkadot.js and `sp-core` read the last two
-  differently.
+  Soft junctions and `///` passwords are refused. So are `0x` and `+`
+  junctions, numbers above `u64::MAX`, and a path or password not in Unicode
+  NFC, because polkadot.js and `sp-core` read them differently.
 
 Subwallets follow each wallet's convention. A BIP-44 or QUIP HD subwallet is
 an `account` or `index` level, as MetaMask increments the address index, and
@@ -881,11 +881,11 @@ Pair the classical and post-quantum leaves at the same index. Every level is
 hardened, so each subwallet needs the root.
 
 The Substrate root is PBKDF2 over the entropy, and the BIP-39 root is PBKDF2
-over the phrase text. Neither reveals the other or the phrase. The BIP-44
+over the mnemonic text. Neither reveals the other or the mnemonic. The BIP-44
 seed and the QUIP HD seed share `seed64`, and each comes from it through
 hardened HMAC steps under different keys.
 
-The PBKDF2 and HMAC states, the NFKD copies of the phrase and the passphrase,
+The PBKDF2 and HMAC states, the NFKD copies of the mnemonic and the passphrase,
 and every node are wiped after use. The crate cannot reach these copies, which
 can still hold secret data:
 

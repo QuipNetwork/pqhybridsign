@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Master seed derivation: recovery phrases and hard junctions.
+//! Seed derivation: BIP-39 mnemonics and hard junctions.
 
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int};
@@ -10,11 +10,13 @@ use crate::error::{code_of, PQHS_ERR_BAD_LENGTH, PQHS_OK};
 use crate::ffi::{borrow_slice, borrow_slice_mut, guard};
 use crate::suite::suite_from_code;
 
-/// Width in bytes of a master seed, everywhere one crosses this boundary:
-/// the `out` of [`pqhs_pq_seed`], [`pqhs_ed25519_bip44_seed`],
-/// [`pqhs_substrate_sr25519_seed`] and [`pqhs_substrate_ed25519_seed`],
-/// [`pqhs_derive_hard_junction`]'s `parent` and `out`, and
-/// [`pqhs_derive_hard_junction_path`]'s `parent` and `out`.
+/// Width in bytes of a hybrid master seed, the `parent` and `out` of
+/// [`pqhs_derive_hard_junction`] and [`pqhs_derive_hard_junction_path`].
+/// It is also the width of a component seed, the `out` of [`pqhs_pq_seed`],
+/// [`pqhs_ed25519_bip44_seed`], [`pqhs_substrate_sr25519_seed`] and
+/// [`pqhs_substrate_ed25519_seed`]. A component seed is one half of a key
+/// for `pqhs_keygen_from_component_seeds`. Never use it as a master seed:
+/// both halves would then derive from it.
 ///
 /// Written as a literal for the same reason as
 /// [`crate::PQHS_BUDGET_KEY_LEN`]: cbindgen copies the initialising
@@ -541,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn a_non_utf8_phrase_or_path_is_refused() {
+    fn a_non_utf8_mnemonic_or_path_is_refused() {
         // Not `main.c`-style: built directly from bytes, since a valid BIP39
         // mnemonic is ASCII and cannot exercise this path.
         let bytes = [b'a', b'b', 0xff, 0x00];

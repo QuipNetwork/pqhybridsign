@@ -26,11 +26,12 @@ use crate::error::{Error, Result};
 use crate::secret_sha512::{pbkdf2_hmac_sha512, SecretHmacSha512};
 use alloc::string::String;
 use alloc::vec::Vec;
-use blake2::{digest::consts::U32, Blake2b, Digest};
+use blake2::digest::{consts::U32, generic_array::GenericArray};
+use blake2::{Blake2b, Digest};
 use hmac::{digest::KeyInit, Hmac, Mac};
 use schnorrkel::{derive::ChainCode, ExpansionMode, MiniSecretKey};
 use sha2::Sha256;
-use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::{is_nfc, UnicodeNormalization};
 use zeroize::Zeroizing;
 
 /// BLAKE2b with a 32-byte output, Substrate's `blake2_256`.
@@ -157,8 +158,10 @@ pub fn ed25519_bip44_seed(
 /// # Errors
 ///
 /// [`Error::InvalidMnemonic`] when the mnemonic is not a valid English BIP-39
-/// mnemonic. [`Error::InvalidDerivationPath`] for a soft (`/`) junction, a
-/// `///` password, an empty or `0x` junction, or a number above `u64::MAX`.
+/// mnemonic or the password is not in Unicode NFC.
+/// [`Error::InvalidDerivationPath`] for a soft (`/`) junction, a `///`
+/// password, an empty, `0x` or `+` junction, a number above `u64::MAX`, a
+/// junction of `2^30` bytes or more, or a path not in Unicode NFC.
 pub fn substrate_sr25519_seed(
     mnemonic: &str,
     password: &str,
@@ -166,7 +169,7 @@ pub fn substrate_sr25519_seed(
 ) -> Result<Zeroizing<[u8; 32]>> {
     let codes = chain_codes(path)?;
     let mut seed = mini_secret(mnemonic, password)?;
-    for code in &codes {
+    for code in codes.iter() {
         // schnorrkel's `MiniSecretKey` and `SecretKey` have no destructor of
         // their own.
         let mini = Zeroizing::new(
@@ -199,22 +202,29 @@ pub fn substrate_ed25519_seed(
 ) -> Result<Zeroizing<[u8; 32]>> {
     let codes = chain_codes(path)?;
     let mut seed = mini_secret(mnemonic, password)?;
-    for code in &codes {
+    for code in codes.iter() {
         let mut hash = Blake2b256::new();
         // SCALE encoding of the string: a compact length, then the bytes.
         hash.update([(ED25519_HDKD.len() as u8) << 2]);
         hash.update(ED25519_HDKD);
         hash.update(&seed[..]);
         hash.update(code);
-        seed.copy_from_slice(&hash.finalize());
+        // Written straight into the wiping buffer: `finalize` would return
+        // the child seed in a plain temporary.
+        hash.finalize_into(GenericArray::from_mut_slice(&mut seed[..]));
     }
     Ok(seed)
 }
 
 /// The Substrate mini-secret: PBKDF2-HMAC-SHA512 over the mnemonic's entropy,
 /// salted with `"mnemonic" || password`, first 32 bytes. `password` is not
-/// normalized, as in Substrate.
+/// normalized, as in Substrate. polkadot.js normalizes the whole secret URI
+/// to NFC first, so a password not in NFC derives a different key there and
+/// is refused.
 fn mini_secret(mnemonic: &str, password: &str) -> Result<Zeroizing<[u8; 32]>> {
+    if !is_nfc(password) {
+        return Err(Error::InvalidMnemonic);
+    }
     let (_, parsed) = parse(mnemonic)?;
     // Assigned straight into the wiping buffer, so no plain local holds the
     // entropy.
@@ -242,17 +252,28 @@ const ED25519_HDKD: &[u8] = b"Ed25519HDKD";
 /// than 32 bytes. polkadot.js reads a `0x` name as hex where `sp-core` reads
 /// it as text, so the two derive different keys and such a name is refused.
 /// So is a number above `u64::MAX`, which polkadot.js reads as a number and
-/// `sp-core` as text.
-fn chain_codes(path: &str) -> Result<Vec<[u8; 32]>> {
+/// `sp-core` as text, a `+` name, which `sp-core` reads as a number and
+/// polkadot.js as text, and a path not in NFC, which polkadot.js normalizes
+/// and `sp-core` does not. A hard path can be private, so the codes are
+/// wiped.
+fn chain_codes(path: &str) -> Result<Zeroizing<Vec<[u8; 32]>>> {
     if path.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Zeroizing::new(Vec::new()));
+    }
+    if !is_nfc(path) {
+        return Err(Error::InvalidDerivationPath);
     }
     let rest = path
         .strip_prefix("//")
         .ok_or(Error::InvalidDerivationPath)?;
     rest.split("//")
         .map(|junction| {
-            if junction.is_empty() || junction.contains('/') || junction.starts_with("0x") {
+            if junction.is_empty()
+                || junction.contains('/')
+                || junction.starts_with("0x")
+                || junction.starts_with('+')
+                || junction.len() >= MAX_JUNCTION_LEN
+            {
                 return Err(Error::InvalidDerivationPath);
             }
             let mut code = [0u8; 32];
@@ -261,7 +282,7 @@ fn chain_codes(path: &str) -> Result<Vec<[u8; 32]>> {
                 code[..8].copy_from_slice(&n.to_le_bytes());
                 return Ok(code);
             }
-            let mut encoded = Vec::with_capacity(junction.len() + 4);
+            let mut encoded = Zeroizing::new(Vec::with_capacity(junction.len() + 4));
             scale_compact_len(junction.len(), &mut encoded);
             encoded.extend_from_slice(junction.as_bytes());
             if encoded.len() > code.len() {
@@ -271,12 +292,18 @@ fn chain_codes(path: &str) -> Result<Vec<[u8; 32]>> {
             }
             Ok(code)
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()
+        .map(Zeroizing::new)
 }
+
+/// The first junction length that the four-byte SCALE compact mode cannot
+/// encode.
+const MAX_JUNCTION_LEN: usize = 1 << 30;
 
 /// SCALE compact encoding of a length.
 fn scale_compact_len(len: usize, out: &mut Vec<u8>) {
-    // Lengths of a junction name fit the one-, two- and four-byte modes.
+    // `chain_codes` refuses a name of `MAX_JUNCTION_LEN` bytes or more, so
+    // the one-, two- and four-byte modes cover every length.
     let n = len as u32;
     if n < 1 << 6 {
         out.push((n << 2) as u8);
@@ -569,6 +596,11 @@ mod tests {
     /// also the chain's existing golden vectors.
     #[test]
     fn substrate_seeds_and_keys_match_polkadot_js() {
+        // A name whose SCALE encoding fills the chain code, one that is
+        // hashed, and one long enough for the two-byte length mode.
+        let fits = format!("//{}", "a".repeat(31));
+        let hashed = format!("//{}", "a".repeat(32));
+        let two_byte_len = format!("//{}", "é".repeat(33));
         let kats = [
             (
                 BOTTOM,
@@ -613,18 +645,18 @@ mod tests {
             (
                 LEGAL,
                 "",
-                "//1",
-                "eb733bad3bd0ec5ee6eb5c189667668783471e55c25eee826e89c76841f27e04",
-                "bc6bf9cdfc96de1f25b76dbe2fb2a53d8ad87dca35dc52dede8e1f0e69be6b45",
-                "6a61faf29e8c01903d24fe8dad244472ea79061b6f1becff574f6b5130dba043",
+                fits.as_str(),
+                "34037e3741d5163fc2b5c6727f0bcc9c044a67e09ae1352fd806daddca44b598",
+                "ec1717bb9ac5f8aaa9a2c4e97836ea2dc6cf14fa7aad23156081f60ad8281501",
+                "b43fcb152185a268f4306f4f2977c1749d9d0b90a308f09d980aaaf2057a0d12",
             ),
             (
                 LEGAL,
                 "",
-                "//42",
-                "7b6e07ee2c0595aa1ac37ecd97d96cf376ac7981a9de14dc21bfac3b2698d9b5",
-                "b60a24437369156b0dfd3c326ec04add7920ca12ebf7b6eec0b13137e6bcf136",
-                "e6073b1f9c1e5387d9e5e7fdb3b9c689e19671521e2321e496f3cadc197f92fc",
+                hashed.as_str(),
+                "60af75321472ee4529ef68f4f7abdfa8771a16442d17fc468e89f5cb81e4fadc",
+                "7e4387218db882032e9d9629e81d0e037323264df229bb798a36bfbe654aba6b",
+                "f123de2766e1bbdb227711caacdff52eacb241e57ce78feaead29736b6976d22",
             ),
             (
                 LEGAL,
@@ -653,10 +685,10 @@ mod tests {
             (
                 LEGAL,
                 "",
-                "//this-junction-name-is-longer-than-thirty-two-bytes",
-                "17d3b40294ddb130bffb1df93c0a5cfb314f0ec415730bf14ec3fd4b10029f52",
-                "344c23827c7bea5eac5ef37d4d199c332580ca446efd184e2259d8c16b96843f",
-                "5f147426a94639c4c891328237c02cdaac3c8b67a3c2ca0594da20373b30d639",
+                two_byte_len.as_str(),
+                "f2d11df3ddadebf839e5d13b798c15e63f59db1a58082bbc879d470abb972733",
+                "bc49a08a689d158580cc780fe890ea5c51f00b1dceb2ed2e6624ece429be3d38",
+                "ccb3aaabae9edd67dcf28c4fd970b46651ddc91a84ad6096c709cf1e9194c0be",
             ),
             (
                 BOTTOM,
@@ -791,7 +823,7 @@ mod tests {
     }
 
     #[test]
-    fn bad_phrases_levels_and_paths_are_refused() {
+    fn bad_mnemonics_levels_and_paths_are_refused() {
         for mnemonic in [
             "legal winner",
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
@@ -823,6 +855,8 @@ mod tests {
             "0",
             "//0x10",
             "//18446744073709551616",
+            "//+1",
+            "//cafe\u{301}",
         ] {
             assert_eq!(
                 substrate_sr25519_seed("legal winner", "", path).err(),
@@ -836,5 +870,9 @@ mod tests {
             );
         }
         assert!(substrate_sr25519_seed(LEGAL, "", "//18446744073709551615").is_ok());
+        assert_eq!(
+            substrate_ed25519_seed(LEGAL, "cafe\u{301}", "").err(),
+            Some(Error::InvalidMnemonic)
+        );
     }
 }

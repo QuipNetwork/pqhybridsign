@@ -245,6 +245,10 @@ test("mnemonic seeds refuse wrong-typed arguments with a TypeError", async () =>
     await assert.rejects(() => pqhs.pqSeed("SR-FN-512", root, bad), TypeError);
     await assert.rejects(() => pqhs.ed25519Bip44Seed(root, 0, bad), TypeError);
   }
+  await assert.rejects(() => pqhs.pqSeed("SR-FN-512", "a".repeat(64)), TypeError);
+  await assert.rejects(() => pqhs.ed25519Bip44Seed(Array.from(root)), TypeError);
+  const seed = new Uint8Array(32);
+  await assert.rejects(() => pqhs.keygenFromComponentSeeds("SR-FN-512", "a".repeat(32), seed), TypeError);
 });
 
 test("a junction child differs from its parent and its sibling", async () => {

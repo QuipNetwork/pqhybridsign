@@ -548,7 +548,7 @@ export class PqHybridSignPanic extends Error {
  * Refuse a wrong-typed mnemonic argument. wasm-bindgen would otherwise trap on
  * a non-string and discard the module with every live handle.
  */
-function checkPhraseArgs(mnemonic: unknown, passphrase: unknown): void {
+function checkMnemonicArgs(mnemonic: unknown, passphrase: unknown): void {
   if (typeof mnemonic !== "string") {
     throw new TypeError("mnemonic must be a string");
   }
@@ -577,6 +577,19 @@ function checkLevels(account: unknown, index: unknown): void {
   ] as const) {
     if (value != null && typeof value !== "number") {
       throw new TypeError(`${name} must be a number, null or undefined`);
+    }
+  }
+}
+
+/**
+ * Refuse a seed that is not a `Uint8Array`. wasm-bindgen would otherwise copy
+ * any array-like value byte by byte, so a string of letters becomes a seed of
+ * zeros.
+ */
+function checkSeeds(seeds: Record<string, unknown>): void {
+  for (const [name, value] of Object.entries(seeds)) {
+    if (!(value instanceof Uint8Array)) {
+      throw new TypeError(`${name} must be a Uint8Array`);
     }
   }
 }
@@ -623,7 +636,7 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
 
   return {
     async bip39RootSeedFromMnemonic(mnemonic, passphrase) {
-      checkPhraseArgs(mnemonic, passphrase);
+      checkMnemonicArgs(mnemonic, passphrase);
       return guard((raw) => raw.bip39RootSeedFromMnemonic(mnemonic, passphrase));
     },
 
@@ -631,23 +644,25 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
       if (typeof suite !== "string") {
         throw new TypeError("suite must be a string");
       }
+      checkSeeds({ root });
       checkLevels(account, index);
       return guard((raw) => raw.pqSeed(suite, root, account, index));
     },
 
     async ed25519Bip44Seed(root, account, index) {
+      checkSeeds({ root });
       checkLevels(account, index);
       return guard((raw) => raw.ed25519Bip44Seed(root, account, index));
     },
 
     async substrateSr25519Seed(mnemonic, password, path) {
-      checkPhraseArgs(mnemonic, password);
+      checkMnemonicArgs(mnemonic, password);
       checkPath(path);
       return guard((raw) => raw.substrateSr25519Seed(mnemonic, password, path));
     },
 
     async substrateEd25519Seed(mnemonic, password, path) {
-      checkPhraseArgs(mnemonic, password);
+      checkMnemonicArgs(mnemonic, password);
       checkPath(path);
       return guard((raw) => raw.substrateEd25519Seed(mnemonic, password, path));
     },
@@ -757,16 +772,18 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
     },
 
     async keygenFromComponentSeeds(suite, classicalSeed, pqSeed) {
+      checkSeeds({ classicalSeed, pqSeed });
       return guard((raw) => {
         const pair = raw.keygenFromComponentSeeds(suite, classicalSeed, pqSeed);
         try {
-          // Copy both fields out before free(): free() releases the wasm
-          // memory the wasm-bindgen accessors view, and a caller holding
-          // on to either Uint8Array past that point would read freed
-          // memory.
+          // Copy both fields out before free(), as keygenFromSeed does, and
+          // clear the original secret key so the caller holds the only copy.
+          const secretKey = pair.secretKey;
+          const copy = secretKey.slice();
+          secretKey.fill(0);
           return {
             publicKey: pair.publicKey.slice(),
-            secretKey: pair.secretKey.slice(),
+            secretKey: copy,
           };
         } finally {
           pair.free();

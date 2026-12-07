@@ -1083,19 +1083,16 @@ static int check_null_pointer_and_profile(void) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Mnemonic -> junction -> keypair -> VRF, end to end                    */
+/* Master seed -> junction -> keypair -> VRF, end to end                */
 /* ------------------------------------------------------------------ */
 
-/* A fixed recovery phrase becomes a BIP-39 root and an SR-ML-44 QUIP HD
- * seed, a hard junction derives a child seed from it, an SR-ML-44 keypair is
- * generated from that child, and the VRF is evaluated, verified, and turned into output bytes. SR-ML-44 rather than
+/* A hard junction derives a child of a fixed master seed, an SR-ML-44
+ * keypair is generated from that child, and the VRF is evaluated, verified,
+ * and turned into output bytes. SR-ML-44 rather than
  * ED-SH/SR-SH: this path needs no stateless budget store, so it exercises the
  * seed and VRF entry points without dragging in the budget vtable checked
  * elsewhere in this file. */
 static int check_seed_and_vrf(void) {
-    const char *mnemonic =
-        "abandon abandon abandon abandon abandon abandon abandon abandon "
-        "abandon abandon abandon about";
     const uint8_t input[] = "epoch-7/slot-42/randomness";
     const uint8_t out_ctx[] = "leadership-score";
 
@@ -1105,11 +1102,8 @@ static int check_seed_and_vrf(void) {
     uint8_t *proof = NULL;
 
     uint8_t master[PQHS_MASTER_SEED_LEN];
-    uint8_t root[PQHS_ROOT_SEED_LEN];
-    int rc = pqhs_bip39_root_seed_from_mnemonic(mnemonic, NULL, root, sizeof(root));
-    if (rc != PQHS_OK) return fail("bip39_root_seed_from_mnemonic", rc);
-    rc = pqhs_pq_seed(3, root, sizeof(root), 0, 0, master, sizeof(master));
-    if (rc != PQHS_OK) return fail("pq_seed", rc);
+    memset(master, 0x42, sizeof(master));
+    int rc;
 
     uint8_t chain_code[PQHS_CHAIN_CODE_LEN];
     memset(chain_code, 0x24, sizeof(chain_code));
