@@ -150,34 +150,18 @@ hides the no-allocator half of the same module from the no-allocator run.
 The `stateful` suites need `std`, because the reference signer needs `std`
 today.
 
-### Ed25519 verification and key admission (QPA-01)
+### Ed25519 public-key admission
 
-Ed25519 public keys MUST decode to a point that is not small-order. The
-identity and points of order 2, 4 or 8 MUST be rejected, including their
-non-canonical encodings. This rule applies to key registration, imports,
-rotation targets and signature verification in EdMl44, EdFn512 and EdSh.
-A hybrid proof of possession does not make a small-order classical key safe:
-its classical signature is publicly constructible without a secret key.
-
-`ClassicalScheme::public_key_is_valid` exposes the component admission rule.
-Ed25519 overrides the default length check with decoding and small-order
-rejection. External registries must call it before trusting a key. Stateful
-public-key constructors and rotation verification enforce the same policy.
-These checks establish key suitability, not the identity of its owner.
-
-For admitted keys, verification retains ed25519-zebra's ZIP-215 rules:
-non-canonical encodings of A and R are accepted, s must be canonical, and the
-cofactored equation [8][s]B = [8]R + [8][k]A must hold. Mixed-order keys remain
-accepted. This change does not impose canonical encodings, prime-subgroup
-membership, small-order rejection of R, or the cofactorless equation.
-Implementations MUST agree on the acceptance rules in consensus deployments;
-substituting a strict verifier can still introduce other disagreements.
-
-Key derivation, signing, suite labels and wire formats are unchanged. The
-weak-key rejection is an acceptance change that requires coordinated
-activation in an existing consensus system.
-Tests assert weak-key rejection and honest signature compatibility, and fail
-on regressions. Dependency behavior is not a reason to waive this policy.
+The ed25519 component rejects a public key that decodes to a point of small
+order, which includes the identity and every non-canonical encoding of such a
+point. Key import, rotation targets, and signature verification all apply this
+check through `ClassicalScheme::public_key_is_valid`. The reason is that a
+small-order key lets anyone construct a valid classical signature without a
+secret key, and that removes the classical half of the hybrid scheme. For
+every other key, verification follows ZIP-215 through `ed25519-zebra`. A
+second verifier of these suites must reject small-order keys. In a consensus
+deployment it must also use the ZIP-215 rules, because a strict RFC 8032
+verifier disagrees on non-canonical encodings and mixed-order keys.
 
 ### Component traits
 

@@ -23,12 +23,11 @@ pub trait ClassicalScheme {
     /// varies in length.
     const SIGNATURE_LEN: usize;
 
-    /// Whether an external public key satisfies this component's admission policy.
+    /// Whether a public key is safe to accept for this component.
     ///
-    /// The default checks only the length. Components with additional key
-    /// restrictions must override this method and enforce the same policy in
-    /// [`verify`](Self::verify). Ed25519 also rejects undecodable and small-order
-    /// points. This check does not authenticate a key or prove possession.
+    /// The default checks only the length. A component that rejects more keys
+    /// must override this method and apply the same rule in
+    /// [`verify`](Self::verify). This does not authenticate the key.
     fn public_key_is_valid(pk: &[u8]) -> bool {
         pk.len() == Self::PUBLIC_KEY_LEN
     }
