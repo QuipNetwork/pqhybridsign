@@ -14,19 +14,13 @@ use zeroize::Zeroize;
 
 /// sr25519 classical component, Schnorr over Ristretto.
 ///
-/// Public keys must decode to a non-identity Ristretto point (QPA-02).
-/// The identity has a publicly known zero secret: signatures with `R = s*B`
-/// satisfy the verification equation for every message and signing context.
-/// A valid post-quantum signature cannot restore that classical protection.
-///
-/// [`public_key_is_valid`](ClassicalScheme::public_key_is_valid) exposes this
-/// rule for key registration and import. Signature verification, VRF
-/// verification and VRF output derivation enforce the same rule. It validates
-/// the public key, without authenticating its owner or proving possession.
-///
-/// Generated keys, signatures and wire formats are unchanged. Deployments
-/// upgrading an existing consensus system must coordinate the stricter
-/// acceptance rule and account for historical verification.
+/// A public key must decode to a Ristretto point other than the identity. The
+/// secret scalar of the identity key is zero, so for any scalar `s` the
+/// signature `(R = s·B, s)` verifies for every message and signing context, and
+/// the hybrid would rest on its post-quantum half alone.
+/// [`public_key_is_valid`](ClassicalScheme::public_key_is_valid) applies the
+/// rule at key admission, and verification and the VRF functions apply it to
+/// every public key they decode.
 #[derive(Clone, Copy, Debug)]
 pub struct Sr25519;
 
@@ -102,7 +96,9 @@ impl ClassicalScheme for Sr25519 {
     }
 }
 
-/// Decode once and apply the shared admission policy at every public-key entry.
+/// Decode a public key and reject the identity, which
+/// `schnorrkel::PublicKey::from_bytes` accepts. Every function here that takes
+/// a public key calls this, so admission and verification use one rule.
 fn parse_public_key(pk: &[u8]) -> Result<PublicKey> {
     let public = PublicKey::from_bytes(pk).map_err(|_| Error::ComponentFailure)?;
     if public.as_point().is_identity() {

@@ -1446,10 +1446,10 @@ mod tests {
 
     #[cfg(feature = "alloc")]
     #[test]
-    fn qpa02_valid_authorization_cannot_install_an_identity_sr25519_key() {
+    fn valid_authorization_cannot_install_an_identity_sr25519_key() {
         use crate::classical::Sr25519;
         let (sk, pk) = stateful_composite::keygen::<SrFakeH>(&[42; 32], 1).unwrap();
-        let ctx = b"QPA-02 rotation";
+        let ctx = b"identity key rotation";
         let mut sig = alloc::vec![0; rotation_signature_len::<SrFakeH>()];
         for kind in [RotationKind::FullSwap, RotationKind::StatefulGraft] {
             let mut p = RotationPayload {

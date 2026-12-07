@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// QPA-02 must remain enforced through the published Promise API.
+// Identity sr25519 keys must stay rejected through the published Promise API.
 import { createRequire } from "node:module";
 import test from "node:test";
 import assert from "node:assert/strict";
 
 const require = createRequire(import.meta.url);
 const pqhs = require("../dist/index.node.cjs");
-const message = new TextEncoder().encode("QPA-02 npm regression");
-const context = new TextEncoder().encode("qpa02");
+const message = new TextEncoder().encode("identity key regression");
+const context = new TextEncoder().encode("identity-key");
 const zero = new Uint8Array(64); // R = identity, s = 0.
 zero[63] = 0x80;
 const one = zero.slice();
+// Compressed Ristretto basepoint B.
 one.set(Buffer.from("e2f2ae0a6abc4e71a884a961c500515f58e30b6aa582dd8db6a65945e08d2d76", "hex"));
 one[32] = 1; // R = B, s = 1.
 

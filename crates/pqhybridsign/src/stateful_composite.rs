@@ -2315,7 +2315,7 @@ mod tests {
         feature = "profile-128s-q20"
     ))]
     #[test]
-    fn qpa02_srsh_rejects_identity_imports_and_both_signature_paths() {
+    fn srsh_verification_rejects_an_identity_classical_key() {
         use crate::shrincs::SrSh;
         use curve25519_dalek::constants::RISTRETTO_BASEPOINT_COMPRESSED;
 
@@ -2350,23 +2350,10 @@ mod tests {
             .unwrap();
         let bytes = hex::decode(entry.public_key_hex).unwrap();
         let pk = PublicKey::<SrSh>::from_bytes(&bytes).unwrap();
-        let stored = pk.stored_form().unwrap();
-        PublicKey::<SrSh>::from_stored_commitment_and_bundle(&stored, pk.pq_verify_key()).unwrap();
-        let mut weak_bytes = bytes.clone();
+        let mut weak_bytes = bytes;
         weak_bytes[..32].fill(0);
-        assert_eq!(
-            PublicKey::<SrSh>::from_bytes(&weak_bytes).err(),
-            Some(Error::ComponentFailure)
-        );
-        let mut weak_stored = stored;
-        weak_stored[..32].fill(0);
-        assert_eq!(
-            PublicKey::<SrSh>::from_stored_commitment_and_bundle(&weak_stored, pk.pq_verify_key())
-                .err(),
-            Some(Error::ComponentFailure),
-        );
-        // Bypass the constructors deliberately: verification must reject a
-        // legacy stored identity key even if admission happened before this fix.
+        // Bypass admission so this checks that verification itself rejects an
+        // identity classical key.
         let weak_pk = PublicKey::<SrSh> {
             bytes: weak_bytes,
             _suite: PhantomData,
@@ -2395,7 +2382,7 @@ mod tests {
             };
             assert!(verify(&pk, &msg, &ctx, &sig));
             sig[..64].fill(0);
-            sig[63] = 0x80; // R = identity, s = 0, required schnorrkel marker.
+            sig[63] = 0x80; // R = identity, s = 0, with the schnorrkel marker bit set.
             assert!(!verify(&weak_pk, &msg, &ctx, &sig));
             sig[..32].copy_from_slice(RISTRETTO_BASEPOINT_COMPRESSED.as_bytes());
             sig[32] = 1; // R = B, s = 1. The PQ half stays valid in both cases.

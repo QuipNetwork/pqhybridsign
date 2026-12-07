@@ -201,3 +201,27 @@ fn ed_sh_import_rejects_a_small_order_classical_key() {
         );
     }
 }
+
+#[test]
+fn sr_sh_import_rejects_an_identity_classical_key() {
+    let f = fixture::sr_sh();
+    let pk = PublicKey::<SrSh>::from_bytes(&f.public_key).expect("honest key imports");
+    let stored = pk.stored_form().expect("stored form");
+    PublicKey::<SrSh>::from_stored_commitment_and_bundle(&stored, pk.pq_verify_key())
+        .expect("honest stored key imports");
+
+    let mut bytes = f.public_key.clone();
+    bytes[..32].fill(0);
+    assert_eq!(
+        PublicKey::<SrSh>::from_bytes(&bytes).err(),
+        Some(Error::ComponentFailure)
+    );
+
+    let mut weak_stored = stored;
+    weak_stored[..32].fill(0);
+    assert_eq!(
+        PublicKey::<SrSh>::from_stored_commitment_and_bundle(&weak_stored, pk.pq_verify_key())
+            .err(),
+        Some(Error::ComponentFailure)
+    );
+}

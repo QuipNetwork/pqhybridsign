@@ -163,32 +163,16 @@ second verifier of these suites must reject small-order keys. In a consensus
 deployment it must also use the ZIP-215 rules, because a strict RFC 8032
 verifier disagrees on non-canonical encodings and mixed-order keys.
 
-### Sr25519 verification and key admission (QPA-02)
+### Sr25519 public-key admission
 
-Sr25519 public keys MUST decode to a non-identity Ristretto point. The
-identity encodes as 32 zero bytes and MUST be rejected in SrMl44, SrFn512
-and SrSh signature verification, public-key imports and rotation targets.
-Checking only the signature's R is insufficient: with an identity public
-key, both `R = identity, s = 0` and `R = B, s = 1` satisfy the signature
-equation for every message and signing context. A valid PQ signature does
-not restore the missing classical protection.
-
-`Sr25519::public_key_is_valid` exposes the admission rule through
-`ClassicalScheme`. Signature verification, VRF verification and VRF output
-derivation share the same checked parser. Stateful public-key constructors
-and rotation verification enforce this component policy. External registries
-MUST apply it before installing a key, in addition to authorization and
-proof-of-possession checks. For composite keys, check the full key length
-before passing the leading 32-byte classical component to the helper.
-
-Ristretto decoding already enforces canonical encodings; identity is its
-only low-order point. This change adds no signature-R restriction and
-changes no key derivation, signing, suite labels or wire formats. Existing
-consensus deployments must coordinate activation of the stricter acceptance
-rule and preserve historical verification where their protocol requires it.
-
-See the [remediation record](docs/qpa-02-remediation.md) for validation and
-the SDK key-admission trace.
+The sr25519 component rejects a public key that decodes to the Ristretto
+identity, whose encoding is 32 zero bytes. The secret scalar of that key is
+zero, so `R = B` with `s = 1` verifies for every message, and a check on `R`
+alone does not stop the forgery. Ristretto decoding rejects non-canonical
+encodings, and the identity is its only point of small order. Key import,
+rotation targets, signature verification, and the verifiable random function
+apply this rule. A second verifier of these suites must also reject the
+identity key.
 
 ### Component traits
 
