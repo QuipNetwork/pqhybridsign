@@ -36,7 +36,7 @@ bip39 = { version = "2.2", default-features = false, optional = true, features =
 # normalizes into a `String` it never wipes. The version is the one that
 # `bip39`'s optional NFKD dependency resolved to.
 unicode-normalization = { version = "0.1.26", default-features = false, optional = true }
-# HMAC-SHA256 for the Ledger root chain code. Already in the tree through
+# HMAC-SHA256 for the BIP32-Ed25519 root chain code. Already in the tree through
 # `hkdf`.
 hmac = { version = "0.12", default-features = false, optional = true }
 # Transcripts for the hybrid VRF's DLEQ proof. Already in the tree as
@@ -88,7 +88,7 @@ default = ["std", "stateful", "phrase"]
 std = ["alloc", "schnorrkel/std", "ed25519-zebra/std"]
 alloc = []
 # Component seeds from a recovery phrase (`phrase`): QUIP HD v1 for the
-# post-quantum half, and the polkadot.js and Ledger derivations for the
+# post-quantum half, and the polkadot.js and BIP-44 derivations for the
 # classical half. On by default. Standard BIP-39 needs NFKD of the phrase and
 # the passphrase, so this feature pulls in `bip39` and
 # `unicode-normalization`. Verifier and `no_std` builds that never see a

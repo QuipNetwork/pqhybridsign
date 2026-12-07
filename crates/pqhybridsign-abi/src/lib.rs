@@ -82,7 +82,7 @@ mod vrf;
 pub use error::AbiError;
 pub use handle::{sign_stateful_with_handle, sign_stateless_with_handle, StatefulKeyHandle};
 pub use seed::{
-    derive_hard_junction, derive_hard_junction_path, ledger_seed, pq_seed, substrate_seed,
+    bip44_seed, derive_hard_junction, derive_hard_junction_path, pq_seed, substrate_seed,
     CHAIN_CODE_LEN, MASTER_SEED_LEN,
 };
 pub use sizes::{public_key_len, secret_key_len, signature_len, stored_public_key_len};

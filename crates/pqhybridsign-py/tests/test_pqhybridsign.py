@@ -826,8 +826,8 @@ def test_phrase_seeds_match_the_core_kats_and_feed_keygen():
     assert phs.pq_seed(phs.Suite.SR_FN_512, LEGAL, "", 0, 0) == pq
     classical = phs.substrate_seed(LEGAL)
     assert classical.hex() == "6fa2796b0071cac425d8a7851038318c2c37dcebfe4bae73197ce93e75909bd2"
-    ledger = phs.ledger_seed(LEGAL, None, 1, 7)
-    assert ledger.hex() == "906963256a91397f8846e3437b39db0da5a5c7f5472144fffe094b3fb927aa5c"
+    bip44 = phs.bip44_seed(LEGAL, None, 1, 7)
+    assert bip44.hex() == "906963256a91397f8846e3437b39db0da5a5c7f5472144fffe094b3fb927aa5c"
     _sk, pk = phs.keygen_from_component_seeds(phs.Suite.SR_FN_512, classical, pq)
     # The polkadot.js sr25519 account for the phrase.
     assert pk[:32].hex() == "625e25364c7b68e0a83065ccb40afed43f8fe933e669b24f3d69a57eddb3b715"
@@ -844,15 +844,15 @@ def test_phrase_seed_refusals():
     with pytest.raises(phs.InvalidMnemonicError):
         phs.substrate_seed("legal winner")
     with pytest.raises(phs.InvalidMnemonicError):
-        phs.ledger_seed("legal winner")
+        phs.bip44_seed("legal winner")
     with pytest.raises(phs.HdIndexOutOfRangeError):
         phs.pq_seed(phs.Suite.SR_FN_512, LEGAL, account=2**31)
     with pytest.raises(phs.HdIndexOutOfRangeError):
-        phs.ledger_seed(LEGAL, index=2**32 - 1)
+        phs.bip44_seed(LEGAL, index=2**32 - 1)
     with pytest.raises(OverflowError):
         phs.pq_seed(phs.Suite.SR_FN_512, LEGAL, index=-1)
     with pytest.raises(OverflowError):
-        phs.ledger_seed(LEGAL, account=2**32)
+        phs.bip44_seed(LEGAL, account=2**32)
 
 
 # Any 32 bytes are a valid parent master seed.

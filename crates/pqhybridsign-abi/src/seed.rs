@@ -80,7 +80,7 @@ pub fn derive_hard_junction_path(
 /// The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
 /// QUIP HD v1 (`pqhybridsign::phrase::pq_seed`; `None` is an empty
 /// passphrase). Pass it with a classical seed from [`substrate_seed`] or
-/// [`ledger_seed`] to [`crate::keygen_from_component_seeds`] with the same
+/// [`bip44_seed`] to [`crate::keygen_from_component_seeds`] with the same
 /// `suite`. `out` holds secret material. Wipe it when finished.
 ///
 /// # Errors
@@ -128,24 +128,23 @@ pub fn substrate_seed(
     Ok(())
 }
 
-/// The ed25519 seed of the Ledger Polkadot app at
-/// `m/44'/354'/account'/0'/index'` (`pqhybridsign::phrase::ledger_seed`;
-/// `None` is an empty passphrase). It gives the same ed25519 account as a
-/// Ledger device. `out` holds secret material. Wipe it when finished.
+/// The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of
+/// the BIP-39 seed (`pqhybridsign::phrase::bip44_seed`; `None` is an empty
+/// passphrase). It gives the same ed25519 account as Ledger and Talisman. `out` holds secret material. Wipe it when finished.
 ///
 /// # Errors
 ///
 /// [`AbiError::HdIndexOutOfRange`] if `account` or `index` is `2^31` or
 /// more. [`AbiError::InvalidMnemonic`] if `phrase` is not a valid English
 /// BIP39 mnemonic.
-pub fn ledger_seed(
+pub fn bip44_seed(
     phrase: &str,
     passphrase: Option<&str>,
     account: u32,
     index: u32,
     out: &mut [u8; MASTER_SEED_LEN],
 ) -> Result<(), AbiError> {
-    let seed = phrase::ledger_seed(phrase, passphrase.unwrap_or(""), account, index)?;
+    let seed = phrase::bip44_seed(phrase, passphrase.unwrap_or(""), account, index)?;
     out.copy_from_slice(&*seed);
     Ok(())
 }
@@ -239,7 +238,7 @@ mod tests {
             hex(&out),
             "6fa2796b0071cac425d8a7851038318c2c37dcebfe4bae73197ce93e75909bd2"
         );
-        ledger_seed(LEGAL, None, 1, 7, &mut out).unwrap();
+        bip44_seed(LEGAL, None, 1, 7, &mut out).unwrap();
         assert_eq!(
             hex(&out),
             "906963256a91397f8846e3437b39db0da5a5c7f5472144fffe094b3fb927aa5c"
@@ -260,7 +259,7 @@ mod tests {
             Err(AbiError::HdIndexOutOfRange)
         );
         assert_eq!(
-            ledger_seed(LEGAL, None, 0, u32::MAX, &mut out),
+            bip44_seed(LEGAL, None, 0, u32::MAX, &mut out),
             Err(AbiError::HdIndexOutOfRange)
         );
         assert_eq!(
@@ -272,7 +271,7 @@ mod tests {
             Err(AbiError::InvalidMnemonic)
         );
         assert_eq!(
-            ledger_seed("legal winner", None, 0, 0, &mut out),
+            bip44_seed("legal winner", None, 0, 0, &mut out),
             Err(AbiError::InvalidMnemonic)
         );
     }

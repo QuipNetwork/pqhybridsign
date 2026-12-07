@@ -25,7 +25,7 @@ fn seed_bytes(
 
 /// The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
 /// QUIP HD v1 (DESIGN.md, "Phrase derivation"). Pass it with a classical
-/// seed from `substrate_seed` or `ledger_seed` to
+/// seed from `substrate_seed` or `bip44_seed` to
 /// `keygen_from_component_seeds` with the same suite.
 ///
 /// The returned seed is a Python `bytes` object and holds secret material.
@@ -73,9 +73,9 @@ fn substrate_seed(py: Python<'_>, phrase: &str, password: Option<&str>) -> PyRes
     })
 }
 
-/// The ed25519 seed of the Ledger Polkadot app at
-/// `m/44'/354'/account'/0'/index'`. It gives the same ed25519 account as a
-/// Ledger device. The returned seed holds secret material; see `pq_seed`
+/// The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of
+/// the BIP-39 seed. It gives the same ed25519 account as Ledger and
+/// Talisman. The returned seed holds secret material; see `pq_seed`
 /// for the zeroizing caveat.
 ///
 /// # Errors
@@ -83,7 +83,7 @@ fn substrate_seed(py: Python<'_>, phrase: &str, password: Option<&str>) -> PyRes
 /// As `pq_seed`, without the suite errors.
 #[pyfunction]
 #[pyo3(signature = (phrase, passphrase=None, account=0, index=0))]
-fn ledger_seed(
+fn bip44_seed(
     py: Python<'_>,
     phrase: &str,
     passphrase: Option<&str>,
@@ -91,7 +91,7 @@ fn ledger_seed(
     index: u32,
 ) -> PyResult<Py<PyBytes>> {
     seed_bytes(py, |out| {
-        pqhybridsign_abi::ledger_seed(phrase, passphrase, account, index, out)
+        pqhybridsign_abi::bip44_seed(phrase, passphrase, account, index, out)
     })
 }
 
@@ -199,7 +199,7 @@ fn derive_hard_junction_path(
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pq_seed, m)?)?;
     m.add_function(wrap_pyfunction!(substrate_seed, m)?)?;
-    m.add_function(wrap_pyfunction!(ledger_seed, m)?)?;
+    m.add_function(wrap_pyfunction!(bip44_seed, m)?)?;
     m.add_function(wrap_pyfunction!(derive_hard_junction, m)?)?;
     m.add_function(wrap_pyfunction!(derive_hard_junction_path, m)?)?;
     Ok(())

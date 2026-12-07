@@ -195,7 +195,7 @@ const VRF_CTX = new TextEncoder().encode("leadership-score");
 const LEGAL = "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const LEGAL_PQ_SR_FN_512 = "742631f4c9c30deeaa966c0e1a449be8b9c2466bd87f3b55d8076d713e32d9e4";
 const LEGAL_SUBSTRATE = "6fa2796b0071cac425d8a7851038318c2c37dcebfe4bae73197ce93e75909bd2";
-const LEGAL_LEDGER_1_7 = "906963256a91397f8846e3437b39db0da5a5c7f5472144fffe094b3fb927aa5c";
+const LEGAL_BIP44_1_7 = "906963256a91397f8846e3437b39db0da5a5c7f5472144fffe094b3fb927aa5c";
 // The polkadot.js sr25519 account for LEGAL.
 const LEGAL_SR_ACCOUNT = "625e25364c7b68e0a83065ccb40afed43f8fe933e669b24f3d69a57eddb3b715";
 const hex = (bytes) => Buffer.from(bytes).toString("hex");
@@ -206,7 +206,7 @@ test("phrase seeds reach the core KATs and feed keygenFromComponentSeeds", async
   assert.deepEqual(await pqhs.pqSeed("SR-FN-512", LEGAL, "", 0, 0), pq);
   const classical = await pqhs.substrateSeed(LEGAL);
   assert.equal(hex(classical), LEGAL_SUBSTRATE);
-  assert.equal(hex(await pqhs.ledgerSeed(LEGAL, null, 1, 7)), LEGAL_LEDGER_1_7);
+  assert.equal(hex(await pqhs.bip44Seed(LEGAL, null, 1, 7)), LEGAL_BIP44_1_7);
   const { publicKey } = await pqhs.keygenFromComponentSeeds("SR-FN-512", classical, pq);
   assert.equal(hex(publicKey.subarray(0, 32)), LEGAL_SR_ACCOUNT);
   await assert.rejects(() => pqhs.keygenFromComponentSeeds("SR-FN-512", classical.subarray(0, 31), pq));
@@ -217,12 +217,12 @@ test("phrase seeds refuse stateful suites, bad levels and bad phrases", async ()
   await assert.rejects(() => pqhs.pqSeed("XX-YY", LEGAL), /unknown suite/);
   for (const bad of [-1, 2 ** 31, 2 ** 32 + 1, 1.5, Number.NaN]) {
     await assert.rejects(() => pqhs.pqSeed("SR-FN-512", LEGAL, null, bad), /account/);
-    await assert.rejects(() => pqhs.ledgerSeed(LEGAL, null, 0, bad), /index/);
+    await assert.rejects(() => pqhs.bip44Seed(LEGAL, null, 0, bad), /index/);
   }
   for (const derive of [
     () => pqhs.pqSeed("SR-FN-512", "legal winner"),
     () => pqhs.substrateSeed("legal winner"),
-    () => pqhs.ledgerSeed("legal winner"),
+    () => pqhs.bip44Seed("legal winner"),
   ]) {
     await assert.rejects(derive, /not a valid English BIP39/);
   }
@@ -235,7 +235,7 @@ test("phrase seeds refuse wrong-typed arguments with a TypeError", async () => {
   await assert.rejects(() => pqhs.substrateSeed(LEGAL, 1234), TypeError);
   for (const bad of ["", "1", true]) {
     await assert.rejects(() => pqhs.pqSeed("SR-FN-512", LEGAL, null, bad), TypeError);
-    await assert.rejects(() => pqhs.ledgerSeed(LEGAL, null, 0, bad), TypeError);
+    await assert.rejects(() => pqhs.bip44Seed(LEGAL, null, 0, bad), TypeError);
   }
 });
 

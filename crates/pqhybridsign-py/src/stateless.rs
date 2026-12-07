@@ -53,7 +53,7 @@ pub(crate) fn keygen_from_seed(
 }
 
 /// Derive a keypair for `suite` from separately derived component seeds:
-/// a 32-byte classical seed (`substrate_seed` or `ledger_seed`) and a
+/// a 32-byte classical seed (`substrate_seed` or `bip44_seed`) and a
 /// 32-byte post-quantum seed (`pq_seed`). Returns `(secret_key,
 /// public_key)`, with the caveat of `keygen_from_seed`.
 ///

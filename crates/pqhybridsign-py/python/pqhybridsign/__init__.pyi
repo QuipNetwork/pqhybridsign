@@ -234,7 +234,7 @@ def keygen_from_component_seeds(
     suite: Suite, classical_seed: ReadableBuffer, pq_seed: ReadableBuffer
 ) -> tuple[bytes, bytes]:
     """Derive a keypair for `suite` (one of the four stateless suites) from a
-    32-byte classical seed (`substrate_seed` or `ledger_seed`) and a 32-byte
+    32-byte classical seed (`substrate_seed` or `bip44_seed`) and a 32-byte
     post-quantum seed (`pq_seed`).
 
     Returns `(secret_key, public_key)`, with the caveat of
@@ -483,15 +483,14 @@ def substrate_seed(phrase: str, password: Optional[str] = None) -> bytes:
 
     Raises `InvalidMnemonicError` for an invalid phrase."""
 
-def ledger_seed(
+def bip44_seed(
     phrase: str,
     passphrase: Optional[str] = None,
     account: int = 0,
     index: int = 0,
 ) -> bytes:
-    """The ed25519 seed of the Ledger Polkadot app at
-    `m/44'/354'/account'/0'/index'`: the same ed25519 account as a Ledger
-    device.
+    """The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'`
+    of the BIP-39 seed: the same ed25519 account as Ledger and Talisman.
 
     Raises `HdIndexOutOfRangeError`, `OverflowError` and
     `InvalidMnemonicError` as `pq_seed` does."""

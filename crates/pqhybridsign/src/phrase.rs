@@ -10,8 +10,9 @@
 //!   `77204ed8`).
 //! - [`substrate_seed`]: the classical seed that polkadot.js and `subkey`
 //!   derive from the phrase, for sr25519 and ed25519 keys.
-//! - [`ledger_seed`]: the ed25519 seed of the Ledger Polkadot app at
-//!   `m/44'/354'/account'/0'/index'`, as polkadot.js `hdLedger` derives it.
+//! - [`bip44_seed`]: the ed25519 seed at the BIP-44 path
+//!   `m/44'/354'/account'/0'/index'` of the BIP-39 seed, as Ledger, Talisman
+//!   and polkadot.js `hdLedger` derive it.
 //!
 //! Pass one classical seed and the post-quantum seed to the suite's
 //! `keypair_from_component_seeds`. DESIGN.md, "Phrase derivation", has the
@@ -32,8 +33,8 @@ const HARDENED_OFFSET: u32 = 0x8000_0000;
 const QUIP_PURPOSE: u32 = 0x514E;
 /// QUIP HD network level: the fixed QUIP wallet network, 20049.
 const QUIP_NETWORK: u32 = 20_049;
-/// SLIP-44 coin type of the Ledger Polkadot app, used for every network.
-const LEDGER_COIN: u32 = 354;
+/// SLIP-44 coin type of Polkadot. Ledger and Talisman use it for every network.
+const POLKADOT_COIN: u32 = 354;
 /// PBKDF2 rounds of BIP-39 and of the Substrate seed.
 const PBKDF2_ROUNDS: u32 = 2048;
 
@@ -111,17 +112,19 @@ pub fn substrate_seed(phrase: &str, password: &str) -> Result<Zeroizing<[u8; 32]
     Ok(out)
 }
 
-/// The 32-byte ed25519 seed of the Ledger Polkadot app at
-/// `m/44'/354'/account'/0'/index'`, as polkadot.js `hdLedger` derives it:
-/// BIP32-Ed25519 from the standard BIP-39 seed. It is an ed25519 seed. An
-/// sr25519 key from it matches no Ledger account.
+/// The 32-byte ed25519 seed at the BIP-44 path
+/// `m/44'/354'/account'/0'/index'` of the standard BIP-39 seed, with
+/// BIP32-Ed25519 child keys, as Ledger, Talisman and polkadot.js `hdLedger`
+/// derive it. Wallets that use SLIP-10 for ed25519 derive a different key at
+/// the same path. It is an ed25519 seed: an sr25519 key from it matches no
+/// wallet account.
 ///
 /// # Errors
 ///
 /// [`Error::HdIndexOutOfRange`] when `account` or `index` is `2^31` or more,
 /// checked before the PBKDF2 work. [`Error::InvalidMnemonic`] when the phrase
 /// is not a valid English BIP-39 mnemonic.
-pub fn ledger_seed(
+pub fn bip44_seed(
     phrase: &str,
     passphrase: &str,
     account: u32,
@@ -129,9 +132,9 @@ pub fn ledger_seed(
 ) -> Result<Zeroizing<[u8; 32]>> {
     check_levels(account, index)?;
     let seed = bip39_seed(phrase, passphrase)?;
-    let mut node = ledger_master(&*seed);
-    for level in [44, LEDGER_COIN, account, 0, index] {
-        ledger_child(&mut node, level + HARDENED_OFFSET);
+    let mut node = bip32_ed25519_master(&*seed);
+    for level in [44, POLKADOT_COIN, account, 0, index] {
+        bip32_ed25519_child(&mut node, level + HARDENED_OFFSET);
     }
     let mut out = Zeroizing::new([0u8; 32]);
     out.copy_from_slice(&node[..32]);
@@ -168,7 +171,7 @@ fn quip_leaf(seed: &[u8], algorithm: u32, account: u32, index: u32) -> Zeroizing
 }
 
 /// polkadot.js `ledgerMaster`: the extended key `kL || kR || chain code`.
-fn ledger_master(seed: &[u8]) -> Zeroizing<[u8; 96]> {
+fn bip32_ed25519_master(seed: &[u8]) -> Zeroizing<[u8; 96]> {
     const KEY: &[u8] = b"ed25519 seed";
     let mut node = Zeroizing::new([0u8; 96]);
     // HMAC pads a short key with zeros to the block size, so the padded key
@@ -199,7 +202,7 @@ fn ledger_master(seed: &[u8]) -> Zeroizing<[u8; 96]> {
 }
 
 /// polkadot.js `ledgerDerivePrivate` for a hardened `index`: BIP32-Ed25519.
-fn ledger_child(node: &mut [u8; 96], index: u32) {
+fn bip32_ed25519_child(node: &mut [u8; 96], index: u32) {
     let mut z = Zeroizing::new([0u8; 64]);
     let mut chain = Zeroizing::new([0u8; 64]);
     for (prefix, out) in [(0x00, &mut z), (0x01, &mut chain)] {
@@ -467,7 +470,7 @@ mod tests {
     /// polkadot.js 14.0.3 `hdLedger`: the seed and its ed25519 public key.
     /// The 25th word of the last phrase is `hdLedger`'s passphrase.
     #[test]
-    fn ledger_seeds_and_keys_match_polkadot_js() {
+    fn bip44_seeds_and_keys_match_polkadot_js() {
         let kats = [
             (
                 LEGAL,
@@ -511,7 +514,7 @@ mod tests {
             ),
         ];
         for (phrase, passphrase, account, index, seed, ed_pk) in kats {
-            let classical = ledger_seed(phrase, passphrase, account, index).expect("valid");
+            let classical = bip44_seed(phrase, passphrase, account, index).expect("valid");
             assert_eq!(hex(&*classical), seed, "{account}/{index}");
             let mut sk = [0u8; 64];
             let mut pk = [0u8; 32];
@@ -595,7 +598,7 @@ mod tests {
                 Some(Error::InvalidMnemonic)
             );
             assert_eq!(substrate_seed(phrase, "").err(), Some(Error::InvalidMnemonic));
-            assert_eq!(ledger_seed(phrase, "", 0, 0).err(), Some(Error::InvalidMnemonic));
+            assert_eq!(bip44_seed(phrase, "", 0, 0).err(), Some(Error::InvalidMnemonic));
         }
         // The level is reported even for an invalid phrase, so the range
         // check runs before the PBKDF2 work.
@@ -607,7 +610,7 @@ mod tests {
                 pq_seed(HybridSuite::EdMl44, "legal winner", "", account, index).err(),
                 want
             );
-            assert_eq!(ledger_seed("legal winner", "", account, index).err(), want);
+            assert_eq!(bip44_seed("legal winner", "", account, index).err(), want);
         }
     }
 }

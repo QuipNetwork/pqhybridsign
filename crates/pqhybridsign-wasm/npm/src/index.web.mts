@@ -59,7 +59,7 @@ export function __loadForTest(): Promise<RawModule> {
 const api = createApi(load);
 
 export const {
-  ledgerSeed,
+  bip44Seed,
   pqSeed,
   substrateSeed,
   deriveHardJunction,

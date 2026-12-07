@@ -7,7 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Adds phrase derivation, behind a new `phrase` feature that is on by default.
 A recovery phrase derives the classical and the post-quantum half of a key
 on separate paths. The classical half can then be an existing Polkadot or
-Ledger account, and it does not expose the post-quantum half. Every key from a raw
+Ledger or Talisman account, and it does not expose the post-quantum half. Every key from a raw
 master seed, signature, verification result and wire format is unchanged.
 
 ### Removed
@@ -27,17 +27,18 @@ master seed, signature, verification result and wire format is unchanged.
   suite's key from a BIP-39 phrase, by QUIP HD v1 as the QUIP EVM SDK's
   `hd.ts` derives it. The algorithm levels are provisional.
 - `phrase::substrate_seed`: the classical seed of polkadot.js and `subkey`.
-- `phrase::ledger_seed`: the ed25519 seed of the Ledger Polkadot app at
-  `m/44'/354'/account'/0'/index'`, as polkadot.js `hdLedger` derives it.
+- `phrase::bip44_seed`: the ed25519 seed at the BIP-44 path
+  `m/44'/354'/account'/0'/index'` of the BIP-39 seed, as Ledger, Talisman
+  and polkadot.js `hdLedger` derive it.
 - `composite::keypair_from_component_seeds` and
   `composite_delta::keypair_from_component_seeds`: a keypair from separate
   classical and post-quantum seeds. See DESIGN.md, "Phrase derivation".
 - `Error::HdIndexOutOfRange`, behind the feature.
-- Bindings: `pq_seed`, `substrate_seed`, `ledger_seed`,
+- Bindings: `pq_seed`, `substrate_seed`, `bip44_seed`,
   `keygen_from_component_seeds` and `AbiError::HdIndexOutOfRange` (23) in
   the ABI, the same with a `pqhs_` prefix and `PQHS_ERR_HD_INDEX_OUT_OF_RANGE`
   (23) in C, the same names and `HdIndexOutOfRangeError` in Python, and
-  `pqSeed`, `substrateSeed`, `ledgerSeed` and `keygenFromComponentSeeds` in
+  `pqSeed`, `substrateSeed`, `bip44Seed` and `keygenFromComponentSeeds` in
   JavaScript.
 
 ### Dependencies

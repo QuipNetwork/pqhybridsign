@@ -67,7 +67,7 @@ pub unsafe extern "C" fn pqhs_keygen_from_seed(
 
 /// Derive a stateless keypair for `suite` from separately derived
 /// component seeds: a 32-byte classical seed (`pqhs_substrate_seed` or
-/// `pqhs_ledger_seed`) and a 32-byte post-quantum seed (`pqhs_pq_seed`).
+/// `pqhs_bip44_seed`) and a 32-byte post-quantum seed (`pqhs_pq_seed`).
 ///
 /// # Errors
 ///

@@ -93,8 +93,8 @@ pub enum Error {
     /// BIP39 mnemonic: wrong word count, an unknown word, or a bad checksum.
     #[cfg(feature = "phrase")]
     InvalidMnemonic,
-    /// A QUIP HD or Ledger path level was `2^31` or more. Every level is hardened, so
-    /// a level names the child before the `2^31` offset is added.
+    /// A QUIP HD or BIP-44 path level was `2^31` or more. Every level is
+    /// hardened, so a level names the child before the `2^31` offset is added.
     #[cfg(feature = "phrase")]
     HdIndexOutOfRange {
         /// The level that was rejected.

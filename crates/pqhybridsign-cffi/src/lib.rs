@@ -66,7 +66,7 @@ pub use keygen::{
 };
 pub use profile::pqhs_profile_name;
 pub use seed::{
-    pqhs_derive_hard_junction, pqhs_derive_hard_junction_path, pqhs_ledger_seed, pqhs_pq_seed,
+    pqhs_bip44_seed, pqhs_derive_hard_junction, pqhs_derive_hard_junction_path, pqhs_pq_seed,
     pqhs_substrate_seed, PQHS_CHAIN_CODE_LEN, PQHS_MASTER_SEED_LEN,
 };
 pub use sign::{pqhs_sign, pqhs_sign_deterministic, pqhs_verify};

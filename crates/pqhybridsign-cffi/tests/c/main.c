@@ -1178,7 +1178,7 @@ static int check_phrase_seeds(void) {
         0x74, 0x26, 0x31, 0xf4, 0xc9, 0xc3, 0x0d, 0xee, 0xaa, 0x96, 0x6c, 0x0e, 0x1a, 0x44, 0x9b, 0xe8,
         0xb9, 0xc2, 0x46, 0x6b, 0xd8, 0x7f, 0x3b, 0x55, 0xd8, 0x07, 0x6d, 0x71, 0x3e, 0x32, 0xd9, 0xe4,
     };
-    static const uint8_t want_ledger_1_7[PQHS_MASTER_SEED_LEN] = {
+    static const uint8_t want_bip44_1_7[PQHS_MASTER_SEED_LEN] = {
         0x90, 0x69, 0x63, 0x25, 0x6a, 0x91, 0x39, 0x7f, 0x88, 0x46, 0xe3, 0x43, 0x7b, 0x39, 0xdb, 0x0d,
         0xa5, 0xa5, 0xc7, 0xf5, 0x47, 0x21, 0x44, 0xff, 0xfe, 0x09, 0x4b, 0x3f, 0xb9, 0x27, 0xaa, 0x5c,
     };
@@ -1199,11 +1199,11 @@ static int check_phrase_seeds(void) {
     failures += expect_true("a null and an empty passphrase agree",
                             memcmp(pq, again, sizeof(pq)) == 0);
 
-    uint8_t ledger[PQHS_MASTER_SEED_LEN];
-    rc = pqhs_ledger_seed(phrase, NULL, 1, 7, ledger, sizeof(ledger));
-    failures += expect_rc("ledger_seed", rc, PQHS_OK);
-    failures += expect_true("the Ledger seed matches the core KAT",
-                            memcmp(ledger, want_ledger_1_7, sizeof(ledger)) == 0);
+    uint8_t bip44[PQHS_MASTER_SEED_LEN];
+    rc = pqhs_bip44_seed(phrase, NULL, 1, 7, bip44, sizeof(bip44));
+    failures += expect_rc("bip44_seed", rc, PQHS_OK);
+    failures += expect_true("the BIP-44 seed matches the core KAT",
+                            memcmp(bip44, want_bip44_1_7, sizeof(bip44)) == 0);
 
     uint8_t classical[PQHS_MASTER_SEED_LEN];
     rc = pqhs_substrate_seed(phrase, NULL, classical, sizeof(classical));
@@ -1237,7 +1237,7 @@ static int check_phrase_seeds(void) {
                           pqhs_pq_seed(9, phrase, NULL, 0, 0, pq, sizeof(pq)),
                           PQHS_ERR_INVALID_SUITE);
     failures += expect_rc("an account of 2^31",
-                          pqhs_ledger_seed(phrase, NULL, 0x80000000u, 0, pq, sizeof(pq)),
+                          pqhs_bip44_seed(phrase, NULL, 0x80000000u, 0, pq, sizeof(pq)),
                           PQHS_ERR_HD_INDEX_OUT_OF_RANGE);
     failures += expect_rc("an invalid phrase",
                           pqhs_substrate_seed("legal winner", NULL, pq, sizeof(pq)),

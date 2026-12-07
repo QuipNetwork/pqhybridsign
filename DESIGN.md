@@ -858,20 +858,21 @@ The classical seed comes from one of two wallet derivations:
   PBKDF2-HMAC-SHA512 over the phrase's entropy, salted with `"mnemonic" ||
   password`, first 32 bytes. It seeds sr25519 and ed25519 keys, and Substrate
   hard junctions such as `//Alice` apply to it in the integration.
-- `ledger_seed`: the Ledger Polkadot app, as polkadot.js `hdLedger`.
-  BIP32-Ed25519 from `seed64` at `m/44'/354'/account'/0'/index'`. Coin type
-  354 serves every network, so one phrase gives one account everywhere. Use it
-  for ed25519 keys only.
+- `bip44_seed`: the BIP-44 path `m/44'/354'/account'/0'/index'` of
+  `seed64`, with BIP32-Ed25519 child keys, as Ledger, Talisman and polkadot.js
+  `hdLedger` derive it. Wallets that use SLIP-10 for ed25519 derive a
+  different key at the same path. Coin type 354 serves every network, so one
+  phrase gives one account everywhere. Use it for ed25519 keys only.
 
 The Substrate root is PBKDF2 over the entropy, and the BIP-39 root is PBKDF2
-over the phrase text. Neither reveals the other or the phrase. The Ledger
+over the phrase text. Neither reveals the other or the phrase. The BIP-44
 seed and the QUIP HD seed share `seed64`, and each comes from it through
 hardened HMAC steps under different keys.
 
 The PBKDF2 and HMAC states, the NFKD copies of the phrase and the passphrase,
 and every node are wiped after use. `bip39`'s parser stack, the `compress512`
 stack frames, the `unicode-normalization` decomposition buffer and the
-`hmac` state of the Ledger root chain code can still hold secret data, and
+`hmac` state of the BIP32-Ed25519 root chain code can still hold secret data, and
 the crate cannot reach them.
 
 ## Error handling

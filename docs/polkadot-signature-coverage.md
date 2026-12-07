@@ -21,7 +21,7 @@ The library provides these constructions:
 - The `vrf` feature provides schnorrkel's `sr25519` VRF and the `RFC 9381` `ECVRF-EDWARDS25519-SHA512-TAI`.
   Each construction verifies a post-quantum binding.
   Output bytes derive only from the classical pre-output.
-- The `phrase` feature derives the classical seed as polkadot.js, `subkey` or the Ledger app do, and the post-quantum seed by QUIP HD v1.
+- The `phrase` feature derives the classical seed as polkadot.js and `subkey` do, or at the BIP-44 path Ledger and Talisman use, and the post-quantum seed by QUIP HD v1.
   Hard junctions derive a child master seed.
   `HKDF` derives separate component seeds for each suite.
   The library does not support soft junctions.
