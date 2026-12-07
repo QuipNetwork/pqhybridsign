@@ -25,7 +25,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::budget::{spend_stateless_budget, StatelessBudgetStore};
 use crate::encoding_path::{self, PathBody, PathProfile, PathSelectedSig, TrustedMaxSignatures};
@@ -548,24 +548,23 @@ impl<S: StatefulSuite> SecretKey<S> {
         let pq_len = <S::Pq as PqStatefulScheme>::SECRET_KEY_LEN;
         let counter_at = classical_len + pq_len;
 
-        let mut pq =
-            <S::Pq as PqStatefulScheme>::import_secret_key(&bytes[classical_len..][..pq_len])?;
+        // Built before the counter check, so a refused blob drops a whole
+        // `SecretKey` and its `Drop` wipes both halves.
+        let key = Self {
+            classical: bytes[..classical_len].to_vec(),
+            pq: <S::Pq as PqStatefulScheme>::import_secret_key(&bytes[classical_len..][..pq_len])?,
+            pq_verify_key: bytes[counter_at + COUNTER_FIELD_LEN..].to_vec(),
+        };
 
         let recorded = u32::from_be_bytes(
             bytes[counter_at..counter_at + COUNTER_FIELD_LEN]
                 .try_into()
                 .map_err(|_| Error::ComponentFailure)?,
         );
-        if recorded != <S::Pq as PqStatefulScheme>::next_leaf(&pq) {
-            pq.zeroize();
+        if recorded != <S::Pq as PqStatefulScheme>::next_leaf(&key.pq) {
             return Err(Error::ComponentFailure);
         }
-
-        Ok(Self {
-            classical: bytes[..classical_len].to_vec(),
-            pq,
-            pq_verify_key: bytes[counter_at + COUNTER_FIELD_LEN..].to_vec(),
-        })
+        Ok(key)
     }
 }
 
@@ -590,43 +589,23 @@ pub fn keygen<S: StatefulSuite>(
     }
 
     let pq_seed_len = <S::Pq as PqStatefulScheme>::SEED_LEN;
-    let mut classical_seed = [0u8; 32];
-    let mut pq_seed = alloc::vec![0u8; pq_seed_len];
-    let derive_result = derive_component_seeds(master, S::LABEL, &mut classical_seed, &mut pq_seed);
-    if let Err(e) = derive_result {
-        classical_seed.zeroize();
-        pq_seed.zeroize();
-        return Err(e);
-    }
+    let mut classical_seed = Zeroizing::new([0u8; 32]);
+    let mut pq_seed = Zeroizing::new(alloc::vec![0u8; pq_seed_len]);
+    derive_component_seeds(master, S::LABEL, &mut classical_seed, &mut pq_seed)?;
 
-    let mut classical = alloc::vec![0u8; <S::Classical as ClassicalScheme>::SECRET_KEY_LEN];
+    let mut classical = Zeroizing::new(alloc::vec![
+        0u8;
+        <S::Classical as ClassicalScheme>::SECRET_KEY_LEN
+    ]);
     let mut classical_pk = alloc::vec![0u8; <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN];
-    let classical_result = <S::Classical as ClassicalScheme>::derive(
-        &classical_seed,
-        &mut classical,
-        &mut classical_pk,
-    );
-    classical_seed.zeroize();
-    if let Err(e) = classical_result {
-        pq_seed.zeroize();
-        classical.zeroize();
-        return Err(e);
-    }
+    <S::Classical as ClassicalScheme>::derive(&classical_seed, &mut classical, &mut classical_pk)?;
 
     let mut pq_verify_key = alloc::vec![0u8; <S::Pq as PqStatefulScheme>::VERIFY_KEY_LEN];
-    let pq_result = <S::Pq as PqStatefulScheme>::keygen_from_seed(
+    let pq = <S::Pq as PqStatefulScheme>::keygen_from_seed(
         &pq_seed,
         max_stateful_signatures,
         &mut pq_verify_key,
-    );
-    pq_seed.zeroize();
-    let pq = match pq_result {
-        Ok(pq) => pq,
-        Err(e) => {
-            classical.zeroize();
-            return Err(e);
-        }
-    };
+    )?;
 
     let mut bytes = Vec::with_capacity(classical_pk.len() + pq_verify_key.len());
     bytes.extend_from_slice(&classical_pk);
@@ -634,7 +613,9 @@ pub fn keygen<S: StatefulSuite>(
 
     Ok((
         SecretKey {
-            classical,
+            // Moves the heap buffer into the key, whose `Drop` wipes it, and
+            // leaves the guard an empty `Vec`.
+            classical: core::mem::take(&mut *classical),
             pq,
             pq_verify_key,
         },

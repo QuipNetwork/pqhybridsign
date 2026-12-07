@@ -33,7 +33,7 @@ use crate::{
     suite::DeltaSuite,
 };
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 /// Largest post-quantum seed this crate expands from the master seed.
 ///
@@ -65,22 +65,15 @@ pub fn keypair_from_seed<S: DeltaSuite>(
         });
     }
 
-    let mut classical_seed = [0u8; 32];
-    let mut pq_seed = [0u8; MAX_PQ_SEED];
-
-    let result = (|| {
-        derive_component_seeds(
-            master,
-            S::LABEL,
-            &mut classical_seed,
-            &mut pq_seed[..pq_len],
-        )?;
-        derive_components::<S>(&classical_seed, &pq_seed[..pq_len], sk_out, pk_out)
-    })();
-
-    classical_seed.zeroize();
-    pq_seed.zeroize();
-    result
+    let mut classical_seed = Zeroizing::new([0u8; 32]);
+    let mut pq_seed = Zeroizing::new([0u8; MAX_PQ_SEED]);
+    derive_component_seeds(
+        master,
+        S::LABEL,
+        &mut classical_seed,
+        &mut pq_seed[..pq_len],
+    )?;
+    derive_components::<S>(&classical_seed, &pq_seed[..pq_len], sk_out, pk_out)
 }
 
 /// Derive a composite keypair from separately derived component seeds.

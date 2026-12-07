@@ -13,7 +13,7 @@ use crate::{
     suite::Suite,
 };
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 /// Largest `M'` this crate builds on the stack. Longer messages need the
 /// `alloc` feature.
@@ -51,22 +51,15 @@ pub fn keypair_from_seed<S: Suite>(
         });
     }
 
-    let mut classical_seed = [0u8; 32];
-    let mut pq_seed = [0u8; MAX_PQ_SEED];
-
-    let result = (|| {
-        derive_component_seeds(
-            master,
-            S::LABEL,
-            &mut classical_seed,
-            &mut pq_seed[..pq_len],
-        )?;
-        derive_components::<S>(&classical_seed, &pq_seed[..pq_len], sk_out, pk_out)
-    })();
-
-    classical_seed.zeroize();
-    pq_seed.zeroize();
-    result
+    let mut classical_seed = Zeroizing::new([0u8; 32]);
+    let mut pq_seed = Zeroizing::new([0u8; MAX_PQ_SEED]);
+    derive_component_seeds(
+        master,
+        S::LABEL,
+        &mut classical_seed,
+        &mut pq_seed[..pq_len],
+    )?;
+    derive_components::<S>(&classical_seed, &pq_seed[..pq_len], sk_out, pk_out)
 }
 
 /// Derive a composite keypair from separately derived component seeds.
@@ -286,23 +279,15 @@ pub(crate) fn with_m_prime<T>(
 ) -> Result<T> {
     let needed = m_prime_len(label, ctx, msg)?;
     if needed <= STACK_M_PRIME {
-        let mut buf = [0u8; STACK_M_PRIME];
-        let out = match write_m_prime(&mut buf[..needed], label, ctx, msg) {
-            Ok(n) => f(&buf[..n]),
-            Err(e) => Err(e),
-        };
-        buf.zeroize();
-        return out;
+        let mut buf = Zeroizing::new([0u8; STACK_M_PRIME]);
+        let n = write_m_prime(&mut buf[..needed], label, ctx, msg)?;
+        return f(&buf[..n]);
     }
     #[cfg(feature = "alloc")]
     {
-        let mut buf = alloc::vec![0u8; needed];
-        let out = match write_m_prime(&mut buf, label, ctx, msg) {
-            Ok(n) => f(&buf[..n]),
-            Err(e) => Err(e),
-        };
-        buf.zeroize();
-        out
+        let mut buf = Zeroizing::new(alloc::vec![0u8; needed]);
+        let n = write_m_prime(&mut buf, label, ctx, msg)?;
+        f(&buf[..n])
     }
     #[cfg(not(feature = "alloc"))]
     {
