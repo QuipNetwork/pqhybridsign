@@ -377,10 +377,12 @@ test-debug:
   script:
     - set -o pipefail
     - mkdir -p target/junit
+    # This run covers the hybrid VRF tests and their compile-fail case:
+    # `pqhybridsign-abi` requests the `vrf` feature, and cargo unifies it onto
+    # `pqhybridsign` for the whole workspace. If that request is ever removed,
+    # a separate `-p pqhybridsign --features vrf` run must come back, here and
+    # in `test-release`.
     - cargo test --locked --workspace 2>&1 | tee target/junit/debug.log
-    # `vrf` is not a default feature, so the workspace run above skips the
-    # hybrid VRF entirely, including its compile-fail guarantee.
-    - cargo test --locked -p pqhybridsign --features vrf 2>&1 | tee target/junit/debug-vrf.log
     - |
       set -euo pipefail
       vectors=crates/pqhybridsign/tests/vectors
@@ -404,9 +406,9 @@ test-release:
     - set -o pipefail
     - mkdir -p target/junit
     # subtle uses debug_assert with secret-dependent branches, so release
-    # mode exercises different code than the debug build above.
+    # mode exercises different code than the debug build above. The workspace
+    # run covers the `vrf` tests for the reason given in `test-debug`.
     - cargo test --locked --workspace --release 2>&1 | tee target/junit/release.log
-    - cargo test --locked -p pqhybridsign --release --features vrf 2>&1 | tee target/junit/release-vrf.log
 
 # Full suite under each of the four profiles. Proves the tiering holds: a
 # test that generates a key under a 128s profile slows this job and is the
