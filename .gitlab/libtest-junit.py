@@ -112,7 +112,7 @@ def build(suites: list[dict]) -> ET.ElementTree:
 
 def main(argv: list[str]) -> int:
     if len(argv) < 3:
-        print(__doc__.strip(), file=sys.stderr)
+        print((__doc__ or "").strip(), file=sys.stderr)
         return 2
     output, logs = Path(argv[1]), [Path(arg) for arg in argv[2:]]
     suites: list[dict] = []
