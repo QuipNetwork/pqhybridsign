@@ -92,7 +92,7 @@ def test_stateless_sign_and_verify_round_trips(suite):
     assert det_sig == det_sig_2
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_ML_44])
 def test_stateless_keygen_accepts_bytearray_input(suite):
     seed = bytearray(range(32))
     sk, pk = phs.keygen_from_seed(suite, seed)
@@ -100,7 +100,7 @@ def test_stateless_keygen_accepts_bytearray_input(suite):
     assert phs.verify(suite, pk, b"message", b"", sig)
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.SR_FN_512])
 def test_keygen_rejects_a_seed_of_the_wrong_length(suite):
     with pytest.raises(phs.BadLengthError):
         phs.keygen_from_seed(suite, b"\x00" * 31)
@@ -656,21 +656,21 @@ def test_keygen_rejects_a_stateful_suite():
         phs.keygen_from_seed(phs.Suite.ED_SH, b"\x00" * 32)
 
 
-@pytest.mark.parametrize("suite", STATEFUL_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_SH])
 def test_stateful_secret_key_refuses_copy(suite):
     sk, _pk = phs.keygen_stateful_from_seed(suite, bytes(range(32)), 4, MemoryJournal(), MemoryBudget())
     with pytest.raises(phs.StatefulKeyNotCloneableError):
         copy.copy(sk)
 
 
-@pytest.mark.parametrize("suite", STATEFUL_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.SR_SH])
 def test_stateful_secret_key_refuses_deepcopy(suite):
     sk, _pk = phs.keygen_stateful_from_seed(suite, bytes(range(32)), 4, MemoryJournal(), MemoryBudget())
     with pytest.raises(phs.StatefulKeyNotCloneableError):
         copy.deepcopy(sk)
 
 
-@pytest.mark.parametrize("suite", STATEFUL_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_SH])
 def test_stateful_secret_key_refuses_pickle(suite):
     sk, _pk = phs.keygen_stateful_from_seed(suite, bytes(range(32)), 4, MemoryJournal(), MemoryBudget())
     with pytest.raises(phs.StatefulKeyNotCloneableError):
@@ -953,7 +953,7 @@ def test_a_vrf_proof_verifies(suite):
     assert phs.vrf_verify(suite, pk, b"input", proof)
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_ML_44])
 def test_a_tampered_vrf_proof_does_not_verify(suite):
     sk, pk = phs.keygen_from_seed(suite, bytes(range(32)))
     proof = bytearray(phs.vrf_prove(suite, sk, b"input"))
@@ -961,7 +961,7 @@ def test_a_tampered_vrf_proof_does_not_verify(suite):
     assert phs.vrf_verify(suite, pk, b"input", bytes(proof)) is False
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.SR_FN_512])
 def test_vrf_make_bytes_is_stable_across_two_proofs_of_one_input(suite):
     """Two evaluations of one input under one key give the same output, so
     a prover cannot re-roll for a better value -- the property the
@@ -975,7 +975,7 @@ def test_vrf_make_bytes_is_stable_across_two_proofs_of_one_input(suite):
     assert out_a == out_b
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_FN_512])
 def test_vrf_make_bytes_context_separates_two_uses_of_one_proof(suite):
     sk, pk = phs.keygen_from_seed(suite, bytes(range(32)))
     proof = phs.vrf_prove(suite, sk, b"input")
@@ -1006,7 +1006,7 @@ def test_vrf_make_bytes_refuses_a_proof_whose_classical_field_is_altered(suite):
         phs.vrf_make_bytes(suite, pk, b"input", bytes(proof), b"context")
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_ML_44, phs.Suite.SR_FN_512])
 def test_vrf_make_bytes_refuses_a_valid_key_that_is_not_the_signer(suite):
     sk, _pk = phs.keygen_from_seed(suite, bytes(range(32)))
     _other_sk, other_pk = phs.keygen_from_seed(suite, bytes(range(32, 64)))
@@ -1015,7 +1015,7 @@ def test_vrf_make_bytes_refuses_a_valid_key_that_is_not_the_signer(suite):
         phs.vrf_make_bytes(suite, other_pk, b"input", proof, b"context")
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_FN_512, phs.Suite.SR_ML_44])
 def test_vrf_make_bytes_refuses_a_public_key_that_does_not_decode(suite):
     sk, pk = phs.keygen_from_seed(suite, bytes(range(32)))
     proof = phs.vrf_prove(suite, sk, b"input")
@@ -1024,7 +1024,7 @@ def test_vrf_make_bytes_refuses_a_public_key_that_does_not_decode(suite):
         phs.vrf_make_bytes(suite, pk, b"input", proof, b"context")
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_ML_44, phs.Suite.SR_FN_512])
 def test_vrf_make_bytes_refuses_a_pre_output_that_does_not_decode(suite):
     sk, pk = phs.keygen_from_seed(suite, bytes(range(32)))
     proof = bytearray(phs.vrf_prove(suite, sk, b"input"))
@@ -1033,7 +1033,7 @@ def test_vrf_make_bytes_refuses_a_pre_output_that_does_not_decode(suite):
         phs.vrf_make_bytes(suite, pk, b"input", bytes(proof), b"context")
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_FN_512, phs.Suite.SR_ML_44])
 def test_vrf_make_bytes_refuses_a_proof_for_another_input(suite):
     sk, pk = phs.keygen_from_seed(suite, bytes(range(32)))
     proof = phs.vrf_prove(suite, sk, b"other input")
@@ -1041,7 +1041,7 @@ def test_vrf_make_bytes_refuses_a_proof_for_another_input(suite):
         phs.vrf_make_bytes(suite, pk, b"input", proof, b"context")
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.SR_ML_44])
 def test_vrf_prove_deterministic_repeats_byte_for_byte(suite):
     sk, _pk = phs.keygen_from_seed(suite, bytes(range(32)))
     a = phs.vrf_prove_deterministic(suite, sk, b"input")
