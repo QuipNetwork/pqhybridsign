@@ -28,13 +28,6 @@ SUITE_CODES = (
     (phs.Suite.SR_SH, 6),
 )
 
-MALFORMED_BLOBS = [
-    pytest.param(b"", id="empty"),
-    pytest.param(b"\x00", id="single-byte"),
-    pytest.param(b"\x00" * 4096, id="4096-zero"),
-    pytest.param(b"\xff" * 4096, id="4096-ff"),
-]
-
 
 class MemoryJournal:
     """A minimal, in-process `LeafJournal`: durable enough for a test, not
@@ -735,11 +728,57 @@ def test_suite_runtime_matches_the_stub():
         phs.Suite.from_code(7)
 
 
+_GENUINE_PAIRS = {}
+
+
+def _genuine_pair(suite):
+    """A public key and a signature over b"message" that verify, made once
+    per suite. The stateful suites sign on the stateful path, the only one
+    plain `verify` accepts for them."""
+    if suite not in _GENUINE_PAIRS:
+        seed = bytes(range(32))
+        if suite in STATEFUL_SUITES:
+            sk, pk = phs.keygen_stateful_from_seed(
+                suite, seed, 4, MemoryJournal(), MemoryBudget()
+            )
+            sig = sk.sign_stateful(b"message", b"context")
+        else:
+            sk, pk = phs.keygen_from_seed(suite, seed)
+            sig = phs.sign(suite, sk, b"message", b"context")
+        _GENUINE_PAIRS[suite] = (pk, sig)
+    return _GENUINE_PAIRS[suite]
+
+
+# Each shape replaces one operand of a genuine pair. The 4096-byte sentinel
+# alternates its fill between the two operands and between suites.
+MALFORMED_SHAPES = ["empty", "one-short", "one-long", "4096-sentinel"]
+
+
+def _malformed(shape, genuine, fill):
+    if shape == "empty":
+        return b""
+    if shape == "one-short":
+        return genuine[:-1]
+    if shape == "one-long":
+        return genuine + b"\x00"
+    return fill * 4096
+
+
 @pytest.mark.parametrize("suite", ALL_SUITES)
-@pytest.mark.parametrize("pk", MALFORMED_BLOBS)
-@pytest.mark.parametrize("sig", MALFORMED_BLOBS)
-def test_verify_returns_false_for_malformed_pk_and_sig(suite, pk, sig):
-    """verify() returns False, and never raises, for a malformed pk or sig."""
+@pytest.mark.parametrize("operand", ["pk", "sig"])
+@pytest.mark.parametrize("shape", MALFORMED_SHAPES)
+def test_verify_returns_false_when_one_operand_is_malformed(suite, operand, shape):
+    """verify() returns False, and never raises, when exactly one operand of
+    a pair that verifies is malformed. The other operand stays genuine, so a
+    verifier that ignores the signature fails the signature rows."""
+    pk, sig = _genuine_pair(suite)
+    assert phs.verify(suite, pk, b"message", b"context", sig) is True
+
+    fills = (b"\x00", b"\xff")
+    if operand == "pk":
+        pk = _malformed(shape, pk, fills[suite.value % 2])
+    else:
+        sig = _malformed(shape, sig, fills[(suite.value + 1) % 2])
     assert phs.verify(suite, pk, b"message", b"context", sig) is False
 
 
