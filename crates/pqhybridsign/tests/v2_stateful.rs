@@ -182,11 +182,7 @@ where
 }
 
 #[test]
-fn ed_sh_binds_composite_identity_and_shares_counters() {
+fn stateful_suites_bind_composite_identity_and_share_counters() {
     exercise::<EdSh>();
-}
-
-#[test]
-fn sr_sh_binds_composite_identity_and_shares_counters() {
     exercise::<SrSh>();
 }

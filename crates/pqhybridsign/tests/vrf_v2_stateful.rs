@@ -167,11 +167,7 @@ where
 }
 
 #[test]
-fn ed_sh_vrf_binds_identity_and_shares_budget() {
+fn stateful_vrf_binds_identity_and_shares_budget() {
     exercise::<EdSh>();
-}
-
-#[test]
-fn sr_sh_vrf_binds_identity_and_shares_budget() {
     exercise::<SrSh>();
 }

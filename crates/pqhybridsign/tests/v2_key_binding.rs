@@ -69,13 +69,9 @@ fn delta_v1_accepts_spliced_identity<S: DeltaSuite>() {
 }
 
 #[test]
-fn v1_fixed_suites_accept_spliced_signatures() {
+fn v1_suites_accept_spliced_signatures() {
     fixed_v1_accepts_spliced_identity::<EdMl44>();
     fixed_v1_accepts_spliced_identity::<SrMl44>();
-}
-
-#[test]
-fn v1_delta_suites_accept_spliced_signatures() {
     delta_v1_accepts_spliced_identity::<EdFn512>();
     delta_v1_accepts_spliced_identity::<SrFn512>();
 }
@@ -221,13 +217,9 @@ where
 }
 
 #[test]
-fn v2_fixed_suites_bind_the_composite_identity() {
+fn v2_suites_bind_the_composite_identity() {
     fixed_v2_rejects_splicing::<EdMl44>();
     fixed_v2_rejects_splicing::<SrMl44>();
-}
-
-#[test]
-fn v2_delta_suites_bind_the_composite_identity() {
     delta_v2_rejects_splicing::<EdFn512>();
     delta_v2_rejects_splicing::<SrFn512>();
 }

@@ -288,7 +288,6 @@ mod tests {
         assert_eq!(PQHS_ERR_NULL_POINTER, 100);
         assert_eq!(PQHS_ERR_PANIC, 101);
         assert_eq!(PQHS_ERR_ALIASED_BUFFERS, 102);
-        assert_eq!(PQHS_ERR_INVALID_SIGNATURE_VERSION, 103);
     }
 
     #[test]

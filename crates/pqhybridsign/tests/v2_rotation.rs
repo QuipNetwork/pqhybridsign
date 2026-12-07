@@ -122,11 +122,7 @@ where
 }
 
 #[test]
-fn ed_sh_rotation_binds_identity_and_shares_budget() {
+fn stateful_rotation_binds_identity_and_shares_budget() {
     exercise::<EdSh>();
-}
-
-#[test]
-fn sr_sh_rotation_binds_identity_and_shares_budget() {
     exercise::<SrSh>();
 }

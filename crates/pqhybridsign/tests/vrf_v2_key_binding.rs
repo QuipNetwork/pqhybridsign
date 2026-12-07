@@ -168,13 +168,9 @@ where
 }
 
 #[test]
-fn fixed_vrf_binds_the_complete_identity() {
+fn lattice_vrf_binds_the_complete_identity() {
     fixed::<EdMl44>();
     fixed::<SrMl44>();
-}
-
-#[test]
-fn delta_vrf_binds_the_complete_identity() {
     delta::<EdFn512>();
     delta::<SrFn512>();
 }

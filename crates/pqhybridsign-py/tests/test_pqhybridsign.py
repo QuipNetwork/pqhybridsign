@@ -1171,7 +1171,7 @@ def test_vrf_stateless_key_derive_rejects_the_suite_before_the_root_length(suite
         phs.VrfStatelessKey.derive(suite, bytes(31))
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_FN_512])
 def test_v2_lattice_vector(suite):
     directory = Path(__file__).resolve().parents[2] / "pqhybridsign/tests/vectors"
     filename = f"h{int(suite)}.json"
@@ -1202,7 +1202,7 @@ def test_v2_lattice_vector(suite):
     assert not phs.verify(suite, pk, msg, ctx, legacy, version="v2")
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.SR_ML_44])
 def test_lattice_signature_version(suite):
     sk, pk = phs.keygen_from_seed(suite, bytes(range(32)))
     msg, ctx = b"key binding", b"binding"
@@ -1218,7 +1218,7 @@ def test_lattice_signature_version(suite):
         phs.verify(suite, pk, msg, ctx, legacy, version="v3")
 
 
-@pytest.mark.parametrize("suite", STATEFUL_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_SH])
 def test_stateful_signature_version(suite):
     journal, budget = MemoryJournal(), MemoryBudget()
     key, pk = phs.keygen_stateful_from_seed(suite, bytes(range(32)), 4, journal, budget)

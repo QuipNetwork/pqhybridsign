@@ -12,7 +12,9 @@ def byte_span(hex_string):
 
 
 directory = Path(sys.argv[1])
-for code, name in enumerate(("ED-ML-44", "ED-FN-512", "SR-ML-44", "SR-FN-512"), 1):
+# One delta-suite vector: check_ed_ml44 in main.c already covers the
+# fixed-length v2 path, and the Rust tests pin all four vectors.
+for code, name in ((2, "ED-FN-512"),):
     filename = f"h{code}.json"
     v1 = json.loads((directory / filename).read_text())
     v2 = json.loads((directory / "v2" / filename).read_text())

@@ -244,11 +244,7 @@ where
 }
 
 #[test]
-fn verify_h5() {
+fn verify_h5_and_h6() {
     check::<EdSh>("h5.json", "ED-SH", &H5_SEED);
-}
-
-#[test]
-fn verify_h6() {
     check::<SrSh>("h6.json", "SR-SH", &H6_SEED);
 }

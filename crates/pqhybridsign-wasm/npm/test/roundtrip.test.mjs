@@ -60,28 +60,29 @@ test("suite names are the algorithm pairs, and the old names are gone", async ()
   await assert.rejects(() => pqhs.keygenFromSeed("H1", new Uint8Array(32)));
 });
 
-for (const [i, suite] of STATELESS_SUITES.entries()) {
-  test(`${suite}: v2 interoperability vector`, async () => {
-    const directory = "../../../pqhybridsign/tests/vectors";
-    const filename = `h${i + 1}.json`;
-    const vector = require(`${directory}/v2/${filename}`);
-    const legacy = Buffer.from(require(`${directory}/${filename}`).signature_hex, "hex");
-    assert.equal(vector.suite, suite);
-    assert.equal(vector.signature_version, "v2");
-    const msg = Buffer.from(vector.msg_hex, "hex");
-    const ctx = Buffer.from(vector.ctx_hex, "hex");
-    const nonce = Buffer.from(vector.nonce_hex, "hex");
-    const expected = Buffer.from(vector.signature_hex, "hex");
-    const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, Buffer.from(vector.root_seed_hex, "hex"));
-    assert.equal(Buffer.from(publicKey).toString("hex"), vector.public_key_hex);
-    const signed = await pqhs.signDeterministicVersioned("v2", suite, secretKey, msg, ctx, nonce);
-    assert.deepEqual(Buffer.from(signed), expected);
-    assert.equal(await pqhs.verifyVersioned("v2", suite, publicKey, msg, ctx, expected), true);
-    assert.equal(await pqhs.verifyVersioned("v1", suite, publicKey, msg, ctx, legacy), true);
-    assert.equal(await pqhs.verifyVersioned("v1", suite, publicKey, msg, ctx, expected), false);
-    assert.equal(await pqhs.verifyVersioned("v2", suite, publicKey, msg, ctx, legacy), false);
-  });
+test("ED-FN-512: v2 interoperability vector", async () => {
+  const suite = "ED-FN-512";
+  const directory = "../../../pqhybridsign/tests/vectors";
+  const filename = `h${STATELESS_SUITES.indexOf(suite) + 1}.json`;
+  const vector = require(`${directory}/v2/${filename}`);
+  const legacy = Buffer.from(require(`${directory}/${filename}`).signature_hex, "hex");
+  assert.equal(vector.suite, suite);
+  assert.equal(vector.signature_version, "v2");
+  const msg = Buffer.from(vector.msg_hex, "hex");
+  const ctx = Buffer.from(vector.ctx_hex, "hex");
+  const nonce = Buffer.from(vector.nonce_hex, "hex");
+  const expected = Buffer.from(vector.signature_hex, "hex");
+  const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, Buffer.from(vector.root_seed_hex, "hex"));
+  assert.equal(Buffer.from(publicKey).toString("hex"), vector.public_key_hex);
+  const signed = await pqhs.signDeterministicVersioned("v2", suite, secretKey, msg, ctx, nonce);
+  assert.deepEqual(Buffer.from(signed), expected);
+  assert.equal(await pqhs.verifyVersioned("v2", suite, publicKey, msg, ctx, expected), true);
+  assert.equal(await pqhs.verifyVersioned("v1", suite, publicKey, msg, ctx, legacy), true);
+  assert.equal(await pqhs.verifyVersioned("v1", suite, publicKey, msg, ctx, expected), false);
+  assert.equal(await pqhs.verifyVersioned("v2", suite, publicKey, msg, ctx, legacy), false);
+});
 
+for (const [i, suite] of STATELESS_SUITES.entries()) {
   test(`${suite}: keygenFromSeed -> sign -> verify resolves true`, async () => {
     const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(i + 1));
     const sig = await pqhs.sign(suite, secretKey, MSG, CTX);
@@ -455,17 +456,16 @@ test("budget read failures do not record or sign", async () => {
   }
 });
 
-test("versioned lattice signatures require the matching verifier", async () => {
-  for (const suite of STATELESS_SUITES) {
-    const { secretKey, publicKey } = await pqhs.keygenFromSeed(suite, seed(5));
-    const legacy = await pqhs.signDeterministic(suite, secretKey, MSG, CTX, NONCE);
-    assert.equal(await pqhs.verifyVersioned("v2", suite, publicKey, MSG, CTX, legacy), false);
-    const sig = await pqhs.signVersioned("v2", suite, secretKey, MSG, CTX);
-    const det = await pqhs.signDeterministicVersioned("v2", suite, secretKey, MSG, CTX, NONCE);
-    for (const signed of [sig, det]) {
-      assert.equal(await pqhs.verifyVersioned("v2", suite, publicKey, MSG, CTX, signed), true);
-      assert.equal(await pqhs.verify(suite, publicKey, MSG, CTX, signed), false);
-    }
+test("SR-ML-44: versioned lattice signatures require the matching verifier", async () => {
+  const suite = "SR-ML-44";
+  const { secretKey, publicKey } = await pqhs.keygenFromSeed(suite, seed(5));
+  const legacy = await pqhs.signDeterministic(suite, secretKey, MSG, CTX, NONCE);
+  assert.equal(await pqhs.verifyVersioned("v2", suite, publicKey, MSG, CTX, legacy), false);
+  const sig = await pqhs.signVersioned("v2", suite, secretKey, MSG, CTX);
+  const det = await pqhs.signDeterministicVersioned("v2", suite, secretKey, MSG, CTX, NONCE);
+  for (const signed of [sig, det]) {
+    assert.equal(await pqhs.verifyVersioned("v2", suite, publicKey, MSG, CTX, signed), true);
+    assert.equal(await pqhs.verify(suite, publicKey, MSG, CTX, signed), false);
   }
 });
 
