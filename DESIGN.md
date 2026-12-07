@@ -792,7 +792,15 @@ one residual that the code cannot remove. `Hkdf` holds the same key as an
 `hmac` 0.12 `HmacCore`, whose primed ipad and opad states expand exactly what
 the PRK expands. That type implements neither `Drop` nor `Zeroize` and exposes
 no field to reach, so neither `derive_component_seeds` nor any caller can wipe
-it. The fix in `derive.rs` removes one of the two copies, not both.
+it. `derive.rs` wipes the PRK copy that it owns, not the copy inside `Hkdf`.
+
+Secret input to SHA-512 goes through `SecretSha512`, which drives the `sha2`
+compression function directly. It wipes its message buffer after each block
+and its chaining state once the digest is written. The deterministic RNG, the
+sr25519 and FN-DSA nonce seeds, and the Ed25519 VRF key expansion and nonce
+use it. `derive_hard_junction_into` writes a child seed into storage that the
+caller wipes. The crate cannot wipe the stack frames of `compress512` or of
+`curve25519-dalek` scalar arithmetic, and either can leave secret words there.
 
 Junction derivation is hard only and applies to the whole suite. A junction
 derives a new master seed, and both components derive again from it. Soft
@@ -807,9 +815,7 @@ from the seed. That resets the leaf counter to 1.
 
 Behind the `quip-hd` feature, `quip_hd` reproduces QUIP HD v1, the
 derivation the QUIP EVM SDK ships (ethereum-sdk `src/v1/shrincs/hd.ts` at
-`77204ed8`). It is how the Quip Substrate profile turns a recovery phrase
-into a suite master seed. The section 9 split above is unchanged and applies
-to the result.
+`77204ed8`). The section 9 split above applies to the result.
 
 ```
 phrase   = NFKD(join(" ", split_js_whitespace(trim(input))))   -- English BIP-39, checksum checked
@@ -835,7 +841,8 @@ phrase gives a different seed through the two.
 
 `hybrid_leaf(suite, phrase, passphrase, account, index)` gives one 32-byte
 leaf per stateless suite. That leaf is the suite's master seed for
-`keypair_from_seed`. The algorithm levels are a registry:
+`keypair_from_seed`. This crate assigns the algorithm levels. `hd.ts` defines
+only the experimental level `0x7FFF_FFFF`.
 
 | Level | Suite |
 |---|---|
@@ -846,18 +853,21 @@ leaf per stateless suite. That leaf is the suite's master seed for
 | `0x0500`-`0x0FFF` | reserved for future hybrid suites |
 | `0x7FFF_FFFF` | experimental (hd.ts default, the EVM SDK's SHRINCS keys) |
 
-The low byte of each suite level is reserved to that suite. The stateful
-suites have no level.
+Each suite owns the 255 levels above its own, for example `0x101` to `0x1FF`
+for H1. The stateful suites have no level.
 
-Properties:
+The derivation has these properties:
 - Suites are separated twice: by the algorithm level, and by the suite
   label in the section 9 `info`.
 - The classical and post-quantum halves come from the HKDF split, so
   neither half's seed reveals the other's.
-- No step uses a classical secret scalar, so the hard-derivation reuse of an
-  sr25519 or ed25519 secret (GregoAI wp-2 finding G-003) cannot occur.
+- No step uses a classical secret scalar, so no classical secret key is
+  fed into hard derivation.
 - One phrase never shares a key between two suites.
 - Every level is hardened, so there is no public derivation.
+
+The HMAC-SHA512 and PBKDF2 state in `hmac`, `sha2` and `bip39` is not wiped,
+so a derivation can leave the seed and node secrets in freed stack memory.
 
 The bindings expose the same function: `pqhybridsign_abi::hybrid_leaf`,
 `pqhs_hybrid_leaf`, Python `hybrid_leaf` and JavaScript `hybridLeaf`.

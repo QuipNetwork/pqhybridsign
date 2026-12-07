@@ -433,6 +433,7 @@ mod vrf_impl {
         let v_point = &h_point * &k.0;
 
         let c = challenge([&y_point, &h_point, &gamma, &u_point, &v_point]);
+        // `c * x` is secret: keep it in `Wiped` so it is erased once `s` is formed.
         let mut product = Wiped(challenge_scalar(&c));
         product.0 *= &secret.0.x;
         let s = &k.0 + &product.0;

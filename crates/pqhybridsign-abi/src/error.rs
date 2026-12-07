@@ -152,9 +152,9 @@ pub enum AbiError {
     /// Mirrors [`CoreError::HdIndexOutOfRange`].
     HdIndexOutOfRange = 23,
     /// A QUIP HD seed was shorter than 16 bytes. Mirrors
-    /// [`CoreError::HdSeedTooShort`]. No entry point of this crate can reach
-    /// it today ([`crate::hybrid_leaf`] always derives a 64-byte BIP-39
-    /// seed); it has a code so every core variant maps to its own.
+    /// [`CoreError::HdSeedTooShort`]. No entry point of this crate returns
+    /// it, because [`crate::hybrid_leaf`] always derives a 64-byte BIP-39
+    /// seed. It has a code so that every core variant maps to its own.
     HdSeedTooShort = 24,
 }
 

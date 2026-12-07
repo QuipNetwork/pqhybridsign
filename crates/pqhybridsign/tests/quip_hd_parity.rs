@@ -6,12 +6,11 @@
     allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)
 )]
 #![cfg(feature = "quip-hd")]
-//! The QUIP HD golden parity file, `tests/vectors/quip_hd_parity.json`
-//! (design note v2.1 §6).
+//! The QUIP HD golden parity file, `tests/vectors/quip_hd_parity.json`.
 //!
 //! One file, generated here, checked by every implementation of the Quip
 //! Substrate profile: this crate, the SDK fork, `transaction-crypto-core`,
-//! and the wasm (npm) and Python signers. Each case names the layers it
+//! and the browser and Python signers. Each case names the layers it
 //! applies to:
 //!
 //! - `quip-hd`: this crate's `hybrid_leaf` / `keypair_from_seed`, given the
@@ -19,9 +18,9 @@
 //!   or `raw_seed` and `junction_chain_codes`);
 //! - `sdk`: the SDK fork's `Pair::from_string(suri, None)`, which parses
 //!   with upstream `AddressUri` (ASCII phrase class), resolves junctions
-//!   (design §3, §4) and must reach the same seeds;
+//!   and must reach the same seeds;
 //! - `signer`: `transaction-crypto-core` and the browser and Python signers,
-//!   which accept the junction-free subset (design §6).
+//!   which accept the junction-free subset.
 //!
 //! Positive cases give, per suite, the 32-byte master seed the SURI selects
 //! and the SHA-256 of the public key `keypair_from_seed` makes from it; the
@@ -48,9 +47,9 @@ const DEV_PHRASE: &str = "bottom drive obey lake curtain smoke basket hold race 
 const TAB_NBSP_SURI: &str =
     "legal\twinner thank year wave sausage worth useful legal winner thank\u{a0}yellow\n";
 const RAW: &str = "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a";
-/// `f(t)` of design §3 for named junctions: `u32::from_le_bytes(
-/// blake2_256(SCALE(t))[0..4]) & 0x7FFF_FFFF`. Recomputed independently
-/// (Python hashlib.blake2b); claude's R9 script gave the same values.
+/// `f(t)` for a named junction: `u32::from_le_bytes(
+/// blake2_256(SCALE(t))[0..4]) & 0x7FFF_FFFF`.
+/// `scripts/quip-hd-leaf-crosscheck.py` recomputes these with hashlib.blake2b.
 const F_ALICE: u32 = 910_586_124;
 const F_BOB: u32 = 1_714_080_267;
 /// A junction name of 64 bytes or more, so its SCALE compact length prefix
@@ -548,8 +547,8 @@ fn with_keys(mut case: Positive, full_public: bool) -> Positive {
 fn generated() -> ParityFile {
     let layers = [
         ("quip-hd", "pqhybridsign quip_hd::hybrid_leaf and keypair_from_seed, from the case's derivation inputs"),
-        ("sdk", "SDK fork Pair::from_string(suri, None): AddressUri grammar, at most two hard junctions, strict digits (design v2.1 §3-§4)"),
-        ("signer", "transaction-crypto-core and the browser and Python signers: the junction-free subset (design v2.1 §6)"),
+        ("sdk", "SDK fork Pair::from_string(suri, None): AddressUri grammar, at most two hard junctions, strict digits"),
+        ("signer", "transaction-crypto-core and the browser and Python signers: the junction-free subset"),
     ]
     .into_iter()
     .map(|(k, v)| (s(k), s(v)))
@@ -572,7 +571,7 @@ fn generated() -> ParityFile {
         .map(|(i, case)| with_keys(case, i == 0))
         .collect();
     ParityFile {
-        spec: s("QUIP HD v1, Quip Substrate profile: WP2 batch 1 design note v2.1"),
+        spec: s("QUIP HD v1, Quip Substrate profile"),
         layers,
         suites,
         positive,
@@ -586,8 +585,8 @@ fn generate() {
     println!("{}", serde_json::to_string_pretty(&generated()).unwrap());
 }
 
-/// The checked-in file is exactly what this crate derives today, so every
-/// consumer checks against this crate's derivation.
+/// The checked-in file equals what this crate derives, so every consumer
+/// checks against this crate's derivation.
 #[test]
 fn the_checked_in_parity_file_matches_this_crate() {
     let file: ParityFile =
@@ -595,7 +594,7 @@ fn the_checked_in_parity_file_matches_this_crate() {
     assert_eq!(file, generated());
 }
 
-/// Equivalences the design note states, read back from the file.
+/// Equivalences the parity file encodes, read back from the file.
 #[test]
 fn the_parity_file_encodes_the_design_equivalences() {
     let file = generated();

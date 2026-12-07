@@ -119,8 +119,8 @@ pub const PQHS_ERR_INVALID_PROOF: c_int = 22;
 /// before the `2^31` offset. Mirrors `AbiError::HdIndexOutOfRange`.
 pub const PQHS_ERR_HD_INDEX_OUT_OF_RANGE: c_int = 23;
 /// A QUIP HD seed was shorter than 16 bytes. No entry point of this library
-/// returns it today; the code mirrors `AbiError::HdSeedTooShort` so every
-/// ABI code has a constant.
+/// returns it. The code mirrors `AbiError::HdSeedTooShort` so that every ABI
+/// code has a constant.
 pub const PQHS_ERR_HD_SEED_TOO_SHORT: c_int = 24;
 
 /// A required pointer argument was null while its paired length was

@@ -1209,12 +1209,24 @@ static int check_hybrid_leaf(void) {
     failures += expect_rc("ED-SH has no QUIP HD level",
                           pqhs_hybrid_leaf(5, phrase, NULL, 0, 0, leaf, sizeof(leaf)),
                           PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE);
+    failures += expect_rc("SR-SH has no QUIP HD level",
+                          pqhs_hybrid_leaf(6, phrase, NULL, 0, 0, leaf, sizeof(leaf)),
+                          PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE);
     failures += expect_rc("an unknown suite code",
                           pqhs_hybrid_leaf(9, phrase, NULL, 0, 0, leaf, sizeof(leaf)),
                           PQHS_ERR_INVALID_SUITE);
     failures += expect_rc("an account of 2^31",
                           pqhs_hybrid_leaf(4, phrase, NULL, 0x80000000u, 0, leaf, sizeof(leaf)),
                           PQHS_ERR_HD_INDEX_OUT_OF_RANGE);
+    failures += expect_rc("an index of 2^31",
+                          pqhs_hybrid_leaf(4, phrase, NULL, 0, 0x80000000u, leaf, sizeof(leaf)),
+                          PQHS_ERR_HD_INDEX_OUT_OF_RANGE);
+    failures += expect_rc("a bad checksum",
+                          pqhs_hybrid_leaf(4,
+                                           "abandon abandon abandon abandon abandon abandon "
+                                           "abandon abandon abandon abandon abandon abandon",
+                                           NULL, 0, 0, leaf, sizeof(leaf)),
+                          PQHS_ERR_INVALID_MNEMONIC);
     failures += expect_rc("an invalid phrase",
                           pqhs_hybrid_leaf(4, "legal winner", NULL, 0, 0, leaf, sizeof(leaf)),
                           PQHS_ERR_INVALID_MNEMONIC);
@@ -1222,6 +1234,8 @@ static int check_hybrid_leaf(void) {
                           pqhs_hybrid_leaf(4, phrase, NULL, 0, 0, leaf, sizeof(leaf) - 1),
                           PQHS_ERR_BAD_LENGTH);
     failures += expect_rc("a null phrase", pqhs_hybrid_leaf(4, NULL, NULL, 0, 0, leaf, sizeof(leaf)),
+                          PQHS_ERR_NULL_POINTER);
+    failures += expect_rc("a null output", pqhs_hybrid_leaf(4, phrase, NULL, 0, 0, NULL, sizeof(leaf)),
                           PQHS_ERR_NULL_POINTER);
     return failures;
 }

@@ -210,7 +210,8 @@ pub fn derive_hard_junction(parent_master: &[u8; 32], chain_code: &[u8; 32]) -> 
     Ok(child.0)
 }
 
-/// Derives a hard junction directly into caller-owned storage.
+/// [`derive_hard_junction`], written into `child` instead of returned, so the
+/// child seed exists only in storage the caller wipes.
 ///
 /// The caller must guard and eventually erase `child`. On error its contents
 /// are erased. The output is identical to [`derive_hard_junction`].

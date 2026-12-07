@@ -1,5 +1,9 @@
-//! SHA-512 buffering for secret input. The compression backend may use its own
-//! temporaries; inspect it along with the final linked binary for each target.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! SHA-512 for secret input. It drives the `sha2` compression function
+//! directly, so this crate owns the message buffer and the chaining state and
+//! can wipe them: the buffer after each block, and the whole state once the
+//! digest is written. `compress512` can still leave copies of the block and
+//! the state in its own stack frame, which this crate cannot reach.
 
 use sha2::{compress512, digest::generic_array::GenericArray};
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -55,6 +59,8 @@ impl SecretSha512 {
         }
     }
 
+    /// Writes the digest to `out` and wipes the hasher. The hasher is then all
+    /// zero, not reset to the IV, so it must not be used again.
     pub(crate) fn finalize_into(&mut self, out: &mut [u8; 64]) {
         let bits = self.len.wrapping_mul(8);
         self.buffer[self.used] = 0x80;
@@ -75,6 +81,19 @@ impl SecretSha512 {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha512};
+
+    #[test]
+    fn matches_the_fips_180_4_abc_digest() {
+        let mut h = SecretSha512::new();
+        h.update(b"abc");
+        let mut out = [0; 64];
+        h.finalize_into(&mut out);
+        assert_eq!(
+            hex::encode(out),
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
+             2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+        );
+    }
 
     #[test]
     fn matches_sha512_at_block_and_padding_boundaries() {

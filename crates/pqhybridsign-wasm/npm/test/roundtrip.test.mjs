@@ -213,7 +213,7 @@ test("a password changes the master seed", async () => {
   assert.notDeepEqual(without, withPw);
 });
 
-// QUIP HD (design v2 §2): the core crate's KATs (crates/pqhybridsign/src/
+// QUIP HD: the core crate's KATs (crates/pqhybridsign/src/
 // quip_hd.rs, cross-checked by scripts/quip-hd-leaf-crosscheck.py).
 const LEGAL = "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const hex = (bytes) => Buffer.from(bytes).toString("hex");
@@ -254,7 +254,27 @@ test("hybridLeaf refuses stateful suites, bad levels and bad phrases", async () 
     await assert.rejects(() => pqhs.hybridLeaf("SR-FN-512", LEGAL, null, bad), /account/);
     await assert.rejects(() => pqhs.hybridLeaf("SR-FN-512", LEGAL, null, 0, bad), /index/);
   }
-  await assert.rejects(() => pqhs.hybridLeaf("SR-FN-512", "legal winner"));
+  const badChecksum = Array(12).fill("abandon").join(" ");
+  for (const phrase of ["legal winner", badChecksum, LEGAL.replace("yellow", "yelow")]) {
+    await assert.rejects(() => pqhs.hybridLeaf("SR-FN-512", phrase), /not a valid English BIP39/);
+  }
+});
+
+test("hybridLeaf refuses wrong-typed arguments with a TypeError", async () => {
+  await assert.rejects(() => pqhs.hybridLeaf(42, LEGAL), TypeError);
+  await assert.rejects(() => pqhs.hybridLeaf("SR-FN-512", 42), TypeError);
+  await assert.rejects(() => pqhs.masterSeedFromMnemonic(42), TypeError);
+  await assert.rejects(() => pqhs.masterSeedFromMnemonic(PHRASE, 1234), TypeError);
+  await assert.rejects(() => pqhs.hybridLeaf("SR-FN-512", LEGAL, 1234), TypeError);
+  for (const bad of ["", "1", true]) {
+    await assert.rejects(() => pqhs.hybridLeaf("SR-FN-512", LEGAL, null, bad), TypeError);
+    await assert.rejects(() => pqhs.hybridLeaf("SR-FN-512", LEGAL, null, 0, bad), TypeError);
+  }
+  // The module survives: a later call still derives the KAT leaf.
+  assert.equal(
+    hex(await pqhs.hybridLeaf("SR-FN-512", LEGAL)),
+    "6e1129fa46fceba24607c5b056e9a327d91b1390783c40786d86d405b0ed4dce",
+  );
 });
 
 test("a junction child differs from its parent and its sibling", async () => {

@@ -125,8 +125,8 @@ sub_exception!(
 );
 sub_exception!(
     HdSeedTooShortError,
-    "A QUIP HD seed was shorter than 16 bytes. No function of this module raises it today; it \
-     mirrors the library's error so every code has an exception."
+    "A QUIP HD seed was shorter than 16 bytes. No function of this module raises it. It \
+     mirrors the library's error so that every code has an exception."
 );
 sub_exception!(
     InvalidProofError,

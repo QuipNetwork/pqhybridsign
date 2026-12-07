@@ -20,13 +20,13 @@
 //!    ([`QuipHdPath`]); the leaf is the key at the end of it
 //!    ([`derive_quip_seed`]).
 //!
-//! Every level is an HMAC keyed by a secret chain code, so there is no public
-//! derivation and nothing like an xpub.
+//! Every child level is hardened: its HMAC input includes the parent's secret
+//! key, so there is no public derivation and nothing like an xpub.
 //!
 //! # Hybrid keys from a phrase
 //!
 //! [`hybrid_leaf`] derives one 32-byte leaf per hybrid suite, at the suite's
-//! registered algorithm level ([`HybridSuite::algorithm`]: `0x100` to
+//! algorithm level, which this crate assigns ([`HybridSuite::algorithm`]: `0x100` to
 //! `0x400`). The leaf is the suite's master seed: pass it to the suite's
 //! `keypair_from_seed`, whose HKDF split (specification section 9) separates
 //! the classical and post-quantum halves. Suites are therefore separated
@@ -246,6 +246,8 @@ fn parse_mnemonic(normalized: &str) -> Result<bip39::Mnemonic> {
 ///
 /// The normalized copy of the phrase is wiped before this returns, as in
 /// [`mnemonic_to_seed`]. The parsed `bip39::Mnemonic` wipes itself on drop.
+/// Residual: `bip39` normalizes a non-NFKD phrase into a `String` it does not
+/// wipe.
 pub fn validate_mnemonic(phrase: &str) -> bool {
     let normalized = Zeroizing::new(normalize_mnemonic(phrase));
     parse_mnemonic(&normalized).is_ok()
@@ -282,7 +284,7 @@ pub const ALGORITHM_SR_ML44: u32 = 0x300;
 /// QUIP HD algorithm level of H4, SrFn512 (sr25519 + FN-DSA-512).
 pub const ALGORITHM_SR_FN512: u32 = 0x400;
 
-/// A stateless hybrid suite with a registered QUIP HD algorithm level.
+/// A stateless hybrid suite with a QUIP HD algorithm level this crate assigns.
 ///
 /// `0x0500` to `0x0FFF` are reserved for future hybrid suites, and the low
 /// byte of each suite's level is reserved to that suite. The stateful
@@ -315,7 +317,7 @@ impl HybridSuite {
 }
 
 /// The 32-byte master seed of `suite`'s key for `phrase` and `passphrase`,
-/// at `m / 0x514E' / suite' / 20049' / account' / index'`.
+/// at `m / 0x514E' / suite.algorithm()' / 20049' / account' / index'`.
 ///
 /// Feed it to the suite's `keypair_from_seed` (`composite::keypair_from_seed`
 /// for EdMl44 and SrMl44, `composite_delta::keypair_from_seed` for EdFn512
@@ -478,6 +480,30 @@ mod tests {
         assert!(!validate_mnemonic(
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon"
         ));
+        let bad_checksum =
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon";
+        let unknown_word =
+            "legal winner thank year wave sausage worth useful legal winner thank yelow";
+        for phrase in [bad_checksum, unknown_word] {
+            assert_eq!(
+                hybrid_leaf(HybridSuite::SrFn512, phrase, "", 0, 0).err(),
+                Some(Error::InvalidMnemonic)
+            );
+        }
+    }
+
+    #[test]
+    fn levels_are_checked_before_the_phrase() {
+        // An invalid phrase with an out-of-range level reports the level, so
+        // the range check runs before the PBKDF2 work.
+        for (account, index) in [(HARDENED_OFFSET, 0), (0, HARDENED_OFFSET)] {
+            assert_eq!(
+                hybrid_leaf(HybridSuite::EdMl44, "legal winner", "", account, index).err(),
+                Some(Error::HdIndexOutOfRange {
+                    index: HARDENED_OFFSET
+                })
+            );
+        }
     }
 
     #[test]
@@ -536,8 +562,8 @@ mod tests {
         "legal winner thank year wave sausage worth useful legal winner thank yellow";
     const BOTTOM: &str = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
 
-    /// Each suite's leaf, cross-checked against an independent standard-library
-    /// Python implementation (hashlib PBKDF2 and HMAC, unicodedata NFKD).
+    /// Each suite's leaf, recomputable with `scripts/quip-hd-leaf-crosscheck.py`
+    /// (hashlib PBKDF2 and HMAC, unicodedata NFKD).
     #[test]
     fn hybrid_leaves_match_the_independent_implementation() {
         // (suite, phrase, passphrase, account, index, leaf)
@@ -804,7 +830,7 @@ mod tests {
         }
     }
 
-    /// Design v2.1: the phrase is NFKD-normalized, as `@scure/bip39` does. The
+    /// The phrase is NFKD-normalized, as `@scure/bip39` normalizes it. The
     /// "ﬁ" ligature (U+FB01) and fullwidth letters decompose to ASCII and give
     /// the ASCII phrase's leaf.
     #[test]

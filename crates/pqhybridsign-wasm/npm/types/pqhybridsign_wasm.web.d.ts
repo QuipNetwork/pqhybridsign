@@ -329,15 +329,13 @@ export function deriveVrfStatelessKey(suite: string, master: Uint8Array): any;
  *
  * # Secret copies
  *
- * `passphrase` arrives as an owned `String` in wasm linear memory. It is
- * wrapped in `Zeroizing` before anything that can return early, so it is
- * wiped on every path: an unknown suite, a bad `account` or `index`, an
- * invalid phrase, and success. The leaf's own buffer is wiped after it is
- * copied out. `phrase` arrives as a `&str` borrowed from wasm-bindgen's
- * copy of the JavaScript string, which wasm-bindgen frees after the call
- * without wiping it. That copy, the JavaScript strings themselves and the
- * returned `Uint8Array` are host-side copies this function cannot reach.
- * So is one more: while wasm-bindgen's `passStringToWasm0` encodes a
+ * `phrase` and `passphrase` arrive as owned `String`s in wasm linear memory.
+ * They are wrapped in `Zeroizing` before anything that can return early, so
+ * they are wiped on every path: an unknown suite, a bad `account` or
+ * `index`, an invalid phrase, and success. The leaf's own buffer is wiped
+ * after it is copied out. The JavaScript strings themselves and the returned
+ * `Uint8Array` are host-side copies this function cannot reach. So is one
+ * more: while wasm-bindgen's `passStringToWasm0` encodes a
  * non-ASCII string it can `realloc` its buffer, which leaves the partial
  * copy it outgrew in linear memory, unwiped.
  *
@@ -433,12 +431,11 @@ export function keygenStatefulFromSeed(suite: string, seed: Uint8Array, max_stat
  *
  * # Secret copies
  *
- * `password` arrives as an owned `String` in wasm linear memory and is
- * wrapped in `Zeroizing` before anything else, so it is wiped on every
- * path. `phrase` is a `&str` borrowed from wasm-bindgen's copy of the
- * JavaScript string, which wasm-bindgen frees without wiping; see
- * `hybridLeaf` for the same host-side limits, including the partial copy
- * `passStringToWasm0` can leave when it reallocates for non-ASCII input.
+ * `phrase` and `password` arrive as owned `String`s in wasm linear memory
+ * and are wrapped in `Zeroizing` before anything else, so they are wiped on
+ * every path. See `hybridLeaf` for the host-side copies this function cannot
+ * reach, including the partial copy `passStringToWasm0` can leave when it
+ * reallocates for non-ASCII input.
  */
 export function masterSeedFromMnemonic(phrase: string, password?: string | null): Uint8Array;
 

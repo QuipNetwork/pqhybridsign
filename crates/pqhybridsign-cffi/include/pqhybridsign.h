@@ -342,8 +342,8 @@
 
 /**
  * A QUIP HD seed was shorter than 16 bytes. No entry point of this library
- * returns it today; the code mirrors `AbiError::HdSeedTooShort` so every
- * ABI code has a constant.
+ * returns it. The code mirrors `AbiError::HdSeedTooShort` so that every ABI
+ * code has a constant.
  */
 #define PQHS_ERR_HD_SEED_TOO_SHORT 24
 

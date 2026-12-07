@@ -360,7 +360,8 @@ export interface PqHybridSignApi {
    * Pass it to `keygenFromSeed` with the same suite. Not
    * `masterSeedFromMnemonic` (Substrate's derivation): the same phrase gives
    * a different key through the two. `account` and `index` default to 0 and
-   * must be integers in [0, 2^31); ED-SH and SR-SH are rejected.
+   * must be integers in [0, 2^31). ED-SH and SR-SH are rejected. A
+   * wrong-typed argument rejects with a `TypeError`.
    */
   hybridLeaf(
     suite: string,
@@ -502,6 +503,44 @@ export class PqHybridSignPanic extends Error {
 }
 
 /**
+ * Refuse a wrong-typed phrase argument. wasm-bindgen would otherwise trap on
+ * a non-string and discard the module with every live handle.
+ */
+function checkPhraseArgs(phrase: unknown, passphrase: unknown): void {
+  if (typeof phrase !== "string") {
+    throw new TypeError("phrase must be a string");
+  }
+  if (passphrase != null && typeof passphrase !== "string") {
+    throw new TypeError("passphrase must be a string, null or undefined");
+  }
+}
+
+/**
+ * Refuse a wrong-typed `hybridLeaf` argument. wasm-bindgen would otherwise
+ * coerce `""` or `true` to an account number, or trap on a non-string.
+ */
+function checkHybridLeafArgs(
+  suite: unknown,
+  phrase: unknown,
+  passphrase: unknown,
+  account: unknown,
+  index: unknown,
+): void {
+  if (typeof suite !== "string") {
+    throw new TypeError("suite must be a string");
+  }
+  checkPhraseArgs(phrase, passphrase);
+  for (const [name, value] of [
+    ["account", account],
+    ["index", index],
+  ] as const) {
+    if (value != null && typeof value !== "number") {
+      throw new TypeError(`${name} must be a number, null or undefined`);
+    }
+  }
+}
+
+/**
  * Build a {@link PqHybridSignApi} over `load`.
  *
  * The first call from any method below invokes `load` and caches the
@@ -543,10 +582,12 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
 
   return {
     async masterSeedFromMnemonic(phrase, password) {
+      checkPhraseArgs(phrase, password);
       return guard((raw) => raw.masterSeedFromMnemonic(phrase, password));
     },
 
     async hybridLeaf(suite, phrase, passphrase, account, index) {
+      checkHybridLeafArgs(suite, phrase, passphrase, account, index);
       return guard((raw) => raw.hybridLeaf(suite, phrase, passphrase, account, index));
     },
 

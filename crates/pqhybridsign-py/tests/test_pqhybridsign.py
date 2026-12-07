@@ -854,7 +854,7 @@ def test_master_seed_from_mnemonic_matches_the_core_crates_golden_vector():
     assert seed.hex() == "fac7959dbfe72f052e5a0c3c8d6530f202b02fd8f9f5ca3580ec8deb7797479e"
 
 
-# QUIP HD (design v2 §2): the core crate's KATs (crates/pqhybridsign/src/
+# QUIP HD: the core crate's KATs (crates/pqhybridsign/src/
 # quip_hd.rs, cross-checked against scripts/quip-hd-leaf-crosscheck.py),
 # reached through this binding.
 LEGAL = "legal winner thank year wave sausage worth useful legal winner thank yellow"
@@ -890,8 +890,11 @@ def test_hybrid_leaf_account_index_and_nfkd():
 
 
 def test_hybrid_leaf_refusals():
-    with pytest.raises(phs.WrongEntryPointForSuiteError):
-        phs.hybrid_leaf(phs.Suite.ED_SH, LEGAL)
+    for suite in (phs.Suite.ED_SH, phs.Suite.SR_SH):
+        with pytest.raises(phs.WrongEntryPointForSuiteError):
+            phs.hybrid_leaf(suite, LEGAL)
+    with pytest.raises(phs.InvalidMnemonicError):
+        phs.hybrid_leaf(phs.Suite.SR_FN_512, " ".join(["abandon"] * 12))
     with pytest.raises(phs.HdIndexOutOfRangeError):
         phs.hybrid_leaf(phs.Suite.SR_FN_512, LEGAL, account=2**31)
     with pytest.raises(phs.InvalidMnemonicError):

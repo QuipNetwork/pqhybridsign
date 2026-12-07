@@ -1487,22 +1487,22 @@ impl StatefulKey {
 ///
 /// # Secret copies
 ///
-/// `password` arrives as an owned `String` in wasm linear memory and is
-/// wrapped in `Zeroizing` before anything else, so it is wiped on every
-/// path. `phrase` is a `&str` borrowed from wasm-bindgen's copy of the
-/// JavaScript string, which wasm-bindgen frees without wiping; see
-/// `hybridLeaf` for the same host-side limits, including the partial copy
-/// `passStringToWasm0` can leave when it reallocates for non-ASCII input.
+/// `phrase` and `password` arrive as owned `String`s in wasm linear memory
+/// and are wrapped in `Zeroizing` before anything else, so they are wiped on
+/// every path. See `hybridLeaf` for the host-side copies this function cannot
+/// reach, including the partial copy `passStringToWasm0` can leave when it
+/// reallocates for non-ASCII input.
 #[wasm_bindgen(js_name = masterSeedFromMnemonic)]
 pub fn master_seed_from_mnemonic(
-    phrase: &str,
+    phrase: String,
     password: Option<String>,
 ) -> Result<Uint8Array, JsValue> {
-    // First, before anything that can return: every path then wipes the copy.
+    // First, before anything that can return: every path then wipes the copies.
+    let phrase = Zeroizing::new(phrase);
     let password = password.map(Zeroizing::new);
     let mut out = [0u8; pqhybridsign_abi::MASTER_SEED_LEN];
     let result = pqhybridsign_abi::master_seed_from_mnemonic(
-        phrase,
+        &phrase,
         password.as_deref().map(String::as_str),
         &mut out,
     );
@@ -1528,15 +1528,13 @@ pub fn master_seed_from_mnemonic(
 ///
 /// # Secret copies
 ///
-/// `passphrase` arrives as an owned `String` in wasm linear memory. It is
-/// wrapped in `Zeroizing` before anything that can return early, so it is
-/// wiped on every path: an unknown suite, a bad `account` or `index`, an
-/// invalid phrase, and success. The leaf's own buffer is wiped after it is
-/// copied out. `phrase` arrives as a `&str` borrowed from wasm-bindgen's
-/// copy of the JavaScript string, which wasm-bindgen frees after the call
-/// without wiping it. That copy, the JavaScript strings themselves and the
-/// returned `Uint8Array` are host-side copies this function cannot reach.
-/// So is one more: while wasm-bindgen's `passStringToWasm0` encodes a
+/// `phrase` and `passphrase` arrive as owned `String`s in wasm linear memory.
+/// They are wrapped in `Zeroizing` before anything that can return early, so
+/// they are wiped on every path: an unknown suite, a bad `account` or
+/// `index`, an invalid phrase, and success. The leaf's own buffer is wiped
+/// after it is copied out. The JavaScript strings themselves and the returned
+/// `Uint8Array` are host-side copies this function cannot reach. So is one
+/// more: while wasm-bindgen's `passStringToWasm0` encodes a
 /// non-ASCII string it can `realloc` its buffer, which leaves the partial
 /// copy it outgrew in linear memory, unwiped.
 ///
@@ -1549,12 +1547,13 @@ pub fn master_seed_from_mnemonic(
 #[wasm_bindgen(js_name = hybridLeaf)]
 pub fn hybrid_leaf(
     suite: &str,
-    phrase: &str,
+    phrase: String,
     passphrase: Option<String>,
     account: Option<f64>,
     index: Option<f64>,
 ) -> Result<Uint8Array, JsValue> {
-    // First, before any `?`: every return path below then wipes the copy.
+    // First, before any `?`: every return path below then wipes the copies.
+    let phrase = Zeroizing::new(phrase);
     let passphrase = passphrase.map(Zeroizing::new);
     // Every suite name parses; the ABI refuses ED-SH and SR-SH with its own
     // `WrongEntryPointForSuite` text ("this entry point does not accept this
@@ -1565,7 +1564,7 @@ pub fn hybrid_leaf(
     let mut out = [0u8; pqhybridsign_abi::MASTER_SEED_LEN];
     let result = pqhybridsign_abi::hybrid_leaf(
         suite,
-        phrase,
+        &phrase,
         passphrase.as_deref().map(String::as_str),
         account,
         index,

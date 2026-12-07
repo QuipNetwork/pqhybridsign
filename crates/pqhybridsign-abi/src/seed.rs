@@ -2,7 +2,7 @@
 //! Master seed derivation: recovery phrases and hard junctions.
 
 use pqhybridsign::quip_hd::{self, HybridSuite};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::AbiError;
 use crate::suite::Suite;
@@ -72,9 +72,7 @@ pub fn derive_hard_junction(
     chain_code: &[u8; CHAIN_CODE_LEN],
     out: &mut [u8; MASTER_SEED_LEN],
 ) -> Result<(), AbiError> {
-    let mut child = pqhybridsign::derive::derive_hard_junction(parent_master, chain_code)?;
-    out.copy_from_slice(&child);
-    child.zeroize();
+    pqhybridsign::derive::derive_hard_junction_into(parent_master, chain_code, out)?;
     Ok(())
 }
 
@@ -101,9 +99,19 @@ pub fn derive_hard_junction_path(
     chain_codes: &[[u8; CHAIN_CODE_LEN]],
     out: &mut [u8; MASTER_SEED_LEN],
 ) -> Result<(), AbiError> {
-    let mut child = pqhybridsign::derive::derive_hard_junction_path(parent_master, chain_codes)?;
-    out.copy_from_slice(&child);
-    child.zeroize();
+    // Derive each step straight into wiped storage, so no intermediate seed
+    // passes through a return value.
+    out.copy_from_slice(parent_master);
+    let mut next = Zeroizing::new([0u8; MASTER_SEED_LEN]);
+    for chain_code in chain_codes {
+        if let Err(err) =
+            pqhybridsign::derive::derive_hard_junction_into(out, chain_code, &mut next)
+        {
+            out.zeroize();
+            return Err(err.into());
+        }
+        out.copy_from_slice(&*next);
+    }
     Ok(())
 }
 
@@ -111,7 +119,7 @@ pub fn derive_hard_junction_path(
 /// QUIP HD v1: standard BIP-39 over the phrase text (`passphrase` is the
 /// BIP-39 passphrase, NFKD-normalized; `None` is empty), then the hardened
 /// path `m / 0x514E' / alg' / 20049' / account' / index'` with the suite's
-/// registered algorithm level (EdMl44 `0x100`, EdFn512 `0x200`, SrMl44
+/// algorithm level this crate assigns (EdMl44 `0x100`, EdFn512 `0x200`, SrMl44
 /// `0x300`, SrFn512 `0x400`).
 ///
 /// Pass `out` to [`crate::keygen_from_seed`] with the same `suite`. This is

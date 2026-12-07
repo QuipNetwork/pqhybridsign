@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Independent cross-check for pqhybridsign `quip_hd::hybrid_leaf` (design v2 §1-§2).
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Independent cross-check for pqhybridsign `quip_hd::hybrid_leaf`.
 
 Standard library only: BIP-39 seed = PBKDF2-HMAC-SHA512(NFKD(phrase), "mnemonic" + NFKD(passphrase),
 2048, 64); master = HMAC-SHA512("QUIP seed", seed); hardened CKD; path m/0x514E'/alg'/20049'/account'/index'.
@@ -10,6 +11,13 @@ import hmac
 import struct
 import sys
 import unicodedata
+
+
+def check(ok, what=""):
+    """Fail with a nonzero exit. Unlike assert, this still runs under python -O."""
+    if not ok:
+        sys.exit(f"mismatch: {what}")
+
 
 SUITES = {"H1": 0x100, "H2": 0x200, "H3": 0x300, "H4": 0x400}
 
@@ -24,7 +32,7 @@ def leaf(seed: bytes, levels) -> bytes:
     i = hmac.new(b"QUIP seed", seed, hashlib.sha512).digest()
     k, c = i[:32], i[32:]
     for level in levels:
-        assert 0 <= level < 2**31
+        check(0 <= level < 2**31, f"level {level} out of range")
         i = hmac.new(c, b"\x00" + k + struct.pack(">I", level + 2**31), hashlib.sha512).digest()
         k, c = i[:32], i[32:]
     return k
@@ -52,7 +60,7 @@ def scale_str(t: str) -> bytes:
 
 
 def level_of(t: str) -> int:
-    """Design §3 f(t): an all-digit t is itself; a name is the low 31 bits of
+    """The QUIP HD level of junction t: an all-digit t is itself; a name is the low 31 bits of
     blake2_256(SCALE(t)) read little-endian."""
     if t.isdigit():
         return int(t)
@@ -74,14 +82,14 @@ def check_suri_mapping(case: dict) -> None:
     has_password = "///" in case["suri"]
     head, *junctions = body.split("//")
     if head.startswith("0x"):
-        assert head[2:].lower() == case["raw_seed"], case["name"]
-        assert [chain_code(j).hex() for j in junctions] == case.get("junction_chain_codes", []), case["name"]
+        check(head[2:].lower() == case["raw_seed"], case["name"])
+        check([chain_code(j).hex() for j in junctions] == case.get("junction_chain_codes", []), case["name"])
         return
     phrase = head.strip() or DEV_PHRASE
-    assert " ".join(phrase.split()) == case["phrase"], case["name"]
-    assert (password if has_password else "") == case["passphrase"], case["name"]
+    check(" ".join(phrase.split()) == case["phrase"], case["name"])
+    check((password if has_password else "") == case["passphrase"], case["name"])
     levels = [level_of(j) for j in junctions] + [0, 0]
-    assert levels[:2] == [case["account"], case["index"]], case["name"]
+    check(levels[:2] == [case["account"], case["index"]], case["name"])
 
 
 def check_parity_file(path: str) -> int:
@@ -106,7 +114,7 @@ def check_parity_file(path: str) -> int:
                     bip39_seed(phrase, case["passphrase"]),
                     [0x514E, ids[sid], 20049, case["account"], case["index"]],
                 )
-            assert seed.hex() == key["seed"], (case["name"], sid)
+            check(seed.hex() == key["seed"], (case["name"], sid))
             checked += 1
     return checked
 
@@ -117,11 +125,11 @@ if __name__ == "__main__":
         sys.exit(0)
     # Sanity: the hd.test.ts regression leaves (experimental algorithm).
     s = b"QUIP HD v1 regression vector seed"
-    assert leaf(s, [0x514E, 0x7FFFFFFF, 20049, 0, 0]).hex().startswith("e384e035")
-    assert bip39_seed("abandon " * 11 + "about", "TREZOR").hex().startswith("c55257c3")
-    # Design v2.1: the phrase is NFKD-normalized, so the "fi" ligature (U+FB01) gives the ASCII leaf.
+    check(leaf(s, [0x514E, 0x7FFFFFFF, 20049, 0, 0]).hex().startswith("e384e035"), "hd.ts experimental leaf")
+    check(bip39_seed("abandon " * 11 + "about", "TREZOR").hex().startswith("c55257c3"), "Trezor BIP-39 vector 1")
+    # The phrase is NFKD-normalized, so the "fi" ligature (U+FB01) gives the ASCII leaf.
     dev = "bottom drive obey lake curtain smoke basket hold race lonely fit walk"
-    assert hybrid_leaf("H4", dev.replace("fit", "\ufb01t"), "", 0, 0) == hybrid_leaf("H4", dev, "", 0, 0)
+    check(hybrid_leaf("H4", dev.replace("fit", "\ufb01t"), "", 0, 0) == hybrid_leaf("H4", dev, "", 0, 0), "NFKD ligature")
     cases = [
         ("legal winner thank year wave sausage worth useful legal winner thank yellow", "", 0, 0),
         ("legal winner thank year wave sausage worth useful legal winner thank yellow", "", 1, 0),
