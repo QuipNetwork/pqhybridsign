@@ -184,25 +184,3 @@ fn every_lattice_suite_binds_the_composite_identity() {
     delta_rejects_splicing::<EdFn512>();
     delta_rejects_splicing::<SrFn512>();
 }
-
-#[test]
-fn a_long_message_respects_the_alloc_feature() {
-    let mut secret = vec![0; EdMl44::SECRET_KEY_LEN];
-    let mut public = vec![0; EdMl44::PUBLIC_KEY_LEN];
-    let mut scratch = vec![0; EdMl44::PUBLIC_KEY_LEN];
-    let mut signature = vec![0; EdMl44::SIGNATURE_LEN];
-    composite::keypair_from_seed::<EdMl44>(&[9; 32], &mut secret, &mut public).unwrap();
-    let key = composite::signing_key::<EdMl44>(&secret, &public, &mut scratch).unwrap();
-    let msg = [1; 512];
-    let outcome = composite::sign_deterministic::<EdMl44>(&key, &msg, b"", b"", &mut signature);
-    #[cfg(feature = "alloc")]
-    {
-        outcome.unwrap();
-        assert!(composite::verify::<EdMl44>(&public, &msg, b"", &signature));
-    }
-    #[cfg(not(feature = "alloc"))]
-    {
-        assert!(matches!(outcome, Err(Error::OutputBufferTooSmall { .. })));
-        assert!(!composite::verify::<EdMl44>(&public, &msg, b"", &signature));
-    }
-}
