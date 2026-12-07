@@ -228,6 +228,7 @@ no-std:
     - cargo build --locked -p pqhybridsign --no-default-features --features vrf --target thumbv7em-none-eabi
     - cargo test --locked -p pqhybridsign --no-default-features
     - cargo test --locked -p pqhybridsign --no-default-features --features alloc
+    - cargo test --locked -p pqhybridsign --no-default-features --features mnemonic
 
 wasm:
   extends: [.everywhere, .toolchain]
