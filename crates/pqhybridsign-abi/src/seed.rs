@@ -2,7 +2,6 @@
 //! Master seed derivation: recovery phrases and hard junctions.
 
 use pqhybridsign::mnemonic::{self, HybridSuite};
-use zeroize::Zeroize;
 
 use crate::error::AbiError;
 use crate::suite::Suite;
@@ -42,9 +41,8 @@ pub fn derive_hard_junction(
     chain_code: &[u8; CHAIN_CODE_LEN],
     out: &mut [u8; MASTER_SEED_LEN],
 ) -> Result<(), AbiError> {
-    let mut child = pqhybridsign::derive::derive_hard_junction(parent_master, chain_code)?;
-    out.copy_from_slice(&child);
-    child.zeroize();
+    let child = pqhybridsign::derive::derive_hard_junction(parent_master, chain_code)?;
+    out.copy_from_slice(&*child);
     Ok(())
 }
 
@@ -71,9 +69,8 @@ pub fn derive_hard_junction_path(
     chain_codes: &[[u8; CHAIN_CODE_LEN]],
     out: &mut [u8; MASTER_SEED_LEN],
 ) -> Result<(), AbiError> {
-    let mut child = pqhybridsign::derive::derive_hard_junction_path(parent_master, chain_codes)?;
-    out.copy_from_slice(&child);
-    child.zeroize();
+    let child = pqhybridsign::derive::derive_hard_junction_path(parent_master, chain_codes)?;
+    out.copy_from_slice(&*child);
     Ok(())
 }
 

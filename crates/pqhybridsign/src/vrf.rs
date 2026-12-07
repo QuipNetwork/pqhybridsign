@@ -797,7 +797,6 @@ mod stateless {
     use crate::component::{ClassicalScheme, PqStatefulScheme};
     use crate::stateful_composite::{self, SecretKey};
     use crate::suite::StatefulSuite;
-    use zeroize::Zeroize;
 
     /// Length in bytes of a hybrid VRF proof for a stateful suite.
     ///
@@ -1122,10 +1121,9 @@ mod stateless {
     where
         S::Classical: ClassicalVrf,
     {
-        let mut seed = crate::derive::derive_stateless_vrf_seed(master, S::LABEL)?;
-        let result = stateful_composite::keygen::<S>(&seed, 1);
-        seed.zeroize();
-        result.map(|(sk, pk)| (DedicatedVrfKey(sk), pk))
+        let seed = crate::derive::derive_stateless_vrf_seed(master, S::LABEL)?;
+        let (sk, pk) = stateful_composite::keygen::<S>(&seed, 1)?;
+        Ok((DedicatedVrfKey(sk), pk))
     }
 }
 
