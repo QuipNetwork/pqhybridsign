@@ -301,9 +301,9 @@ pub enum StatefulSignError {
     /// stateless material as it stands does not refill it, by design.
     StatelessBudgetExhausted,
     /// The caller's [`crate::budget::StatelessBudgetStore`] could not
-    /// read the count or durably record the spend. No budget was consumed and no signature was
-    /// released, so the same unit is still available once the storage fault
-    /// is repaired.
+    /// read the count or durably record the spend. No budget was consumed and
+    /// no signature was released, so the same unit is still available once
+    /// the storage fault is repaired.
     ///
     /// The stateless counterpart of
     /// [`JournalFailed`](Self::JournalFailed), and transient on the same

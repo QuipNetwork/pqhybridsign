@@ -2262,14 +2262,18 @@ mod tests {
         let (sk, pk) = keygen::<FakeH>(&[23u8; 32], 4).expect("keygen");
         let mut budget = MemoryStore::default();
         let key = budget_key_of(&pk);
-        FakeH::sign_stateless(&sk, &mut budget, b"m", b"").expect("first signature");
+        // Two prior spends: a read reset to zero followed by one record
+        // would leave 1, not 2.
+        for _ in 0..2 {
+            FakeH::sign_stateless(&sk, &mut budget, b"m", b"").expect("prior signature");
+        }
         budget.fail_read = true;
         assert_eq!(
             FakeH::sign_stateless(&sk, &mut budget, b"m", b""),
             Err(StatefulSignError::BudgetStoreFailed)
         );
         budget.fail_read = false;
-        assert_eq!(budget.consumed(&key).expect("read"), Some(1));
+        assert_eq!(budget.consumed(&key).expect("read"), Some(2));
     }
 
     /// Two keys with different stateless material must hold independent

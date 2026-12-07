@@ -308,8 +308,8 @@
 
 /**
  * ED-SH/SR-SH only: the caller's [`crate::PqhsStatelessBudget`] reported that it
- * could not read the count or durably record the spend, so no stateless signature was
- * released. The stateless counterpart of `PQHS_ERR_JOURNAL_FAILED`, and
+ * could not read the count or durably record the spend, so no stateless
+ * signature was released. The stateless counterpart of `PQHS_ERR_JOURNAL_FAILED`, and
  * transient on the same terms: nothing was recorded, so the same unit of
  * budget is still available once the storage fault is repaired. Mirrors
  * `AbiError::BudgetStoreFailed`.
@@ -667,13 +667,11 @@ typedef struct {
   /**
    * Report how many stateless signatures have already been produced for
    * the `PQHS_BUDGET_KEY_LEN`-byte budget key at `key`. Returns `0` and
-   * writes the count to `out_consumed`. For material that has never been
-   * tracked, write zero and return `0`. Any nonzero value reports a read
-   * failure and prevents recording or signing.
-   *
-   * This changes the previous callback contract: callers that returned
-   * nonzero for a missing entry must instead write zero and return zero.
-   * Old callbacks fail closed until migrated.
+   * writes the count to `out_consumed`, zero for material that has never
+   * been tracked. A `0` return without that write is a read failure. Any nonzero value reports a read failure, and the call
+   * then fails with `PQHS_ERR_BUDGET_STORE_FAILED` before recording or
+   * signing. A read failure must never be reported as a zero count,
+   * because zero reads as a full budget.
    */
   int (*consumed)(void *ctx, const uint8_t *key, size_t key_len, uint64_t *out_consumed);
   /**
@@ -2070,15 +2068,13 @@ void pqhs_vrf_key_free(PqhsVrfKey *key);
  * [`PqhsStatelessBudget`] for the durability contract the callbacks must
  * honour.
  *
- * On a nonzero return, discard `proof_out` and do not use `proof_written`.
- * A budget read failure can occur after the classical pre-output and proof
- * have been written. The post-quantum signer has not run and no complete
- * hybrid proof is returned.
+ * On a nonzero return, discard `proof_out`. It can hold the classical
+ * pre-output and proof with no post-quantum binding after them.
  *
  * # Errors
  *
  * `PQHS_ERR_STATELESS_BUDGET_EXHAUSTED` if this key's few-time budget is
- * spent; nothing was recorded and no complete hybrid proof was returned.
+ * spent; nothing was recorded and no proof was built.
  * `PQHS_ERR_BUDGET_STORE_FAILED` if `consumed` failed or `record` reported
  * the write did not become durable; nothing was recorded either.
  * `PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL` if `proof_out` is shorter than

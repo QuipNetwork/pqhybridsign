@@ -171,6 +171,8 @@ static uint64_t g_budget_count = 0;
 static int g_have_budget_entry = 0;
 /* When set, `budget_record` reports that nothing was stored. */
 static int g_budget_record_fails = 0;
+/* 1: `budget_consumed` reports a read failure. 2: it reports success
+ * without writing the count, which must not read as a fresh key. */
 static int g_budget_read_fails = 0;
 
 static void budget_reset(void) {
@@ -185,7 +187,8 @@ static int budget_consumed(void *ctx, const uint8_t *key, size_t key_len,
                            uint64_t *out_consumed) {
     (void)ctx;
     if (key == NULL || key_len != PQHS_BUDGET_KEY_LEN || out_consumed == NULL) return 1;
-    if (g_budget_read_fails) return 1;
+    if (g_budget_read_fails == 1) return 1;
+    if (g_budget_read_fails == 2) return 0;
     if (!g_have_budget_entry || memcmp(key, g_budget_key, key_len) != 0) {
         *out_consumed = 0;
         return 0;
@@ -768,12 +771,20 @@ static int check_stateful_error_cases(void) {
     failures += expect_rc("stateless path repeats", rc, PQHS_OK);
     failures += expect_true("stateless path charged a second unit", g_budget_count == 2);
 
-    g_budget_read_fails = 1;
-    rc = pqhs_sign_stateless(5, sk, sk_len, &budget, msg, sizeof(msg), NULL, 0, sig, sig_max_len,
-                             &sig_len);
-    failures += expect_rc("a failed budget read refuses the signature", rc,
-                          PQHS_ERR_BUDGET_STORE_FAILED);
-    failures += expect_true("a failed budget read does not reset the count", g_budget_count == 2);
+    /* A read the store cannot answer refuses the signature. Reading it as
+     * "never tracked" would hand out a full budget again. */
+    for (int mode = 1; mode <= 2; mode++) {
+        g_budget_read_fails = mode;
+        memset(sig, 0xa5, sig_max_len);
+        sig_len = 0;
+        rc = pqhs_sign_stateless(5, sk, sk_len, &budget, msg, sizeof(msg), NULL, 0, sig,
+                                 sig_max_len, &sig_len);
+        failures += expect_rc("a failed budget read refuses the signature", rc,
+                              PQHS_ERR_BUDGET_STORE_FAILED);
+        failures += expect_true("a failed budget read writes no signature",
+                                sig_len == 0 && sig[0] == 0xa5 && sig[sig_max_len - 1] == 0xa5);
+        failures += expect_true("a failed budget read keeps the count", g_budget_count == 2);
+    }
     g_budget_read_fails = 0;
 
     /* A store that cannot make the spend durable must refuse the signature

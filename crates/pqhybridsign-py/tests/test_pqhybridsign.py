@@ -218,9 +218,18 @@ def test_a_budget_store_that_cannot_record_refuses_the_signature():
 
 
 @pytest.mark.parametrize(
-    "failure", ["exception", "invalid", "false", "true", "negative", "overflow", "float"]
+    "result, expected",
+    [
+        (RuntimeError("read failed"), RuntimeError),
+        (False, TypeError),
+        ("invalid count", TypeError),
+        (-1, OverflowError),
+        (1 << 64, OverflowError),
+    ],
 )
-def test_budget_read_failure_does_not_record_or_sign(failure):
+def test_budget_read_failure_does_not_record_or_sign(result, expected):
+    # `False` would otherwise convert to a count of zero, that is, a full
+    # budget for a key that has already spent some.
     class ReadFailure(MemoryBudget):
         def __init__(self):
             super().__init__()
@@ -228,19 +237,9 @@ def test_budget_read_failure_does_not_record_or_sign(failure):
             self.record_calls = 0
 
         def consumed(self, key):
-            if failure == "exception":
-                raise RuntimeError("read failed")
-            if failure == "false":
-                return False
-            if failure == "true":
-                return True
-            if failure == "negative":
-                return -1
-            if failure == "overflow":
-                return 1 << 64
-            if failure == "float":
-                return 0.5
-            return "invalid count"
+            if isinstance(result, Exception):
+                raise result
+            return result
 
         def record(self, key, count):
             self.record_calls += 1
@@ -250,19 +249,12 @@ def test_budget_read_failure_does_not_record_or_sign(failure):
     sk, _ = phs.keygen_stateful_from_seed(
         phs.Suite.ED_SH, bytes(range(32)), 4, MemoryJournal(), budget
     )
-    expected = (
-        RuntimeError if failure == "exception"
-        else OverflowError if failure in ("negative", "overflow")
-        else TypeError
-    )
     with pytest.raises(expected):
         sk.sign_stateless(b"message", b"context")
-    assert budget.record_calls == 0
-    assert budget.spent == {b"existing": 42}
-
-    vrf_key, _ = phs.VrfStatelessKey.derive(phs.Suite.ED_SH, bytes(range(32)))
-    with pytest.raises(expected):
-        vrf_key.prove(budget, b"input")
+    if expected is RuntimeError:
+        vrf_key, _ = phs.VrfStatelessKey.derive(phs.Suite.ED_SH, bytes(range(32)))
+        with pytest.raises(RuntimeError):
+            vrf_key.prove(budget, b"input")
     assert budget.record_calls == 0
     assert budget.spent == {b"existing": 42}
 

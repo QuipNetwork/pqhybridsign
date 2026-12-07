@@ -23,6 +23,13 @@ removed, and every version field is 0.2.0.
   `parentRoot` in JavaScript. The VRF key parameter `master` is `root` in
   every binding. The fixture and golden vector key `master_seed_hex` is
   `root_seed_hex`. No key or vector value changes.
+- A stateless budget store now reports a failed read as an error, and the
+  call fails with `BudgetStoreFailed` before the store records a spend.
+  `StatelessBudgetStore::consumed` returns `Result<Option<u64>, Error>`. A C
+  `consumed` callback writes zero and returns zero for material it has never
+  tracked, and any nonzero return is a read failure. A JavaScript `consumed`
+  callback returns `null` for that material, and `undefined` is now an error.
+  A Python `consumed` callback must not return `True` or `False`.
 
 ### Removed
 

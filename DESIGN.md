@@ -548,6 +548,11 @@ two wastes one unit of budget, which is acceptable. Releasing a signature whose
 spend is not yet durable is not, because a restart would hand the same unit out
 again.
 
+`consumed` gives `Ok(None)` for material the store has never tracked and `Err`
+for a read it cannot complete. A read error stops the call before the store
+records a spend or the signer builds a signature. Taken as a missing entry, that
+error would restart the count at zero.
+
 #### How the stateless budget differs from the leaf journal
 
 Both are durable-state ports the integrator implements. Three things separate

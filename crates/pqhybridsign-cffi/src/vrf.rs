@@ -507,15 +507,13 @@ pub unsafe extern "C" fn pqhs_vrf_key_free(key: *mut PqhsVrfKey) {
 /// [`PqhsStatelessBudget`] for the durability contract the callbacks must
 /// honour.
 ///
-/// On a nonzero return, discard `proof_out` and do not use `proof_written`.
-/// A budget read failure can occur after the classical pre-output and proof
-/// have been written. The post-quantum signer has not run and no complete
-/// hybrid proof is returned.
+/// On a nonzero return, discard `proof_out`. It can hold the classical
+/// pre-output and proof with no post-quantum binding after them.
 ///
 /// # Errors
 ///
 /// `PQHS_ERR_STATELESS_BUDGET_EXHAUSTED` if this key's few-time budget is
-/// spent; nothing was recorded and no complete hybrid proof was returned.
+/// spent; nothing was recorded and no proof was built.
 /// `PQHS_ERR_BUDGET_STORE_FAILED` if `consumed` failed or `record` reported
 /// the write did not become durable; nothing was recorded either.
 /// `PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL` if `proof_out` is shorter than

@@ -97,8 +97,8 @@ pub const PQHS_ERR_JOURNAL_KEY_MISMATCH: c_int = 18;
 /// material. Mirrors `AbiError::StatelessBudgetExhausted`.
 pub const PQHS_ERR_STATELESS_BUDGET_EXHAUSTED: c_int = 19;
 /// ED-SH/SR-SH only: the caller's [`crate::PqhsStatelessBudget`] reported that it
-/// could not read the count or durably record the spend, so no stateless signature was
-/// released. The stateless counterpart of `PQHS_ERR_JOURNAL_FAILED`, and
+/// could not read the count or durably record the spend, so no stateless
+/// signature was released. The stateless counterpart of `PQHS_ERR_JOURNAL_FAILED`, and
 /// transient on the same terms: nothing was recorded, so the same unit of
 /// budget is still available once the storage fault is repaired. Mirrors
 /// `AbiError::BudgetStoreFailed`.

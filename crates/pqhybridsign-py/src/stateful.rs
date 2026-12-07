@@ -409,9 +409,11 @@ impl StatefulSecretKey {
     ///
     /// `StatelessBudgetExhaustedError` if this key's stateless budget is
     /// spent; nothing was recorded and no signature was built.
-    /// `BudgetStoreFailedError` if `budget.consumed` or `budget.record` otherwise
-    /// failed to run; nothing was recorded. Any exception `budget.consumed`
-    /// or `budget.record` itself raised is re-raised unchanged.
+    /// `BudgetStoreFailedError` if `budget.record` otherwise failed to run;
+    /// nothing was recorded. Any exception `budget.consumed` or
+    /// `budget.record` itself raised is re-raised unchanged, and a
+    /// `consumed` result that is not `None` or a non-negative integer raises
+    /// `TypeError` or `OverflowError`. Nothing is recorded in either case.
     fn sign_stateless(
         &self,
         py: Python<'_>,
