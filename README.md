@@ -26,7 +26,7 @@ shipped. No cross-implementation test vectors exist yet. See
   default. `sign_deterministic` produces a reproducible signature for uses that
   need verifiers to agree byte for byte, such as finality votes and light-client
   justifications.
-- **Single master seed.** One 32-byte seed derives both the classical and the
+- **Single root seed.** One 32-byte seed derives both the classical and the
   post-quantum half through HKDF-SHA256, so one backup covers the whole suite.
 - **Noise-style suite names.** Each suite name is a generated label such as
   `hybrid-ed25519-mldsa44-v1`. The name doubles as the domain-separation label,
@@ -244,7 +244,7 @@ than reimplementing them.
 ## Relationship to Substrate
 
 This crate is Substrate-independent. It provides the composite signature layer:
-the suites, canonical and hedged signing, key rotation, single-master-seed
+the suites, canonical and hedged signing, key rotation, single-root-seed
 derivation, the stateful safety machinery, and the hybrid VRF.
 
 The Polkadot-SDK integration is a separate codebase: the QuipNetwork
@@ -289,7 +289,7 @@ not per-slot leader election.
 
 Behind the default `mnemonic` feature, an English BIP-39 phrase derives each
 half of a key on its own path. `mnemonic::bip39_root_seed_from_mnemonic` gives
-the BIP-39 root. From it, `mnemonic::pq_seed` gives the post-quantum seed by
+the BIP-39 root seed. From it, `mnemonic::pq_seed` gives the post-quantum seed by
 QUIP HD v1, and `mnemonic::ed25519_bip44_seed` the BIP-44 classical seed that
 Ledger and Talisman use. `mnemonic::substrate_sr25519_seed` and
 `mnemonic::substrate_ed25519_seed` give the classical seed of a Substrate
@@ -298,10 +298,10 @@ half is then the same account those wallets hold, and each `account`,
 `index` or `//` junction is a subwallet. `keypair_from_component_seeds` takes
 one classical and one post-quantum seed. DESIGN.md gives the derivations.
 
-`derive_hard_junction` derives a child master seed from a parent seed and a
+`derive_hard_junction` derives a child root seed from a parent seed and a
 32-byte chain code, and both components are then re-derived from the child.
 Hard derivation only: a soft junction produces a child public key and no child
-secret, so no derived master seed exists for one. Parsing junction strings such
+secret, so no derived root seed exists for one. Parsing junction strings such
 as `//alice` into chain codes stays in the Substrate integration.
 
 A hard-derived child of a SHRINCS suite is a fresh tree starting at leaf 1.

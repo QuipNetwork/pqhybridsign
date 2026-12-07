@@ -226,7 +226,7 @@ class StatefulSecretKey:
 
 def keygen_from_seed(suite: Suite, seed: ReadableBuffer) -> tuple[bytes, bytes]:
     """Derive a keypair for `suite` (one of the four stateless suites) from a
-    32-byte master seed.
+    32-byte root seed.
 
     Returns `(secret_key, public_key)`. The returned secret key is a
     Python `bytes` object and cannot be zeroized. Callers that need
@@ -312,7 +312,7 @@ def keygen_stateful_from_seed(
     budget: StatelessBudgetStore,
 ) -> tuple[StatefulSecretKey, bytes]:
     """Derive a stateful keypair for `suite` (ED_SH or SR_SH) from a 32-byte
-    master seed, with a budget of `max_stateful_signatures` one-time
+    root seed, with a budget of `max_stateful_signatures` one-time
     leaves. `journal` is bound to the returned key for its whole lifetime,
     and is adopted for it -- the key is brand new, so there is no spending
     history a second journal could fork. A `journal` already bound to a
@@ -477,7 +477,7 @@ def pq_seed(
     index: int = 0,
 ) -> bytes:
     """The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and
-    `index` of `root`. Pass it with a classical seed to
+    `index` of the BIP-39 root seed `root`. Pass it with a classical seed to
     `keygen_from_component_seeds` with the same suite.
 
     Raises `WrongEntryPointForSuiteError` for ED_SH and SR_SH,
@@ -488,7 +488,8 @@ def pq_seed(
 
 def ed25519_bip44_seed(root: ReadableBuffer, account: int = 0, index: int = 0) -> bytes:
     """The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'`
-    of `root`: the same ed25519 account as Ledger and Talisman.
+    of the BIP-39 root seed `root`: the same ed25519 account as Ledger and
+    Talisman.
 
     Raises `HdIndexOutOfRangeError`, `OverflowError` and `BadLengthError`
     as `pq_seed` does."""
@@ -511,9 +512,9 @@ def substrate_ed25519_seed(
     Otherwise as `substrate_sr25519_seed`."""
 
 def derive_hard_junction(
-    parent_master: ReadableBuffer, chain_code: ReadableBuffer
+    parent_root: ReadableBuffer, chain_code: ReadableBuffer
 ) -> bytes:
-    """Derive a hard-junction child master seed.
+    """Derive a hard-junction child root seed.
 
     Derivation is deterministic: the same parent and chain code reach the
     same child seed on every host that computes it, and therefore the same
@@ -523,17 +524,17 @@ def derive_hard_junction(
     derived child must be derived once, then persisted and restored
     through the validating import path.
 
-    Raises `BadLengthError` if `parent_master` or `chain_code` is not 32
+    Raises `BadLengthError` if `parent_root` or `chain_code` is not 32
     bytes."""
 
 def derive_hard_junction_path(
-    parent_master: ReadableBuffer, chain_codes: list[ReadableBuffer]
+    parent_root: ReadableBuffer, chain_codes: list[ReadableBuffer]
 ) -> bytes:
     """Apply a sequence of chain codes in order, each child becoming the
     next parent. `[a, b]` means
     `derive_hard_junction(derive_hard_junction(parent, a), b)`.
 
-    An empty `chain_codes` returns `parent_master` unchanged -- a caller
+    An empty `chain_codes` returns `parent_root` unchanged -- a caller
     that requires at least one junction must check for that itself. See
     `derive_hard_junction` for the re-keygen hazard, which applies to
     every seed this function returns.
@@ -600,16 +601,16 @@ class VrfStatelessKey:
     recovery. The key that carries an identity's rotation and recovery
     authority must not also spend that budget on VRF evaluations, so this
     type holds a separate, dedicated key: `derive` gets one from the
-    master seed under a label disjoint from the identity key's, so the
+    root seed under a label disjoint from the identity key's, so the
     two never collide.
 
     The key lives only in memory: there is no export."""
 
     @classmethod
     def derive(
-        cls, suite: Suite, master: ReadableBuffer
+        cls, suite: Suite, root: ReadableBuffer
     ) -> tuple["VrfStatelessKey", bytes]:
-        """Derive a dedicated VRF key from `master` for `suite`. Returns
+        """Derive a dedicated VRF key from `root` for `suite`. Returns
         `(key, public_key)`.
 
         Runs a real key generation: about 47 seconds at a 128s profile.
@@ -617,7 +618,7 @@ class VrfStatelessKey:
 
         Raises `WrongEntryPointForSuiteError` for the four stateless
         suites.
-        Raises `BadLengthError` if `master` is not 32 bytes."""
+        Raises `BadLengthError` if `root` is not 32 bytes."""
 
     def prove(self, budget: StatelessBudgetStore, input: ReadableBuffer) -> bytes:
         """Evaluate the VRF on `input`, spending one unit of this key's

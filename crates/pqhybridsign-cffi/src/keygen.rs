@@ -8,7 +8,7 @@ use crate::error::PQHS_OK;
 use crate::ffi::{borrow_slice, borrow_slice_mut, guard};
 use crate::suite::suite_from_code;
 
-/// Derive a stateless (ED-ML-44 through SR-FN-512) keypair for `suite` from a 32-byte master
+/// Derive a stateless (ED-ML-44 through SR-FN-512) keypair for `suite` from a 32-byte root
 /// `seed`.
 ///
 /// `sk_out` and `pk_out` must be exactly
@@ -118,7 +118,7 @@ pub unsafe extern "C" fn pqhs_keygen_from_component_seeds(
     })
 }
 
-/// Derive a stateful (ED-SH, SR-SH) keypair for `suite` from a 32-byte master
+/// Derive a stateful (ED-SH, SR-SH) keypair for `suite` from a 32-byte root
 /// `seed`, giving it a budget of `max_stateful_signatures` one-time leaves.
 ///
 /// `sk_out` and `pk_out` must be exactly

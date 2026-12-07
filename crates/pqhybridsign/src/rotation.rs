@@ -1352,7 +1352,7 @@ mod tests {
     }
 
     /// The bound clears only when the stateless material genuinely changes.
-    /// A key derived from a different master seed has different material,
+    /// A key derived from a different root seed has different material,
     /// so it starts unspent -- while the old material's count stays exactly
     /// where it was.
     #[cfg(feature = "alloc")]
@@ -1365,7 +1365,7 @@ mod tests {
         assert_ne!(
             sk_material(&old),
             sk_material(&new),
-            "two master seeds must give two stateless materials"
+            "two root seeds must give two stateless materials"
         );
 
         let mut sig = alloc::vec![0u8; rotation_signature_len::<FakeH>()];

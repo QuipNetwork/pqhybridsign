@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Component seeds from a BIP-39 mnemonic.
 //!
-//! A mnemonic derives each half of a hybrid key on its own path. Neither
-//! half's seed reveals the root or the other half, so a classical key can
+//! A mnemonic derives each half of a hybrid key on its own path. Neither half's
+//! seed reveals the BIP-39 root seed or the other half, so a classical key can
 //! be shared with an existing wallet without exposing the post-quantum key.
 //!
 //! - [`bip39_root_seed_from_mnemonic`]: the 64-byte BIP-39 root seed. It is
@@ -77,15 +77,15 @@ impl HybridSuite {
 }
 
 /// Length of the BIP-39 root seed, in bytes.
-pub const ROOT_SEED_LEN: usize = 64;
+pub const BIP39_ROOT_SEED_LEN: usize = 64;
 
 /// The 64-byte BIP-39 root seed of `mnemonic` and `passphrase`:
 /// PBKDF2-HMAC-SHA512 over the NFKD mnemonic text, salted with
 /// `"mnemonic" || NFKD(passphrase)`, 2048 rounds, as `@scure/bip39`
 /// computes it for `hd.ts`.
 ///
-/// The root is not a key. Derive leaves from it with [`pq_seed`] and
-/// [`ed25519_bip44_seed`]. Whoever holds it can derive every leaf.
+/// The BIP-39 root seed is not a key. Derive leaves from it with [`pq_seed`]
+/// and [`ed25519_bip44_seed`]. Whoever holds it can derive every leaf.
 ///
 /// # Errors
 ///
@@ -94,10 +94,10 @@ pub const ROOT_SEED_LEN: usize = 64;
 pub fn bip39_root_seed_from_mnemonic(
     mnemonic: &str,
     passphrase: &str,
-) -> Result<Zeroizing<[u8; ROOT_SEED_LEN]>> {
+) -> Result<Zeroizing<[u8; BIP39_ROOT_SEED_LEN]>> {
     let (mnemonic, _) = parse(mnemonic)?;
     let passphrase = nfkd_wiped(passphrase);
-    let mut seed = Zeroizing::new([0u8; ROOT_SEED_LEN]);
+    let mut seed = Zeroizing::new([0u8; BIP39_ROOT_SEED_LEN]);
     pbkdf2_hmac_sha512(
         mnemonic.as_bytes(),
         &[b"mnemonic", passphrase.as_bytes()],
@@ -107,15 +107,15 @@ pub fn bip39_root_seed_from_mnemonic(
     Ok(seed)
 }
 
-/// The 32-byte post-quantum seed of `suite`'s key at
-/// `m / 0x514E' / suite.pq_algorithm()' / 20049' / account' / index'` of
+/// The 32-byte post-quantum seed of `suite`'s key at `m / 0x514E' /
+/// suite.pq_algorithm()' / 20049' / account' / index'` of the BIP-39 root seed
 /// `root`.
 ///
 /// # Errors
 ///
 /// [`Error::HdIndexOutOfRange`] when `account` or `index` is `2^31` or more.
 pub fn pq_seed(
-    root: &[u8; ROOT_SEED_LEN],
+    root: &[u8; BIP39_ROOT_SEED_LEN],
     suite: HybridSuite,
     account: u32,
     index: u32,
@@ -124,17 +124,17 @@ pub fn pq_seed(
     Ok(quip_leaf(root, suite.pq_algorithm(), account, index))
 }
 
-/// The 32-byte ed25519 seed at the BIP-44 path
-/// `m/44'/354'/account'/0'/index'` of `root`, with BIP32-Ed25519 child keys,
-/// as Ledger, Talisman and polkadot.js `hdLedger` derive it. Wallets that use
-/// SLIP-10 for ed25519 derive a different key at the same path. It is an
-/// ed25519 seed: an sr25519 key from it matches no wallet account.
+/// The 32-byte ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'`
+/// of the BIP-39 root seed `root`, with BIP32-Ed25519 child keys, as Ledger,
+/// Talisman and polkadot.js `hdLedger` derive it. Wallets that use SLIP-10 for
+/// ed25519 derive a different key at the same path. It is an ed25519 seed: an
+/// sr25519 key from it matches no wallet account.
 ///
 /// # Errors
 ///
 /// [`Error::HdIndexOutOfRange`] when `account` or `index` is `2^31` or more.
 pub fn ed25519_bip44_seed(
-    root: &[u8; ROOT_SEED_LEN],
+    root: &[u8; BIP39_ROOT_SEED_LEN],
     account: u32,
     index: u32,
 ) -> Result<Zeroizing<[u8; 32]>> {
@@ -461,7 +461,7 @@ mod tests {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    fn root(mnemonic: &str, passphrase: &str) -> Zeroizing<[u8; ROOT_SEED_LEN]> {
+    fn root(mnemonic: &str, passphrase: &str) -> Zeroizing<[u8; BIP39_ROOT_SEED_LEN]> {
         bip39_root_seed_from_mnemonic(mnemonic, passphrase).expect("valid mnemonic")
     }
 
@@ -592,8 +592,8 @@ mod tests {
     }
 
     /// polkadot.js 14.0.3: `mnemonicToMiniSecret`, then `keyFromPath` on
-    /// `sr25519PairFromSeed` and `ed25519PairFromSeed`. The root seeds are
-    /// also the chain's existing golden vectors.
+    /// `sr25519PairFromSeed` and `ed25519PairFromSeed`. The seeds with no
+    /// junction path are also the chain's existing golden vectors.
     #[test]
     fn substrate_seeds_and_keys_match_polkadot_js() {
         // A name whose SCALE encoding fills the chain code, one that is

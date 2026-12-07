@@ -349,11 +349,11 @@ pub unsafe extern "C" fn pqhs_vrf_make_bytes(
 /// recovery. The key that carries an identity's rotation and recovery
 /// authority must not also spend that budget on VRF evaluations, so this
 /// handle always wraps a **separate** key: [`pqhs_vrf_key_derive`] derives
-/// it from the master seed under a label disjoint from the identity key's,
+/// it from the root seed under a label disjoint from the identity key's,
 /// so the two never collide.
 ///
 /// The key lives only in memory. There is no export: a dedicated VRF key is
-/// derived from the master seed when it is needed, not stored.
+/// derived from the root seed when it is needed, not stored.
 ///
 /// Not thread-safe in the general sense every opaque handle in this crate
 /// is not: nothing stops two threads from calling [`pqhs_vrf_prove_stateless`]
@@ -363,16 +363,16 @@ pub struct PqhsVrfKey {
     inner: VrfStatelessKey,
 }
 
-/// Derive a dedicated VRF key from `master` for `suite`, writing its public
+/// Derive a dedicated VRF key from `root` for `suite`, writing its public
 /// key into `pk_out` and returning an opaque handle through `out`.
 ///
-/// `master` is a `PQHS_MASTER_SEED_LEN`-byte hybrid master seed, such as one
+/// `root` is a `PQHS_ROOT_SEED_LEN`-byte hybrid root seed, such as one
 /// [`crate::pqhs_derive_hard_junction`] produces. Never pass a component seed
 /// from [`crate::pqhs_pq_seed`]: its holder could then derive the classical
 /// half of this key too. `pk_out` must be exactly
 /// [`crate::pqhs_public_key_len`] bytes for `suite`.
 ///
-/// **This key is not the identity key.** Deriving it under the same master
+/// **This key is not the identity key.** Deriving it under the same root
 /// seed as an ED-SH/SR-SH identity key produces a different key, disjoint from
 /// the identity's rotation and recovery authority, by construction of the
 /// derivation label. Do not adopt an identity key here: doing so would
@@ -385,17 +385,17 @@ pub struct PqhsVrfKey {
 ///
 /// `PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE` for ED-ML-44 through SR-FN-512: they have no stateful
 /// half and therefore no dedicated stateless VRF key.
-/// `PQHS_ERR_BAD_LENGTH` if `master_len` is not `PQHS_MASTER_SEED_LEN`, or
+/// `PQHS_ERR_BAD_LENGTH` if `root_len` is not `PQHS_ROOT_SEED_LEN`, or
 /// `pk_out_len` is not [`crate::pqhs_public_key_len`] for `suite`.
 /// `PQHS_ERR_COMPONENT_FAILURE` if derivation fails.
-/// `PQHS_ERR_NULL_POINTER` if `out` is null, or if `master` is null while
-/// `master_len` is nonzero. `PQHS_ERR_INVALID_SUITE` if `suite` is not
+/// `PQHS_ERR_NULL_POINTER` if `out` is null, or if `root` is null while
+/// `root_len` is nonzero. `PQHS_ERR_INVALID_SUITE` if `suite` is not
 /// `1..=6`.
 ///
 /// # Safety
 ///
 /// Every pointer parameter, if non-null, must be valid for the documented
-/// access (reads for `master`, writes for `pk_out` and one `*mut
+/// access (reads for `root`, writes for `pk_out` and one `*mut
 /// PqhsVrfKey` for `out`) for exactly its paired length in bytes, and must
 /// not be aliased by another live pointer for the duration of this call. A
 /// null pointer is only valid when its paired length is `0`; `out` has no
@@ -404,8 +404,8 @@ pub struct PqhsVrfKey {
 #[no_mangle]
 pub unsafe extern "C" fn pqhs_vrf_key_derive(
     suite: u8,
-    master: *const u8,
-    master_len: usize,
+    root: *const u8,
+    root_len: usize,
     pk_out: *mut u8,
     pk_out_len: usize,
     out: *mut *mut PqhsVrfKey,
@@ -418,7 +418,7 @@ pub unsafe extern "C" fn pqhs_vrf_key_derive(
             Ok(s) => s,
             Err(e) => return e,
         };
-        // Checked here, before the master or pk_out lengths are examined,
+        // Checked here, before the root or pk_out lengths are examined,
         // because the suite determines which length is even correct: a
         // length verdict on a suite this entry point does not serve tells
         // the caller nothing true. Written in terms of the suites this
@@ -430,11 +430,11 @@ pub unsafe extern "C" fn pqhs_vrf_key_derive(
         ) {
             return crate::error::PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE;
         }
-        let master = match unsafe { borrow_slice(master, master_len) } {
+        let root = match unsafe { borrow_slice(root, root_len) } {
             Ok(s) => s,
             Err(e) => return e,
         };
-        let master: &[u8; pqhybridsign_abi::MASTER_SEED_LEN] = match master.try_into() {
+        let root: &[u8; pqhybridsign_abi::ROOT_SEED_LEN] = match root.try_into() {
             Ok(a) => a,
             Err(_) => return PQHS_ERR_BAD_LENGTH,
         };
@@ -450,7 +450,7 @@ pub unsafe extern "C" fn pqhs_vrf_key_derive(
         if pk_out.len() != pqhybridsign_abi::public_key_len(suite) {
             return PQHS_ERR_BAD_LENGTH;
         }
-        match VrfStatelessKey::derive(suite, master, pk_out) {
+        match VrfStatelessKey::derive(suite, root, pk_out) {
             Ok(inner) => {
                 let raw = Box::into_raw(Box::new(PqhsVrfKey { inner }));
                 // SAFETY: `out` is non-null, checked above; the caller
@@ -1080,13 +1080,13 @@ mod tests {
                 pqhs_vrf_key_derive(
                     5,
                     std::ptr::null(),
-                    pqhybridsign_abi::MASTER_SEED_LEN,
+                    pqhybridsign_abi::ROOT_SEED_LEN,
                     vrf_pk.as_mut_ptr(),
                     vrf_pk.len(),
                     &mut key_out,
                 ),
                 PQHS_ERR_NULL_POINTER,
-                "null master"
+                "null root"
             );
             assert_eq!(
                 pqhs_vrf_key_derive(
@@ -1110,12 +1110,12 @@ mod tests {
             let mut real_pk =
                 vec![0u8; pqhybridsign_abi::public_key_len(pqhybridsign_abi::Suite::EdSh)];
             let mut real_key: *mut PqhsVrfKey = std::ptr::null_mut();
-            let master = [9u8; 32];
+            let root = [9u8; 32];
             assert_eq!(
                 pqhs_vrf_key_derive(
                     5,
-                    master.as_ptr(),
-                    master.len(),
+                    root.as_ptr(),
+                    root.len(),
                     real_pk.as_mut_ptr(),
                     real_pk.len(),
                     &mut real_key,
@@ -1271,14 +1271,14 @@ mod tests {
         BUDGET.with(|b| b.borrow_mut().clear());
         let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(pqhybridsign_abi::Suite::EdSh)];
         let mut key_out: *mut PqhsVrfKey = std::ptr::null_mut();
-        let master = [13u8; 32];
+        let root = [13u8; 32];
         // SAFETY: every pointer below is a live local buffer of the length
         // passed.
         let rc = unsafe {
             pqhs_vrf_key_derive(
                 5,
-                master.as_ptr(),
-                master.len(),
+                root.as_ptr(),
+                root.len(),
                 pk.as_mut_ptr(),
                 pk.len(),
                 &mut key_out,
@@ -1371,14 +1371,14 @@ mod tests {
                 )
             ];
             let mut key_out: *mut PqhsVrfKey = std::ptr::null_mut();
-            let master = [7u8; 32];
+            let root = [7u8; 32];
             // SAFETY: every pointer below is a live local buffer of the
             // length passed.
             let rc = unsafe {
                 pqhs_vrf_key_derive(
                     code,
-                    master.as_ptr(),
-                    master.len(),
+                    root.as_ptr(),
+                    root.len(),
                     pk.as_mut_ptr(),
                     pk.len(),
                     &mut key_out,
@@ -1404,14 +1404,14 @@ mod tests {
             // would fail.
             let mut pk = vec![0u8; 3];
             let mut key_out: *mut PqhsVrfKey = std::ptr::null_mut();
-            let master = [7u8; 32];
+            let root = [7u8; 32];
             // SAFETY: every pointer below is a live local buffer of the
             // length passed.
             let rc = unsafe {
                 pqhs_vrf_key_derive(
                     code,
-                    master.as_ptr(),
-                    master.len(),
+                    root.as_ptr(),
+                    root.len(),
                     pk.as_mut_ptr(),
                     pk.len(),
                     &mut key_out,

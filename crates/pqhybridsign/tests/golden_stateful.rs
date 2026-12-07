@@ -130,7 +130,7 @@ struct Vector {
     profile_name: String,
     profile_id_hex: String,
     max_signatures: u32,
-    master_seed_hex: String,
+    root_seed_hex: String,
     stored_public_key_hex: String,
     ctx_hex: String,
     filler_msg_hex: String,
@@ -182,11 +182,11 @@ where
         v.suite
     );
 
-    let master: [u8; 32] = hex::decode(&v.master_seed_hex)
+    let root: [u8; 32] = hex::decode(&v.root_seed_hex)
         .expect("seed")
         .try_into()
         .expect("32 bytes");
-    let (mut sk, pk) = keygen::<S>(&master, v.max_signatures).expect("keygen");
+    let (mut sk, pk) = keygen::<S>(&root, v.max_signatures).expect("keygen");
 
     // Stored form: classical public key || SHRINCS 32-byte commitment
     // (`StatefulSuite::STORED_PUBLIC_KEY_LEN` == 64), not the larger verify

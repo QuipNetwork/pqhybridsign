@@ -6,13 +6,13 @@ use pqhybridsign::mnemonic::{self, HybridSuite};
 use crate::error::AbiError;
 use crate::suite::Suite;
 
-/// Length of a master seed, in bytes.
-pub const MASTER_SEED_LEN: usize = 32;
+/// Length of a hybrid root seed, in bytes.
+pub const ROOT_SEED_LEN: usize = 32;
 
 /// Length of a junction chain code, in bytes.
 pub const CHAIN_CODE_LEN: usize = 32;
 
-/// Derive a hard-junction child master seed.
+/// Derive a hard-junction child root seed.
 ///
 /// `[a, b]` in [`derive_hard_junction_path`] means
 /// `derive_hard_junction(derive_hard_junction(parent, a), b)`. Order is
@@ -37,11 +37,11 @@ pub const CHAIN_CODE_LEN: usize = 32;
 ///
 /// [`AbiError::ComponentFailure`] if the key derivation function fails.
 pub fn derive_hard_junction(
-    parent_master: &[u8; MASTER_SEED_LEN],
+    parent_root: &[u8; ROOT_SEED_LEN],
     chain_code: &[u8; CHAIN_CODE_LEN],
-    out: &mut [u8; MASTER_SEED_LEN],
+    out: &mut [u8; ROOT_SEED_LEN],
 ) -> Result<(), AbiError> {
-    let child = pqhybridsign::derive::derive_hard_junction(parent_master, chain_code)?;
+    let child = pqhybridsign::derive::derive_hard_junction(parent_root, chain_code)?;
     out.copy_from_slice(&*child);
     Ok(())
 }
@@ -52,7 +52,7 @@ pub fn derive_hard_junction(
 /// Every intermediate seed is wiped once the next is derived from it. Only
 /// the final seed reaches `out`, and wiping that is the caller's job.
 ///
-/// **An empty `chain_codes` returns `parent_master` unchanged.** That is
+/// **An empty `chain_codes` returns `parent_root` unchanged.** That is
 /// the identity a path of no junctions should have, and it is a trap for a
 /// caller building the path from parsed input: a parse that silently
 /// yielded no junctions hands back the parent key rather than failing. A
@@ -65,17 +65,17 @@ pub fn derive_hard_junction(
 ///
 /// [`AbiError::ComponentFailure`] if the key derivation function fails.
 pub fn derive_hard_junction_path(
-    parent_master: &[u8; MASTER_SEED_LEN],
+    parent_root: &[u8; ROOT_SEED_LEN],
     chain_codes: &[[u8; CHAIN_CODE_LEN]],
-    out: &mut [u8; MASTER_SEED_LEN],
+    out: &mut [u8; ROOT_SEED_LEN],
 ) -> Result<(), AbiError> {
-    let child = pqhybridsign::derive::derive_hard_junction_path(parent_master, chain_codes)?;
+    let child = pqhybridsign::derive::derive_hard_junction_path(parent_root, chain_codes)?;
     out.copy_from_slice(&*child);
     Ok(())
 }
 
 /// Length of a BIP-39 root seed, in bytes.
-pub const ROOT_SEED_LEN: usize = mnemonic::ROOT_SEED_LEN;
+pub const BIP39_ROOT_SEED_LEN: usize = mnemonic::BIP39_ROOT_SEED_LEN;
 
 /// The 64-byte BIP-39 root seed of a recovery phrase
 /// (`pqhybridsign::mnemonic::bip39_root_seed_from_mnemonic`; `None` is an
@@ -90,17 +90,17 @@ pub const ROOT_SEED_LEN: usize = mnemonic::ROOT_SEED_LEN;
 pub fn bip39_root_seed_from_mnemonic(
     mnemonic: &str,
     passphrase: Option<&str>,
-    out: &mut [u8; ROOT_SEED_LEN],
+    out: &mut [u8; BIP39_ROOT_SEED_LEN],
 ) -> Result<(), AbiError> {
     let seed = mnemonic::bip39_root_seed_from_mnemonic(mnemonic, passphrase.unwrap_or(""))?;
     out.copy_from_slice(&*seed);
     Ok(())
 }
 
-/// The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and
-/// `index` of `root` (`pqhybridsign::mnemonic::pq_seed`). Pass it with a
-/// classical seed to [`crate::keygen_from_component_seeds`] with the same
-/// `suite`. `out` holds secret material. Wipe it when finished.
+/// The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and `index`
+/// of the BIP-39 root seed `root` (`pqhybridsign::mnemonic::pq_seed`). Pass it
+/// with a classical seed to [`crate::keygen_from_component_seeds`] with the
+/// same `suite`. `out` holds secret material. Wipe it when finished.
 ///
 /// # Errors
 ///
@@ -109,10 +109,10 @@ pub fn bip39_root_seed_from_mnemonic(
 /// is `2^31` or more.
 pub fn pq_seed(
     suite: Suite,
-    root: &[u8; ROOT_SEED_LEN],
+    root: &[u8; BIP39_ROOT_SEED_LEN],
     account: u32,
     index: u32,
-    out: &mut [u8; MASTER_SEED_LEN],
+    out: &mut [u8; ROOT_SEED_LEN],
 ) -> Result<(), AbiError> {
     let hybrid = match suite {
         Suite::EdMl44 => HybridSuite::EdMl44,
@@ -126,20 +126,20 @@ pub fn pq_seed(
     Ok(())
 }
 
-/// The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of
-/// `root` (`pqhybridsign::mnemonic::ed25519_bip44_seed`): the same ed25519
-/// account as Ledger and Talisman. `out` holds secret material. Wipe it when
-/// finished.
+/// The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of the
+/// BIP-39 root seed `root` (`pqhybridsign::mnemonic::ed25519_bip44_seed`): the
+/// same ed25519 account as Ledger and Talisman. `out` holds secret material.
+/// Wipe it when finished.
 ///
 /// # Errors
 ///
 /// [`AbiError::HdIndexOutOfRange`] if `account` or `index` is `2^31` or
 /// more.
 pub fn ed25519_bip44_seed(
-    root: &[u8; ROOT_SEED_LEN],
+    root: &[u8; BIP39_ROOT_SEED_LEN],
     account: u32,
     index: u32,
-    out: &mut [u8; MASTER_SEED_LEN],
+    out: &mut [u8; ROOT_SEED_LEN],
 ) -> Result<(), AbiError> {
     let seed = mnemonic::ed25519_bip44_seed(root, account, index)?;
     out.copy_from_slice(&*seed);
@@ -162,7 +162,7 @@ pub fn substrate_sr25519_seed(
     mnemonic: &str,
     password: Option<&str>,
     path: &str,
-    out: &mut [u8; MASTER_SEED_LEN],
+    out: &mut [u8; ROOT_SEED_LEN],
 ) -> Result<(), AbiError> {
     let seed = mnemonic::substrate_sr25519_seed(mnemonic, password.unwrap_or(""), path)?;
     out.copy_from_slice(&*seed);
@@ -180,7 +180,7 @@ pub fn substrate_ed25519_seed(
     mnemonic: &str,
     password: Option<&str>,
     path: &str,
-    out: &mut [u8; MASTER_SEED_LEN],
+    out: &mut [u8; ROOT_SEED_LEN],
 ) -> Result<(), AbiError> {
     let seed = mnemonic::substrate_ed25519_seed(mnemonic, password.unwrap_or(""), path)?;
     out.copy_from_slice(&*seed);
@@ -193,9 +193,9 @@ mod tests {
 
     #[test]
     fn a_junction_child_differs_from_its_parent_and_its_sibling() {
-        let parent = [3u8; MASTER_SEED_LEN];
-        let mut a = [0u8; MASTER_SEED_LEN];
-        let mut b = [0u8; MASTER_SEED_LEN];
+        let parent = [3u8; ROOT_SEED_LEN];
+        let mut a = [0u8; ROOT_SEED_LEN];
+        let mut b = [0u8; ROOT_SEED_LEN];
         derive_hard_junction(&parent, &[1u8; CHAIN_CODE_LEN], &mut a).unwrap();
         derive_hard_junction(&parent, &[2u8; CHAIN_CODE_LEN], &mut b).unwrap();
         assert_ne!(a, parent);
@@ -204,21 +204,21 @@ mod tests {
 
     #[test]
     fn a_path_applies_its_chain_codes_in_order() {
-        let parent = [3u8; MASTER_SEED_LEN];
+        let parent = [3u8; ROOT_SEED_LEN];
         let first = [1u8; CHAIN_CODE_LEN];
         let second = [2u8; CHAIN_CODE_LEN];
 
-        let mut stepwise = [0u8; MASTER_SEED_LEN];
+        let mut stepwise = [0u8; ROOT_SEED_LEN];
         derive_hard_junction(&parent, &first, &mut stepwise).unwrap();
         let intermediate = stepwise;
         derive_hard_junction(&intermediate, &second, &mut stepwise).unwrap();
 
-        let mut path = [0u8; MASTER_SEED_LEN];
+        let mut path = [0u8; ROOT_SEED_LEN];
         derive_hard_junction_path(&parent, &[first, second], &mut path).unwrap();
         assert_eq!(stepwise, path);
 
         // Order matters.
-        let mut reversed = [0u8; MASTER_SEED_LEN];
+        let mut reversed = [0u8; ROOT_SEED_LEN];
         derive_hard_junction_path(&parent, &[second, first], &mut reversed).unwrap();
         assert_ne!(path, reversed);
     }
@@ -228,8 +228,8 @@ mod tests {
         // Documented, not accidental: a caller that parsed an empty path
         // gets the parent key back rather than an error, and must check for
         // that itself.
-        let parent = [3u8; MASTER_SEED_LEN];
-        let mut out = [0u8; MASTER_SEED_LEN];
+        let parent = [3u8; ROOT_SEED_LEN];
+        let mut out = [0u8; ROOT_SEED_LEN];
         derive_hard_junction_path(&parent, &[], &mut out).unwrap();
         assert_eq!(out, parent);
     }
@@ -241,8 +241,8 @@ mod tests {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    fn root() -> [u8; ROOT_SEED_LEN] {
-        let mut root = [0u8; ROOT_SEED_LEN];
+    fn root() -> [u8; BIP39_ROOT_SEED_LEN] {
+        let mut root = [0u8; BIP39_ROOT_SEED_LEN];
         bip39_root_seed_from_mnemonic(LEGAL, None, &mut root).unwrap();
         root
     }
@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn mnemonic_seeds_match_the_core_kats() {
         let root = root();
-        let mut empty = [0u8; ROOT_SEED_LEN];
+        let mut empty = [0u8; BIP39_ROOT_SEED_LEN];
         bip39_root_seed_from_mnemonic(LEGAL, Some(""), &mut empty).unwrap();
         assert_eq!(empty, root, "None and an empty passphrase agree");
         let kats = [
@@ -273,11 +273,11 @@ mod tests {
             ),
         ];
         for (suite, want) in kats {
-            let mut out = [0u8; MASTER_SEED_LEN];
+            let mut out = [0u8; ROOT_SEED_LEN];
             pq_seed(suite, &root, 0, 0, &mut out).unwrap();
             assert_eq!(hex(&out), want, "{suite:?}");
         }
-        let mut out = [0u8; MASTER_SEED_LEN];
+        let mut out = [0u8; ROOT_SEED_LEN];
         ed25519_bip44_seed(&root, 1, 7, &mut out).unwrap();
         assert_eq!(
             hex(&out),
@@ -293,7 +293,7 @@ mod tests {
     #[test]
     fn mnemonic_seeds_refuse_stateful_suites_bad_levels_paths_and_mnemonics() {
         let root = root();
-        let mut out = [0u8; MASTER_SEED_LEN];
+        let mut out = [0u8; ROOT_SEED_LEN];
         for suite in [Suite::EdSh, Suite::SrSh] {
             assert_eq!(
                 pq_seed(suite, &root, 0, 0, &mut out),
@@ -308,7 +308,7 @@ mod tests {
             ed25519_bip44_seed(&root, 0, u32::MAX, &mut out),
             Err(AbiError::HdIndexOutOfRange)
         );
-        let mut root_out = [0u8; ROOT_SEED_LEN];
+        let mut root_out = [0u8; BIP39_ROOT_SEED_LEN];
         assert_eq!(
             bip39_root_seed_from_mnemonic("legal winner", None, &mut root_out),
             Err(AbiError::InvalidMnemonic)
@@ -327,9 +327,9 @@ mod tests {
     /// account `LEGAL//0`.
     #[test]
     fn component_keygen_gives_the_polkadot_js_account() {
-        let mut classical = [0u8; MASTER_SEED_LEN];
+        let mut classical = [0u8; ROOT_SEED_LEN];
         substrate_sr25519_seed(LEGAL, None, "//0", &mut classical).unwrap();
-        let mut pq = [0u8; MASTER_SEED_LEN];
+        let mut pq = [0u8; ROOT_SEED_LEN];
         pq_seed(Suite::SrFn512, &root(), 0, 0, &mut pq).unwrap();
         let mut sk = vec![0u8; crate::secret_key_len(Suite::SrFn512)];
         let mut pk = vec![0u8; crate::public_key_len(Suite::SrFn512)];

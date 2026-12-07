@@ -28,15 +28,15 @@ use zeroize::{Zeroize, Zeroizing};
 /// truncated.
 const STACK_M_PRIME: usize = 512;
 
-/// Largest post-quantum seed this crate expands from the master seed.
+/// Largest post-quantum seed this crate expands from the root seed.
 const MAX_PQ_SEED: usize = 64;
 
-/// Derive a composite keypair from a 32-byte master seed.
+/// Derive a composite keypair from a 32-byte root seed.
 ///
 /// The suite label is bound into the key derivation, so two suites from one
-/// master seed produce independent keys, per specification section 9.
+/// root seed produce independent keys, per specification section 9.
 pub fn keypair_from_seed<S: Suite>(
-    master: &[u8; 32],
+    root: &[u8; 32],
     sk_out: &mut [u8],
     pk_out: &mut [u8],
 ) -> Result<()> {
@@ -53,18 +53,13 @@ pub fn keypair_from_seed<S: Suite>(
 
     let mut classical_seed = Zeroizing::new([0u8; 32]);
     let mut pq_seed = Zeroizing::new([0u8; MAX_PQ_SEED]);
-    derive_component_seeds(
-        master,
-        S::LABEL,
-        &mut classical_seed,
-        &mut pq_seed[..pq_len],
-    )?;
+    derive_component_seeds(root, S::LABEL, &mut classical_seed, &mut pq_seed[..pq_len])?;
     derive_components::<S>(&classical_seed, &pq_seed[..pq_len], sk_out, pk_out)
 }
 
 /// Derive a composite keypair from separately derived component seeds.
 ///
-/// A recovery phrase derives each half on its own path from the root seed,
+/// A recovery phrase derives each half on its own path from the BIP-39 root seed,
 /// so neither half's secret reveals the other's. `pq_seed` must be the
 /// post-quantum scheme's seed length (32 bytes for every stateless suite).
 ///

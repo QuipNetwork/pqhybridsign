@@ -380,12 +380,12 @@
 #define PQHS_ERR_ALIASED_BUFFERS 102
 
 /**
- * Width in bytes of a hybrid master seed, the `parent` and `out` of
+ * Width in bytes of a hybrid root seed, the `parent` and `out` of
  * [`pqhs_derive_hard_junction`] and [`pqhs_derive_hard_junction_path`].
  * It is also the width of a component seed, the `out` of [`pqhs_pq_seed`],
  * [`pqhs_ed25519_bip44_seed`], [`pqhs_substrate_sr25519_seed`] and
  * [`pqhs_substrate_ed25519_seed`]. A component seed is one half of a key
- * for `pqhs_keygen_from_component_seeds`. Never use it as a master seed:
+ * for `pqhs_keygen_from_component_seeds`. Never use it as a root seed:
  * both halves would then derive from it.
  *
  * Written as a literal for the same reason as
@@ -394,14 +394,14 @@
  * constant to expand. The assertion below keeps it in step with the
  * library.
  */
-#define PQHS_MASTER_SEED_LEN 32
+#define PQHS_ROOT_SEED_LEN 32
 
 /**
  * Width in bytes of a junction chain code:
  * [`pqhs_derive_hard_junction`]'s `chain_code`, and one element of the
  * flat array [`pqhs_derive_hard_junction_path`]'s `chain_codes` packs.
  *
- * See [`PQHS_MASTER_SEED_LEN`] for why this is a literal rather than a
+ * See [`PQHS_ROOT_SEED_LEN`] for why this is a literal rather than a
  * reference to the Rust constant it mirrors.
  */
 #define PQHS_CHAIN_CODE_LEN 32
@@ -411,9 +411,9 @@
  * [`pqhs_bip39_root_seed_from_mnemonic`] and the `root` of
  * [`pqhs_pq_seed`] and [`pqhs_ed25519_bip44_seed`].
  *
- * See [`PQHS_MASTER_SEED_LEN`] for why this is a literal.
+ * See [`PQHS_ROOT_SEED_LEN`] for why this is a literal.
  */
-#define PQHS_ROOT_SEED_LEN 64
+#define PQHS_BIP39_ROOT_SEED_LEN 64
 
 /**
  * Width in bytes of a key identity: the value
@@ -489,11 +489,11 @@ typedef struct PqhsStatefulKey PqhsStatefulKey;
  * recovery. The key that carries an identity's rotation and recovery
  * authority must not also spend that budget on VRF evaluations, so this
  * handle always wraps a **separate** key: [`pqhs_vrf_key_derive`] derives
- * it from the master seed under a label disjoint from the identity key's,
+ * it from the root seed under a label disjoint from the identity key's,
  * so the two never collide.
  *
  * The key lives only in memory. There is no export: a dedicated VRF key is
- * derived from the master seed when it is needed, not stored.
+ * derived from the root seed when it is needed, not stored.
  *
  * Not thread-safe in the general sense every opaque handle in this crate
  * is not: nothing stops two threads from calling [`pqhs_vrf_prove_stateless`]
@@ -699,7 +699,7 @@ extern "C" {
 const char *pqhs_error_message(int code);
 
 /**
- * Derive a stateless (ED-ML-44 through SR-FN-512) keypair for `suite` from a 32-byte master
+ * Derive a stateless (ED-ML-44 through SR-FN-512) keypair for `suite` from a 32-byte root
  * `seed`.
  *
  * `sk_out` and `pk_out` must be exactly
@@ -757,7 +757,7 @@ int pqhs_keygen_from_component_seeds(uint8_t suite,
                                      size_t pk_out_len);
 
 /**
- * Derive a stateful (ED-SH, SR-SH) keypair for `suite` from a 32-byte master
+ * Derive a stateful (ED-SH, SR-SH) keypair for `suite` from a 32-byte root
  * `seed`, giving it a budget of `max_stateful_signatures` one-time leaves.
  *
  * `sk_out` and `pk_out` must be exactly
@@ -818,7 +818,7 @@ int pqhs_keygen_stateful_from_seed(uint8_t suite,
 const char *pqhs_profile_name(void);
 
 /**
- * The `PQHS_ROOT_SEED_LEN`-byte BIP-39 root seed of a recovery phrase. It
+ * The `PQHS_BIP39_ROOT_SEED_LEN`-byte BIP-39 root seed of a recovery phrase. It
  * is not a key: pass it to `pqhs_pq_seed` and `pqhs_ed25519_bip44_seed`. A
  * null `passphrase` is the empty string. `out` holds secret material. Wipe
  * it when finished.
@@ -827,7 +827,7 @@ const char *pqhs_profile_name(void);
  *
  * `PQHS_ERR_INVALID_MNEMONIC` if `mnemonic` (or a non-null `passphrase`) is
  * not valid UTF-8, or `mnemonic` is not a valid English BIP39 mnemonic.
- * `PQHS_ERR_BAD_LENGTH` if `out_len` is not `PQHS_ROOT_SEED_LEN`.
+ * `PQHS_ERR_BAD_LENGTH` if `out_len` is not `PQHS_BIP39_ROOT_SEED_LEN`.
  * `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or if `out` is null while
  * `out_len` is nonzero.
  *
@@ -845,9 +845,9 @@ int pqhs_bip39_root_seed_from_mnemonic(const char *mnemonic,
                                        size_t out_len);
 
 /**
- * The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and
- * `index` of `root` (DESIGN.md, "Mnemonic derivation"). Pass it with a
- * classical seed to `pqhs_keygen_from_component_seeds` with the same
+ * The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and `index`
+ * of the BIP-39 root seed `root` (DESIGN.md, "Mnemonic derivation"). Pass it
+ * with a classical seed to `pqhs_keygen_from_component_seeds` with the same
  * `suite`. `out` holds secret material. Wipe it when finished.
  *
  * # Errors
@@ -856,7 +856,7 @@ int pqhs_bip39_root_seed_from_mnemonic(const char *mnemonic,
  * `PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE` for ED-SH and SR-SH, which have no
  * QUIP HD level. `PQHS_ERR_HD_INDEX_OUT_OF_RANGE` if `account` or `index`
  * is `2^31` or more. `PQHS_ERR_BAD_LENGTH` if `root_len` is not
- * `PQHS_ROOT_SEED_LEN` or `out_len` is not `PQHS_MASTER_SEED_LEN`.
+ * `PQHS_BIP39_ROOT_SEED_LEN` or `out_len` is not `PQHS_ROOT_SEED_LEN`.
  * `PQHS_ERR_NULL_POINTER` if `root` or `out` is null while its length is
  * nonzero.
  *
@@ -876,9 +876,9 @@ int pqhs_pq_seed(uint8_t suite,
                  size_t out_len);
 
 /**
- * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of
- * `root`: the same ed25519 account as Ledger and Talisman. `out` holds
- * secret material. Wipe it when finished.
+ * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of the
+ * BIP-39 root seed `root`: the same ed25519 account as Ledger and Talisman.
+ * `out` holds secret material. Wipe it when finished.
  *
  * # Errors
  *
@@ -908,7 +908,7 @@ int pqhs_ed25519_bip44_seed(const uint8_t *root,
  * hard junctions only. `PQHS_ERR_INVALID_MNEMONIC` if `mnemonic` (or a
  * non-null `password`) is not valid UTF-8, or `mnemonic` is not a valid
  * English BIP39 mnemonic. `PQHS_ERR_BAD_LENGTH` if `out_len` is not
- * `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or
+ * `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or
  * if `out` is null while `out_len` is nonzero.
  *
  * # Safety
@@ -944,7 +944,7 @@ int pqhs_substrate_ed25519_seed(const char *mnemonic,
                                 size_t out_len);
 
 /**
- * Derive a hard-junction child master seed.
+ * Derive a hard-junction child root seed.
  *
  * `[a, b]` applied through [`pqhs_derive_hard_junction_path`] means
  * `pqhs_derive_hard_junction(pqhs_derive_hard_junction(parent, a), b)`.
@@ -967,9 +967,9 @@ int pqhs_substrate_ed25519_seed(const char *mnemonic,
  *
  * # Errors
  *
- * `PQHS_ERR_BAD_LENGTH` if `parent_len` is not `PQHS_MASTER_SEED_LEN`, if
+ * `PQHS_ERR_BAD_LENGTH` if `parent_len` is not `PQHS_ROOT_SEED_LEN`, if
  * `chain_code_len` is not `PQHS_CHAIN_CODE_LEN`, or if `out_len` is not
- * `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if the key
+ * `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if the key
  * derivation function fails. `PQHS_ERR_NULL_POINTER` if a pointer paired
  * with a nonzero length is null.
  *
@@ -1011,9 +1011,9 @@ int pqhs_derive_hard_junction(const uint8_t *parent,
  *
  * # Errors
  *
- * `PQHS_ERR_BAD_LENGTH` if `parent_len` is not `PQHS_MASTER_SEED_LEN`, if
+ * `PQHS_ERR_BAD_LENGTH` if `parent_len` is not `PQHS_ROOT_SEED_LEN`, if
  * `chain_codes_len` is not a multiple of `PQHS_CHAIN_CODE_LEN`, or if
- * `out_len` is not `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if
+ * `out_len` is not `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if
  * the key derivation function fails. `PQHS_ERR_NULL_POINTER` if a pointer
  * paired with a nonzero length is null.
  *
@@ -1998,16 +1998,16 @@ int pqhs_vrf_make_bytes(uint8_t suite,
                         size_t out_len);
 
 /**
- * Derive a dedicated VRF key from `master` for `suite`, writing its public
+ * Derive a dedicated VRF key from `root` for `suite`, writing its public
  * key into `pk_out` and returning an opaque handle through `out`.
  *
- * `master` is a `PQHS_MASTER_SEED_LEN`-byte hybrid master seed, such as one
+ * `root` is a `PQHS_ROOT_SEED_LEN`-byte hybrid root seed, such as one
  * [`crate::pqhs_derive_hard_junction`] produces. Never pass a component seed
  * from [`crate::pqhs_pq_seed`]: its holder could then derive the classical
  * half of this key too. `pk_out` must be exactly
  * [`crate::pqhs_public_key_len`] bytes for `suite`.
  *
- * **This key is not the identity key.** Deriving it under the same master
+ * **This key is not the identity key.** Deriving it under the same root
  * seed as an ED-SH/SR-SH identity key produces a different key, disjoint from
  * the identity's rotation and recovery authority, by construction of the
  * derivation label. Do not adopt an identity key here: doing so would
@@ -2020,17 +2020,17 @@ int pqhs_vrf_make_bytes(uint8_t suite,
  *
  * `PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE` for ED-ML-44 through SR-FN-512: they have no stateful
  * half and therefore no dedicated stateless VRF key.
- * `PQHS_ERR_BAD_LENGTH` if `master_len` is not `PQHS_MASTER_SEED_LEN`, or
+ * `PQHS_ERR_BAD_LENGTH` if `root_len` is not `PQHS_ROOT_SEED_LEN`, or
  * `pk_out_len` is not [`crate::pqhs_public_key_len`] for `suite`.
  * `PQHS_ERR_COMPONENT_FAILURE` if derivation fails.
- * `PQHS_ERR_NULL_POINTER` if `out` is null, or if `master` is null while
- * `master_len` is nonzero. `PQHS_ERR_INVALID_SUITE` if `suite` is not
+ * `PQHS_ERR_NULL_POINTER` if `out` is null, or if `root` is null while
+ * `root_len` is nonzero. `PQHS_ERR_INVALID_SUITE` if `suite` is not
  * `1..=6`.
  *
  * # Safety
  *
  * Every pointer parameter, if non-null, must be valid for the documented
- * access (reads for `master`, writes for `pk_out` and one `*mut
+ * access (reads for `root`, writes for `pk_out` and one `*mut
  * PqhsVrfKey` for `out`) for exactly its paired length in bytes, and must
  * not be aliased by another live pointer for the duration of this call. A
  * null pointer is only valid when its paired length is `0`; `out` has no
@@ -2038,8 +2038,8 @@ int pqhs_vrf_make_bytes(uint8_t suite,
  * pointer.
  */
 int pqhs_vrf_key_derive(uint8_t suite,
-                        const uint8_t *master,
-                        size_t master_len,
+                        const uint8_t *root,
+                        size_t root_len,
                         uint8_t *pk_out,
                         size_t pk_out_len,
                         PqhsVrfKey **out);

@@ -780,7 +780,7 @@ allocator.
 ## Seed derivation
 
 ```
-prk            = HKDF-Extract(salt = "hybrid-sig", ikm = master_seed)
+prk            = HKDF-Extract(salt = "hybrid-sig", ikm = root_seed)
 classical_seed = HKDF-Expand(prk, info = "classical/" || Label, L = 32)
 pq_seed        = HKDF-Expand(prk, info = "pq/"        || Label, L = P::SEED_LEN)
 ```
@@ -805,10 +805,10 @@ frames of `compress512` or of `curve25519-dalek` scalar arithmetic, and either
 can leave secret words there.
 
 Junction derivation is hard only and applies to the whole suite. A junction
-derives a new master seed, and both components derive again from it. Soft
+derives a new root seed, and both components derive again from it. Soft
 junctions return a typed rejection.
 
-For EdSh and SrSh a reproducible key is a function of the master seed, the suite,
+For EdSh and SrSh a reproducible key is a function of the root seed, the suite,
 the profile and `maxSignatures`. `maxSignatures` is not seed derived, so all
 four values need a record. Never restore a signer by generating the key again
 from the seed. That resets the leaf counter to 1.
@@ -816,12 +816,12 @@ from the seed. That resets the leaf counter to 1.
 ### Mnemonic derivation (the `mnemonic` feature)
 
 A BIP-39 mnemonic derives each half of a hybrid key on its own path from the
-root. The mnemonic path has no shared hybrid master seed and no section 9 HKDF
-split. A classical key can be the same account an existing wallet holds,
-and exposing it reveals neither the root nor the post-quantum seed. Exposing
-the post-quantum seed reveals neither the root nor the classical seed. Raw
-32-byte master seeds keep the section 9 split. The `mnemonic` feature is on by
-default.
+BIP-39 root seed. The mnemonic path has no shared hybrid root seed and no
+section 9 HKDF split. A classical key can be the same account an existing wallet
+holds, and exposing it reveals neither the BIP-39 root seed nor the post-quantum
+seed. Exposing the post-quantum seed reveals neither the BIP-39 root seed nor
+the classical seed. Raw 32-byte root seeds keep the section 9 split. The
+`mnemonic` feature is on by default.
 
 The post-quantum seed is QUIP HD v1 from the QUIP EVM SDK (ethereum-sdk
 `src/v1/shrincs/hd.ts` at `77204ed8`). The Quantum Alliance discussion paper
@@ -831,7 +831,7 @@ algorithm registry and a recovery profile for stateful keys open.
 
 ```
 words  = NFKD(join(" ", split_js_whitespace(trim(mnemonic))))   -- English BIP-39, checksum checked
-seed64 = PBKDF2-HMAC-SHA512(words, "mnemonic" || NFKD(passphrase), 2048, 64)   -- the root
+seed64 = PBKDF2-HMAC-SHA512(words, "mnemonic" || NFKD(passphrase), 2048, 64)   -- BIP-39 root seed
 I      = HMAC-SHA512("QUIP seed", seed64)                    key, chain = I[..32], I[32..]
 I      = HMAC-SHA512(chain, 0x00 || key || ser32BE(level + 2^31))   for each level
 pq     = key at m / 0x514E' / algorithm' / 20049' / account' / index'
@@ -852,8 +852,9 @@ recovery profile is settled.
 | `0x302` | H3, SrMl44 |
 | `0x402` | H4, SrFn512 |
 
-`bip39_root_seed_from_mnemonic` returns `seed64`, the root. The root is
-never a key. `pq_seed` and `ed25519_bip44_seed` derive leaves from it.
+`bip39_root_seed_from_mnemonic` returns `seed64`, the BIP-39 root seed. The
+BIP-39 root seed is never a key. `pq_seed` and `ed25519_bip44_seed` derive
+leaves from it.
 
 The classical seed comes from one of two wallet derivations:
 
@@ -1028,7 +1029,7 @@ confirm it. `hybrid-ed25519-mldsa44-v1` holds 25 characters, and the registry
 lists 26 bytes. Every row is characters plus one.
 
 Section 9 does not say whether that null byte belongs inside the HKDF `info`
-string. The two readings give different keys from one master seed, and no
+string. The two readings give different keys from one root seed, and no
 layer raises an error. This design pins one reading: `Label` means the full
 null-terminated registry value, in `M'` and in `info` alike. A golden vector
 covers the choice, and the crate documentation states it.
@@ -1040,7 +1041,7 @@ Recommendation: state the rule in section 9 of the specification.
 Section 9 requires suite-separated HKDF. Section 22 records that the shipped
 `quip-crypto-primitives` uses a fixed `info` value of `pq` for every suite,
 tracked as QuipNetwork/quip-validator#9. A conforming crate gives different
-component keys from the same master seed than the deployed EdMl44 and SrMl44 code.
+component keys from the same root seed than the deployed EdMl44 and SrMl44 code.
 
 Both sides are self-consistent. This is a recorded incompatibility, not a
 defect. The golden vectors state which derivation they cover.

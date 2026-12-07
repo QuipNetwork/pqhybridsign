@@ -25,7 +25,7 @@ use pqhybridsign::suite::StatefulSuite;
 use crate::error::AbiError;
 use crate::suite::Suite;
 
-/// Derive a stateful keypair for `suite` from a 32-byte master seed, giving
+/// Derive a stateful keypair for `suite` from a 32-byte root seed, giving
 /// it a budget of `max_stateful_signatures` one-time leaves.
 ///
 /// `sk_out` and `pk_out` must be exactly [`crate::secret_key_len`] and

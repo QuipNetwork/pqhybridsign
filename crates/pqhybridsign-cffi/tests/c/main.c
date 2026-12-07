@@ -1083,10 +1083,10 @@ static int check_null_pointer_and_profile(void) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Master seed -> junction -> keypair -> VRF, end to end                */
+/* Root seed -> junction -> keypair -> VRF, end to end                */
 /* ------------------------------------------------------------------ */
 
-/* A hard junction derives a child of a fixed master seed, an SR-ML-44
+/* A hard junction derives a child of a fixed root seed, an SR-ML-44
  * keypair is generated from that child, and the VRF is evaluated, verified,
  * and turned into output bytes. SR-ML-44 rather than
  * ED-SH/SR-SH: this path needs no stateless budget store, so it exercises the
@@ -1101,18 +1101,18 @@ static int check_seed_and_vrf(void) {
     uint8_t *pk = NULL;
     uint8_t *proof = NULL;
 
-    uint8_t master[PQHS_MASTER_SEED_LEN];
-    memset(master, 0x42, sizeof(master));
+    uint8_t root[PQHS_ROOT_SEED_LEN];
+    memset(root, 0x42, sizeof(root));
     int rc;
 
     uint8_t chain_code[PQHS_CHAIN_CODE_LEN];
     memset(chain_code, 0x24, sizeof(chain_code));
-    uint8_t child[PQHS_MASTER_SEED_LEN];
-    rc = pqhs_derive_hard_junction(master, sizeof(master), chain_code, sizeof(chain_code), child,
+    uint8_t child[PQHS_ROOT_SEED_LEN];
+    rc = pqhs_derive_hard_junction(root, sizeof(root), chain_code, sizeof(chain_code), child,
                                     sizeof(child));
     if (rc != PQHS_OK) return fail("derive_hard_junction", rc);
     failures += expect_true("the child seed differs from its parent",
-                            memcmp(master, child, sizeof(master)) != 0);
+                            memcmp(root, child, sizeof(root)) != 0);
 
     size_t sk_len, pk_len, proof_len;
     if (pqhs_secret_key_len(3, &sk_len) != PQHS_OK) return fail("sr_ml44 secret_key_len", 1);
@@ -1171,15 +1171,15 @@ done:
 static int check_mnemonic_seeds(void) {
     const char *mnemonic =
         "legal winner thank year wave sausage worth useful legal winner thank yellow";
-    static const uint8_t want_pq_sr_fn512[PQHS_MASTER_SEED_LEN] = {
+    static const uint8_t want_pq_sr_fn512[PQHS_ROOT_SEED_LEN] = {
         0x74, 0x26, 0x31, 0xf4, 0xc9, 0xc3, 0x0d, 0xee, 0xaa, 0x96, 0x6c, 0x0e, 0x1a, 0x44, 0x9b, 0xe8,
         0xb9, 0xc2, 0x46, 0x6b, 0xd8, 0x7f, 0x3b, 0x55, 0xd8, 0x07, 0x6d, 0x71, 0x3e, 0x32, 0xd9, 0xe4,
     };
-    static const uint8_t want_bip44_1_7[PQHS_MASTER_SEED_LEN] = {
+    static const uint8_t want_bip44_1_7[PQHS_ROOT_SEED_LEN] = {
         0x90, 0x69, 0x63, 0x25, 0x6a, 0x91, 0x39, 0x7f, 0x88, 0x46, 0xe3, 0x43, 0x7b, 0x39, 0xdb, 0x0d,
         0xa5, 0xa5, 0xc7, 0xf5, 0x47, 0x21, 0x44, 0xff, 0xfe, 0x09, 0x4b, 0x3f, 0xb9, 0x27, 0xaa, 0x5c,
     };
-    static const uint8_t want_ed_polkadot_0[PQHS_MASTER_SEED_LEN] = {
+    static const uint8_t want_ed_polkadot_0[PQHS_ROOT_SEED_LEN] = {
         0x6b, 0xb6, 0xc8, 0x9c, 0x43, 0x24, 0x4b, 0x2f, 0x94, 0xe4, 0xb7, 0x70, 0xf8, 0xea, 0x1d, 0xf6,
         0x17, 0x40, 0x53, 0x29, 0x3c, 0xb6, 0x99, 0xb1, 0xf8, 0xe6, 0xef, 0x9a, 0xeb, 0xf8, 0x5a, 0x51,
     };
@@ -1188,34 +1188,34 @@ static int check_mnemonic_seeds(void) {
         0xdf, 0xeb, 0x4c, 0x0a, 0xad, 0xe4, 0x40, 0xc0, 0x14, 0xf6, 0x7e, 0xad, 0x72, 0xce, 0x64, 0x2c,
     };
     int failures = 0;
-    uint8_t root[PQHS_ROOT_SEED_LEN];
+    uint8_t root[PQHS_BIP39_ROOT_SEED_LEN];
     int rc = pqhs_bip39_root_seed_from_mnemonic(mnemonic, NULL, root, sizeof(root));
     if (rc != PQHS_OK) return fail("bip39_root_seed_from_mnemonic", rc);
-    uint8_t again[PQHS_ROOT_SEED_LEN];
+    uint8_t again[PQHS_BIP39_ROOT_SEED_LEN];
     rc = pqhs_bip39_root_seed_from_mnemonic(mnemonic, "", again, sizeof(again));
     failures += expect_rc("root with an empty passphrase", rc, PQHS_OK);
     failures += expect_true("a null and an empty passphrase agree",
                             memcmp(root, again, sizeof(root)) == 0);
 
-    uint8_t pq[PQHS_MASTER_SEED_LEN];
+    uint8_t pq[PQHS_ROOT_SEED_LEN];
     rc = pqhs_pq_seed(4, root, sizeof(root), 0, 0, pq, sizeof(pq));
     if (rc != PQHS_OK) return fail("pq_seed SR-FN-512", rc);
     failures += expect_true("the SR-FN-512 PQ seed matches the core KAT",
                             memcmp(pq, want_pq_sr_fn512, sizeof(pq)) == 0);
 
-    uint8_t bip44[PQHS_MASTER_SEED_LEN];
+    uint8_t bip44[PQHS_ROOT_SEED_LEN];
     rc = pqhs_ed25519_bip44_seed(root, sizeof(root), 1, 7, bip44, sizeof(bip44));
     failures += expect_rc("ed25519_bip44_seed", rc, PQHS_OK);
     failures += expect_true("the BIP-44 seed matches the core KAT",
                             memcmp(bip44, want_bip44_1_7, sizeof(bip44)) == 0);
 
-    uint8_t ed[PQHS_MASTER_SEED_LEN];
+    uint8_t ed[PQHS_ROOT_SEED_LEN];
     rc = pqhs_substrate_ed25519_seed(mnemonic, NULL, "//polkadot//0", ed, sizeof(ed));
     failures += expect_rc("substrate_ed25519_seed", rc, PQHS_OK);
     failures += expect_true("the ed25519 //polkadot//0 seed matches the core KAT",
                             memcmp(ed, want_ed_polkadot_0, sizeof(ed)) == 0);
 
-    uint8_t classical[PQHS_MASTER_SEED_LEN];
+    uint8_t classical[PQHS_ROOT_SEED_LEN];
     rc = pqhs_substrate_sr25519_seed(mnemonic, NULL, "//0", classical, sizeof(classical));
     if (rc != PQHS_OK) return fail("substrate_sr25519_seed", rc);
     size_t sk_len, pk_len;

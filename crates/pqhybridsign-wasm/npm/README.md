@@ -43,14 +43,14 @@ the key's post-quantum security. `verify`, `verifyWithStoredPublicKey` and
 the length accessors work as documented for every suite.
 
 A recovery phrase derives each half of a key on its own path.
-`bip39RootSeedFromMnemonic` gives the BIP-39 root. From it, `pqSeed` gives
+`bip39RootSeedFromMnemonic` gives the BIP-39 root seed. From it, `pqSeed` gives
 the post-quantum seed by QUIP HD v1 and `ed25519Bip44Seed` the BIP-44
 classical seed that Ledger and Talisman use. `substrateSr25519Seed` and
 `substrateEd25519Seed` give the classical seed of a Substrate secret URI such
 as `phrase//0`, as polkadot.js and `subkey` do. Each `account`, `index` or
 `//` junction is a subwallet. `keygenFromComponentSeeds` takes one classical
 and one post-quantum seed. `deriveHardJunction` and
-`deriveHardJunctionPath` derive a master seed from an existing one.
+`deriveHardJunctionPath` derive a root seed from an existing one.
 
 `vrfProofLen`, `vrfProve`, `vrfProveDeterministic`, `vrfVerify` and
 `vrfMakeBytes` cover the hybrid verifiable random function for ED-ML-44

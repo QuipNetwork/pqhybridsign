@@ -861,7 +861,7 @@ def test_mnemonic_seed_refusals():
         phs.ed25519_bip44_seed(root, account=2**32)
 
 
-# Any 32 bytes are a valid parent master seed.
+# Any 32 bytes are a valid parent root seed.
 PARENT = bytes([3]) * 32
 
 
@@ -1029,7 +1029,7 @@ def test_vrf_stateless_key_derive_rejects_the_stateless_suites(suite):
     """`VrfStatelessKey.derive` has no Python test that runs a real keygen:
     a successful call costs about 47 seconds at a 128s profile. This
     reject path returns before that work, so it is the cheap way to prove
-    `suite` and `master` genuinely reach `pqhybridsign_abi::VrfStatelessKey::derive`
+    `suite` and `root` genuinely reach `pqhybridsign_abi::VrfStatelessKey::derive`
     and that the error is mapped correctly at this call site, rather than
     somewhere else in the module that happens to be tested. Do not delete
     this as redundant reject-path noise: it is the only coverage `derive`
@@ -1038,9 +1038,9 @@ def test_vrf_stateless_key_derive_rejects_the_stateless_suites(suite):
         phs.VrfStatelessKey.derive(suite, bytes(32))
 
 
-def test_vrf_stateless_key_derive_rejects_a_wrong_length_master():
+def test_vrf_stateless_key_derive_rejects_a_wrong_length_root():
     """The companion to the suite-rejection test above: proves the 32-byte
-    length check on `master` fires, and fires before the expensive keygen,
+    length check on `root` fires, and fires before the expensive keygen,
     for the same reason -- this is the only coverage `derive` has, and it
     is deliberately kept even though it looks like boilerplate."""
     with pytest.raises(phs.BadLengthError):
@@ -1048,8 +1048,8 @@ def test_vrf_stateless_key_derive_rejects_a_wrong_length_master():
 
 
 @pytest.mark.parametrize("suite", STATELESS_SUITES)
-def test_vrf_stateless_key_derive_rejects_the_suite_before_the_master_length(suite):
-    """`master` is 31 bytes, not the required 32, and `suite` is one this
+def test_vrf_stateless_key_derive_rejects_the_suite_before_the_root_length(suite):
+    """`root` is 31 bytes, not the required 32, and `suite` is one this
     entry point does not serve. Before this fix this call raised
     BadLengthError; it now raises WrongEntryPointForSuiteError."""
     with pytest.raises(phs.WrongEntryPointForSuiteError):

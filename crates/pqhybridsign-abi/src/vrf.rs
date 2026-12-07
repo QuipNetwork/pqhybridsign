@@ -43,7 +43,7 @@ use pqhybridsign::vrf::{self, ClassicalVrf, DedicatedVrfKey};
 use pqhybridsign::{EdFn512, EdMl44, SrFn512, SrMl44};
 
 use crate::error::AbiError;
-use crate::seed::MASTER_SEED_LEN;
+use crate::seed::ROOT_SEED_LEN;
 use crate::suite::Suite;
 
 /// Length in bytes of the output [`vrf_make_bytes`] writes.
@@ -320,14 +320,14 @@ where
 /// type holds a **separate** key.
 ///
 /// [`VrfStatelessKey::derive`] is the way to get one: it derives from the
-/// master seed under a label disjoint from the identity key's, so the two
+/// root seed under a label disjoint from the identity key's, so the two
 /// never collide. [`VrfStatelessKey::adopt_unchecked`] takes a key the
 /// caller supplies and asserts, without checking, that it is not the
 /// identity key. The name says so because a reviewer reading that call is
 /// being told to verify the provenance.
 ///
 /// The key lives only in memory. There is no export: a dedicated VRF key
-/// is derived from the master seed when it is needed, not stored.
+/// is derived from the root seed when it is needed, not stored.
 pub struct VrfStatelessKey {
     inner: Inner,
 }
@@ -338,7 +338,7 @@ enum Inner {
 }
 
 impl VrfStatelessKey {
-    /// Derive a dedicated VRF key from `master`, writing its public key
+    /// Derive a dedicated VRF key from `root`, writing its public key
     /// into `pk_out`.
     ///
     /// `pk_out` must be exactly [`crate::public_key_len`] bytes for
@@ -353,15 +353,15 @@ impl VrfStatelessKey {
     /// [`AbiError::ComponentFailure`] if derivation fails.
     pub fn derive(
         suite: Suite,
-        master: &[u8; MASTER_SEED_LEN],
+        root: &[u8; ROOT_SEED_LEN],
         pk_out: &mut [u8],
     ) -> Result<Self, AbiError> {
         match suite {
             Suite::EdSh => Ok(Self {
-                inner: Inner::EdSh(derive_suite::<EdSh>(master, pk_out)?),
+                inner: Inner::EdSh(derive_suite::<EdSh>(root, pk_out)?),
             }),
             Suite::SrSh => Ok(Self {
-                inner: Inner::SrSh(derive_suite::<SrSh>(master, pk_out)?),
+                inner: Inner::SrSh(derive_suite::<SrSh>(root, pk_out)?),
             }),
             Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
                 Err(AbiError::WrongEntryPointForSuite)
@@ -377,7 +377,7 @@ impl VrfStatelessKey {
     ///
     /// `sk` is an exported stateful secret-key blob of
     /// [`crate::secret_key_len`] bytes for `suite`. Use [`Self::derive`]
-    /// wherever the key can be derived from a master seed.
+    /// wherever the key can be derived from a root seed.
     ///
     /// # Errors
     ///
@@ -414,13 +414,13 @@ impl VrfStatelessKey {
 }
 
 fn derive_suite<S: StatefulSuite>(
-    master: &[u8; MASTER_SEED_LEN],
+    root: &[u8; ROOT_SEED_LEN],
     pk_out: &mut [u8],
 ) -> Result<DedicatedVrfKey<S>, AbiError>
 where
     S::Classical: ClassicalVrf,
 {
-    let (key, pk) = vrf::derive_stateless_key::<S>(master)?;
+    let (key, pk) = vrf::derive_stateless_key::<S>(root)?;
     write_exact(pk_out, pk.as_ref())?;
     Ok(key)
 }
@@ -856,7 +856,7 @@ mod tests {
     #[ignore = "derive_stateless_key runs keygen; 47s at 128s"]
     fn the_stateless_vrf_key_is_not_the_identity_key() {
         // pqhs-1l6: the VRF must not draw on the rotation and recovery
-        // budget of the identity key. Two keys derived from one master seed
+        // budget of the identity key. Two keys derived from one root seed
         // under different labels must not collide.
         //
         // The two derivations below also differ in `max_stateful_signatures`
@@ -871,17 +871,17 @@ mod tests {
         // seed is. Assert on the classical half instead, which
         // `max_stateful_signatures` cannot move: that assertion was
         // confirmed by running this test, with `derive_stateless_vrf_seed`
-        // changed to return `*master` unchanged, to fail under the change,
+        // changed to return `*root` unchanged, to fail under the change,
         // and to pass once the change was reverted.
         let suite = Suite::EdSh;
-        let master = [13u8; 32];
+        let root = [13u8; 32];
 
         let mut vrf_pk = vec![0u8; public_key_len(suite)];
-        let _key = VrfStatelessKey::derive(suite, &master, &mut vrf_pk).unwrap();
+        let _key = VrfStatelessKey::derive(suite, &root, &mut vrf_pk).unwrap();
 
         let mut id_sk = vec![0u8; secret_key_len(suite)];
         let mut id_pk = vec![0u8; public_key_len(suite)];
-        crate::keygen_stateful_from_seed(suite, &master, 4, &mut id_sk, &mut id_pk).unwrap();
+        crate::keygen_stateful_from_seed(suite, &root, 4, &mut id_sk, &mut id_pk).unwrap();
 
         // `<EdSh as StatefulSuite>::Classical::PUBLIC_KEY_LEN`, not a bare
         // number: this is the classical public key's length, which

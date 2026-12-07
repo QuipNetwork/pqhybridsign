@@ -61,7 +61,7 @@ where
         f.suite
     );
     assert_eq!(f.max_signatures, 4);
-    assert_eq!(f.master_seed.len(), 32);
+    assert_eq!(f.root_seed.len(), 32);
     assert_eq!(f.stateful_leaf_index, 1);
     assert!(!f.secret_key.is_empty());
     assert!(!f.public_key.is_empty());

@@ -233,8 +233,8 @@ export interface RawModule {
   ed25519Bip44Seed(root: Uint8Array, account?: number | null, index?: number | null): Uint8Array;
   substrateSr25519Seed(mnemonic: string, password?: string | null, path?: string | null): Uint8Array;
   substrateEd25519Seed(mnemonic: string, password?: string | null, path?: string | null): Uint8Array;
-  deriveHardJunction(parentMaster: Uint8Array, chainCode: Uint8Array): Uint8Array;
-  deriveHardJunctionPath(parentMaster: Uint8Array, chainCodes: Uint8Array[]): Uint8Array;
+  deriveHardJunction(parentRoot: Uint8Array, chainCode: Uint8Array): Uint8Array;
+  deriveHardJunctionPath(parentRoot: Uint8Array, chainCodes: Uint8Array[]): Uint8Array;
   vrfProofLen(suite: string): number;
   vrfProve(suite: string, secretKey: Uint8Array, input: Uint8Array): Uint8Array;
   vrfProveDeterministic(suite: string, secretKey: Uint8Array, input: Uint8Array): Uint8Array;
@@ -248,7 +248,7 @@ export interface RawModule {
   ): Uint8Array;
   deriveVrfStatelessKey(
     suite: string,
-    master: Uint8Array,
+    root: Uint8Array,
   ): { key: RawVrfKey; publicKey: Uint8Array };
   keygenFromSeed(suite: string, seed: Uint8Array): RawKeyPair;
   keygenFromComponentSeeds(suite: string, classicalSeed: Uint8Array, pqSeed: Uint8Array): RawKeyPair;
@@ -323,24 +323,22 @@ export interface RawModule {
  * and the cached instance is discarded.
  *
  * A recovery phrase derives each half of a key on its own path.
- * `bip39RootSeedFromMnemonic` gives the BIP-39 root, from which `pqSeed`
+ * `bip39RootSeedFromMnemonic` gives the BIP-39 root seed, from which `pqSeed`
  * derives the post-quantum seed and `ed25519Bip44Seed` the BIP-44 classical
- * seed (Ledger and Talisman). `substrateSr25519Seed` and
- * `substrateEd25519Seed` give the classical seed of a Substrate secret URI
- * such as `mnemonic//0` (polkadot.js and `subkey`).
- * `keygenFromComponentSeeds` takes one classical and one post-quantum seed.
- * `deriveHardJunction` and `deriveHardJunctionPath` derive a master seed
- * from an existing one. **Deriving one child twice, on two
+ * seed (Ledger and Talisman). `substrateSr25519Seed` and `substrateEd25519Seed`
+ * give the classical seed of a Substrate secret URI such as `mnemonic//0`
+ * (polkadot.js and `subkey`). `keygenFromComponentSeeds` takes one classical
+ * and one post-quantum seed. `deriveHardJunction` and `deriveHardJunctionPath`
+ * derive a root seed from an existing one. **Deriving one child twice, on two
  * different hosts, is the re-keygen hazard**: `deriveHardJunction` and
- * `deriveHardJunctionPath` are deterministic, so the same parent and the
- * same chain code reach the same child seed and therefore the same stateful
- * tree starting at leaf 1 -- the same failure as importing one key twice.
- * Derive a child once, then persist and restore it; never re-derive one
- * junction on a second host. An empty `chainCodes` array passed to
- * `deriveHardJunctionPath` returns `parentMaster` unchanged -- the identity a
- * path of no junctions should have, not an error -- so a caller whose parsed
- * path came out empty gets the parent key back and must check for that
- * itself.
+ * `deriveHardJunctionPath` are deterministic, so the same parent and the same
+ * chain code reach the same child seed and therefore the same stateful tree
+ * starting at leaf 1 -- the same failure as importing one key twice. Derive a
+ * child once, then persist and restore it; never re-derive one junction on a
+ * second host. An empty `chainCodes` array passed to `deriveHardJunctionPath`
+ * returns `parentRoot` unchanged -- the identity a path of no junctions
+ * should have, not an error -- so a caller whose parsed path came out empty
+ * gets the parent key back and must check for that itself.
  *
  * `vrfProofLen`, `vrfProve`, `vrfProveDeterministic`, `vrfVerify` and
  * `vrfMakeBytes` cover the hybrid VRF for ED-ML-44 through SR-FN-512;
@@ -364,9 +362,9 @@ export interface PqHybridSignApi {
    */
   bip39RootSeedFromMnemonic(mnemonic: string, passphrase?: string | null): Promise<Uint8Array>;
   /**
-   * The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and
-   * `index` of `root`. `account` and `index` default to 0 and must be
-   * integers in [0, 2^31). ED-SH and SR-SH are rejected. A wrong-typed
+   * The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and `index`
+   * of the BIP-39 root seed `root`. `account` and `index` default to 0 and must
+   * be integers in [0, 2^31). ED-SH and SR-SH are rejected. A wrong-typed
    * argument rejects with a `TypeError`.
    */
   pqSeed(
@@ -376,9 +374,9 @@ export interface PqHybridSignApi {
     index?: number | null,
   ): Promise<Uint8Array>;
   /**
-   * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of
-   * `root`: the same ed25519 account as Ledger and Talisman. `account` and
-   * `index` are as in `pqSeed`.
+   * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of the
+   * BIP-39 root seed `root`: the same ed25519 account as Ledger and Talisman.
+   * `account` and `index` are as in `pqSeed`.
    */
   ed25519Bip44Seed(
     root: Uint8Array,
@@ -402,8 +400,8 @@ export interface PqHybridSignApi {
     password?: string | null,
     path?: string | null,
   ): Promise<Uint8Array>;
-  deriveHardJunction(parentMaster: Uint8Array, chainCode: Uint8Array): Promise<Uint8Array>;
-  deriveHardJunctionPath(parentMaster: Uint8Array, chainCodes: Uint8Array[]): Promise<Uint8Array>;
+  deriveHardJunction(parentRoot: Uint8Array, chainCode: Uint8Array): Promise<Uint8Array>;
+  deriveHardJunctionPath(parentRoot: Uint8Array, chainCodes: Uint8Array[]): Promise<Uint8Array>;
   /**
    * Length in bytes of a hybrid VRF proof for `suite`.
    *
@@ -434,7 +432,7 @@ export interface PqHybridSignApi {
   ): Promise<Uint8Array>;
   deriveVrfStatelessKey(
     suite: Suite,
-    master: Uint8Array,
+    root: Uint8Array,
   ): Promise<{ key: VrfKeyHandle; publicKey: Uint8Array }>;
   keygenFromSeed(suite: Suite, seed: Uint8Array): Promise<KeyPair>;
   /**
@@ -667,12 +665,12 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
       return guard((raw) => raw.substrateEd25519Seed(mnemonic, password, path));
     },
 
-    async deriveHardJunction(parentMaster, chainCode) {
-      return guard((raw) => raw.deriveHardJunction(parentMaster, chainCode));
+    async deriveHardJunction(parentRoot, chainCode) {
+      return guard((raw) => raw.deriveHardJunction(parentRoot, chainCode));
     },
 
-    async deriveHardJunctionPath(parentMaster, chainCodes) {
-      return guard((raw) => raw.deriveHardJunctionPath(parentMaster, chainCodes));
+    async deriveHardJunctionPath(parentRoot, chainCodes) {
+      return guard((raw) => raw.deriveHardJunctionPath(parentRoot, chainCodes));
     },
 
     async vrfProofLen(suite) {
@@ -695,9 +693,9 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
       return guard((raw) => raw.vrfMakeBytes(suite, publicKey, input, proof, context));
     },
 
-    async deriveVrfStatelessKey(suite, master) {
+    async deriveVrfStatelessKey(suite, root) {
       return guard((raw) => {
-        const { key: inner, publicKey } = raw.deriveVrfStatelessKey(suite, master);
+        const { key: inner, publicKey } = raw.deriveVrfStatelessKey(suite, root);
 
         // Set the first time any call on this handle traps, and never
         // cleared: a trap invalidates the instance `inner` points into

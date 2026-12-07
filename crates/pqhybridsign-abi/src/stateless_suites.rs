@@ -14,7 +14,7 @@ use rand_core::CryptoRngCore;
 use crate::error::AbiError;
 use crate::suite::Suite;
 
-/// Derive a keypair for `suite` from a 32-byte master seed.
+/// Derive a keypair for `suite` from a 32-byte root seed.
 ///
 /// `sk_out` and `pk_out` must be exactly [`crate::secret_key_len`] and
 /// [`crate::public_key_len`] bytes for `suite`.

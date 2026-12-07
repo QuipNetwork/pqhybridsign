@@ -735,7 +735,7 @@ fn import_rejects_out_of_range_counters() {
 
 #[test]
 fn keygen_from_the_same_seed_is_byte_identical_and_resets_the_counter() {
-    // Keygen is deterministic in the master seed. That is a feature for
+    // Keygen is deterministic in the root seed. That is a feature for
     // reproducible provisioning and a trap for recovery:
     //
     //   Re-running keygen from the seed MUST NOT be used as a restore path.

@@ -608,7 +608,7 @@ fn require_journal_owns(identity: KeyIdentity, journal: &Bound<'_, PyAny>) -> Py
     outcome.map_err(to_py_err)
 }
 
-/// Derive a stateful keypair for `suite` from a 32-byte master seed, with a
+/// Derive a stateful keypair for `suite` from a 32-byte root seed, with a
 /// budget of `max_stateful_signatures` one-time leaves.
 ///
 /// `journal` is bound to the returned key for its whole lifetime: every

@@ -29,7 +29,7 @@ use pqhybridsign::{EdFn512, EdMl44, SrFn512, SrMl44};
 use support::{strict, weak_classical_forgery};
 
 fn emit<S: Suite>(name: &str) {
-    let master = [0x2au8; 32];
+    let root = [0x2au8; 32];
     let (ctx, msg, nonce) = (
         b"quip-testnet".as_slice(),
         b"golden vector".as_slice(),
@@ -37,14 +37,14 @@ fn emit<S: Suite>(name: &str) {
     );
     let mut sk = vec![0u8; S::SECRET_KEY_LEN];
     let mut pk = vec![0u8; S::PUBLIC_KEY_LEN];
-    keypair_from_seed::<S>(&master, &mut sk, &mut pk).expect("keygen");
+    keypair_from_seed::<S>(&root, &mut sk, &mut pk).expect("keygen");
     let mut sig = vec![0u8; S::SIGNATURE_LEN];
     sign_deterministic::<S>(&sk, msg, ctx, nonce, &mut sig).expect("sign");
     println!("{{");
     println!("  \"suite\": \"{name}\",");
     println!("  \"label_hex\": \"{}\",", hex::encode(S::LABEL));
     println!("  \"hkdf_info_includes_label_null_byte\": true,");
-    println!("  \"master_seed_hex\": \"{}\",", hex::encode(master));
+    println!("  \"root_seed_hex\": \"{}\",", hex::encode(root));
     println!("  \"ctx_hex\": \"{}\",", hex::encode(ctx));
     println!("  \"msg_hex\": \"{}\",", hex::encode(msg));
     println!("  \"nonce_hex\": \"{}\",", hex::encode(nonce));
@@ -56,7 +56,7 @@ fn emit<S: Suite>(name: &str) {
 /// Same shape as [`emit`], for a [`DeltaSuite`] (EdFn512, SrFn512), whose signature
 /// length is not known ahead of signing.
 fn emit_delta<S: DeltaSuite>(name: &str) {
-    let master = [0x2au8; 32];
+    let root = [0x2au8; 32];
     let (ctx, msg, nonce) = (
         b"quip-testnet".as_slice(),
         b"golden vector".as_slice(),
@@ -64,7 +64,7 @@ fn emit_delta<S: DeltaSuite>(name: &str) {
     );
     let mut sk = vec![0u8; S::SECRET_KEY_LEN];
     let mut pk = vec![0u8; S::PUBLIC_KEY_LEN];
-    composite_delta::keypair_from_seed::<S>(&master, &mut sk, &mut pk).expect("keygen");
+    composite_delta::keypair_from_seed::<S>(&root, &mut sk, &mut pk).expect("keygen");
     let mut sig = vec![0u8; S::MAX_SIGNATURE_LEN];
     let written =
         composite_delta::sign_deterministic::<S>(&sk, msg, ctx, nonce, &mut sig).expect("sign");
@@ -73,7 +73,7 @@ fn emit_delta<S: DeltaSuite>(name: &str) {
     println!("  \"suite\": \"{name}\",");
     println!("  \"label_hex\": \"{}\",", hex::encode(S::LABEL));
     println!("  \"hkdf_info_includes_label_null_byte\": true,");
-    println!("  \"master_seed_hex\": \"{}\",", hex::encode(master));
+    println!("  \"root_seed_hex\": \"{}\",", hex::encode(root));
     println!("  \"ctx_hex\": \"{}\",", hex::encode(ctx));
     println!("  \"msg_hex\": \"{}\",", hex::encode(msg));
     println!("  \"nonce_hex\": \"{}\",", hex::encode(nonce));

@@ -332,7 +332,7 @@ where
 ///
 /// [`keygen`] and [`SecretKey::import`] are the only two ways to obtain one.
 /// [`SecretKey::export`] is the persistence path a stateful signer needs:
-/// restoring a signer by re-running [`keygen`] on the master seed resets the
+/// restoring a signer by re-running [`keygen`] on the root seed resets the
 /// leaf counter and reissues leaves the key already spent.
 pub struct SecretKey<S: StatefulSuite> {
     classical: Vec<u8>,
@@ -467,7 +467,7 @@ impl<S: StatefulSuite> SecretKey<S> {
     /// blob at rest, are the caller's to protect.
     ///
     /// Persisting this blob is the **only** correct way to restore a stateful
-    /// signer. Re-running [`keygen`] from the master seed rebuilds the same
+    /// signer. Re-running [`keygen`] from the root seed rebuilds the same
     /// key with the counter back at the first leaf, and every leaf the
     /// original spent would then be issued a second time.
     ///
@@ -566,10 +566,10 @@ impl<S: StatefulSuite> SecretKey<S> {
     }
 }
 
-/// Derive a composite keypair from a 32-byte master seed.
+/// Derive a composite keypair from a 32-byte root seed.
 ///
 /// The suite label is bound into the key derivation (specification section
-/// 9), so two suites from one master seed produce independent keys.
+/// 9), so two suites from one root seed produce independent keys.
 ///
 /// # Errors
 ///
@@ -577,7 +577,7 @@ impl<S: StatefulSuite> SecretKey<S> {
 /// exceeds [`PqStatefulScheme::LEAF_CAPACITY_LIMIT`], or if either
 /// component's derivation fails.
 pub fn keygen<S: StatefulSuite>(
-    master: &[u8; 32],
+    root: &[u8; 32],
     max_stateful_signatures: u32,
 ) -> Result<(SecretKey<S>, PublicKey<S>)> {
     if max_stateful_signatures == 0
@@ -589,7 +589,7 @@ pub fn keygen<S: StatefulSuite>(
     let pq_seed_len = <S::Pq as PqStatefulScheme>::SEED_LEN;
     let mut classical_seed = Zeroizing::new([0u8; 32]);
     let mut pq_seed = Zeroizing::new(alloc::vec![0u8; pq_seed_len]);
-    derive_component_seeds(master, S::LABEL, &mut classical_seed, &mut pq_seed)?;
+    derive_component_seeds(root, S::LABEL, &mut classical_seed, &mut pq_seed)?;
 
     let mut classical = Zeroizing::new(alloc::vec![
         0u8;
@@ -1024,7 +1024,7 @@ mod tests {
             _max_signatures: u32,
             vk_out: &mut [u8],
         ) -> Result<Self::SecretKey> {
-            // Seed-dependent, as a real component's verify key is: two master
+            // Seed-dependent, as a real component's verify key is: two root
             // seeds must not produce the same verify key, or every key would
             // share one `KeyIdentity` and the identity tests would pass
             // vacuously. One byte is all `VERIFY_KEY_LEN` allows, so the

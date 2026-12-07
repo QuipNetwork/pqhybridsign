@@ -68,7 +68,7 @@ pub use profile::pqhs_profile_name;
 pub use seed::{
     pqhs_bip39_root_seed_from_mnemonic, pqhs_derive_hard_junction, pqhs_derive_hard_junction_path,
     pqhs_ed25519_bip44_seed, pqhs_pq_seed, pqhs_substrate_ed25519_seed,
-    pqhs_substrate_sr25519_seed, PQHS_CHAIN_CODE_LEN, PQHS_MASTER_SEED_LEN, PQHS_ROOT_SEED_LEN,
+    pqhs_substrate_sr25519_seed, PQHS_BIP39_ROOT_SEED_LEN, PQHS_CHAIN_CODE_LEN, PQHS_ROOT_SEED_LEN,
 };
 pub use sign::{pqhs_sign, pqhs_sign_deterministic, pqhs_verify};
 pub use sizes::{

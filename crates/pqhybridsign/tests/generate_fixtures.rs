@@ -127,7 +127,7 @@ fn fixture_basename() -> String {
     format!("fixture-{stripped}.json")
 }
 
-fn emit_suite<S>(name: &str, master: [u8; 32]) -> String
+fn emit_suite<S>(name: &str, root: [u8; 32]) -> String
 where
     S: StatefulSuite<Pq = ShrincsScheme>
         + StatefulHybridSignatureScheme<
@@ -136,7 +136,7 @@ where
             PublicKey = pqhybridsign::shrincs::PublicKey<S>,
         >,
 {
-    let (mut sk, pk) = keygen::<S>(&master, MAX_SIGNATURES).expect("keygen");
+    let (mut sk, pk) = keygen::<S>(&root, MAX_SIGNATURES).expect("keygen");
 
     // Export while fresh, before any signing. The stored blob is a key that
     // has not spent a leaf, so a consuming test can import it and re-sign
@@ -175,7 +175,7 @@ where
         r#"    {{
       "suite": "{name}",
       "max_signatures": {MAX_SIGNATURES},
-      "master_seed_hex": "{}",
+      "root_seed_hex": "{}",
       "secret_key_hex": "{}",
       "public_key_hex": "{}",
       "stateful_ctx_hex": "{}",
@@ -186,7 +186,7 @@ where
       "stateless_msg_hex": "{}",
       "stateless_signature_hex": "{}"
     }}"#,
-        hex::encode(master),
+        hex::encode(root),
         hex::encode(&secret_key),
         hex::encode(&public_key),
         hex::encode(STATEFUL_CTX),

@@ -35,22 +35,22 @@ use crate::{
 use subtle::Choice;
 use zeroize::{Zeroize, Zeroizing};
 
-/// Largest post-quantum seed this crate expands from the master seed.
+/// Largest post-quantum seed this crate expands from the root seed.
 ///
 /// Mirrors `composite::MAX_PQ_SEED`; kept as a separate constant because
 /// `composite`'s is private to that module.
 const MAX_PQ_SEED: usize = 64;
 
-/// Derive a composite keypair from a 32-byte master seed.
+/// Derive a composite keypair from a 32-byte root seed.
 ///
 /// The suite label is bound into the key derivation, so two suites from one
-/// master seed produce independent keys, per specification section 9.
+/// root seed produce independent keys, per specification section 9.
 /// Mirrors [`crate::composite::keypair_from_seed`], duplicated rather than
 /// shared because it is generic over [`DeltaSuite`] rather than [`Suite`].
 ///
 /// [`Suite`]: crate::suite::Suite
 pub fn keypair_from_seed<S: DeltaSuite>(
-    master: &[u8; 32],
+    root: &[u8; 32],
     sk_out: &mut [u8],
     pk_out: &mut [u8],
 ) -> Result<()> {
@@ -67,18 +67,13 @@ pub fn keypair_from_seed<S: DeltaSuite>(
 
     let mut classical_seed = Zeroizing::new([0u8; 32]);
     let mut pq_seed = Zeroizing::new([0u8; MAX_PQ_SEED]);
-    derive_component_seeds(
-        master,
-        S::LABEL,
-        &mut classical_seed,
-        &mut pq_seed[..pq_len],
-    )?;
+    derive_component_seeds(root, S::LABEL, &mut classical_seed, &mut pq_seed[..pq_len])?;
     derive_components::<S>(&classical_seed, &pq_seed[..pq_len], sk_out, pk_out)
 }
 
 /// Derive a composite keypair from separately derived component seeds.
 ///
-/// A recovery phrase derives each half on its own path from the root seed,
+/// A recovery phrase derives each half on its own path from the BIP-39 root seed,
 /// so neither half's secret reveals the other's. `pq_seed` must be the
 /// post-quantum scheme's seed length (32 bytes for every stateless suite).
 ///

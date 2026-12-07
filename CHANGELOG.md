@@ -8,9 +8,21 @@ Reworks the `mnemonic` feature, which is now on by default. A recovery
 phrase derives the classical and the post-quantum half of a key on separate
 paths. The classical half can then be an existing Polkadot, Ledger or
 Talisman account, and it does not expose the post-quantum half.
-Every key from a raw master seed, signature, verification result and wire
+Every key from a raw root seed, signature, verification result and wire
 format is unchanged. The version is 0.2.0 because public functions are
 removed, and every version field is 0.2.0.
+
+### Changed
+
+- The 32-byte hybrid seed is now called the root seed, and the 64-byte
+  BIP-39 output is the BIP-39 root seed. `MASTER_SEED_LEN` becomes
+  `ROOT_SEED_LEN` (32) in the ABI, and C `PQHS_MASTER_SEED_LEN` becomes
+  `PQHS_ROOT_SEED_LEN` (32). The 64-byte length is `BIP39_ROOT_SEED_LEN`,
+  and `PQHS_BIP39_ROOT_SEED_LEN` in C. The hard-junction parameter
+  `parent_master` is `parent_root` in Python, and `parentMaster` is
+  `parentRoot` in JavaScript. The VRF key parameter `master` is `root` in
+  every binding. The fixture and golden vector key `master_seed_hex` is
+  `root_seed_hex`. No key or vector value changes.
 
 ### Removed
 
@@ -19,22 +31,23 @@ removed, and every version field is 0.2.0.
   `pqhs_master_seed_from_mnemonic`, Python `master_seed_from_mnemonic` and
   JavaScript `masterSeedFromMnemonic`. Its output was the Substrate secret
   seed, which is also the classical key of an ordinary Substrate account
-  made from the same phrase. Used as a hybrid master seed, that classical
+  made from the same phrase. Used as a hybrid root seed, that classical
   key gave every hybrid key, post-quantum half included.
   `bip39_root_seed_from_mnemonic` replaces it and returns the 64-byte BIP-39
-  root, which is never a key. The Substrate seed is now
+  root seed, which is never a key. The Substrate seed is now
   `mnemonic::substrate_sr25519_seed` and `substrate_ed25519_seed`, and it
   seeds only the classical half.
 
 ### Added
 
-- `mnemonic::bip39_root_seed_from_mnemonic`: the 64-byte BIP-39 root.
+- `mnemonic::bip39_root_seed_from_mnemonic`: the 64-byte BIP-39 root seed.
 - `mnemonic::pq_seed` and `HybridSuite`: the post-quantum seed of a stateless
-  suite's key at an `account` and `index` of the root, by QUIP HD v1 as the
-  QUIP EVM SDK's `hd.ts` derives it. The algorithm levels are provisional.
+  suite's key at an `account` and `index` of the BIP-39 root seed, by QUIP
+  HD v1 as the QUIP EVM SDK's `hd.ts` derives it. The algorithm levels are
+  provisional.
 - `mnemonic::ed25519_bip44_seed`: the ed25519 seed at the BIP-44 path
-  `m/44'/354'/account'/0'/index'` of the root, as Ledger, Talisman and
-  polkadot.js `hdLedger` derive it.
+  `m/44'/354'/account'/0'/index'` of the BIP-39 root seed, as Ledger,
+  Talisman and polkadot.js `hdLedger` derive it.
 - `mnemonic::substrate_sr25519_seed` and `substrate_ed25519_seed`: the
   classical seed of a Substrate secret URI with hard junctions, such as
   `phrase//0` or `phrase//polkadot//0`, as `subkey`, polkadot.js and
@@ -47,7 +60,7 @@ removed, and every version field is 0.2.0.
 - Bindings: the five seed functions and `keygen_from_component_seeds`, with
   `AbiError::HdIndexOutOfRange` (23) and `AbiError::InvalidDerivationPath`
   (24) in the ABI. C has the same names with a `pqhs_` prefix,
-  `PQHS_ROOT_SEED_LEN`, `PQHS_ERR_HD_INDEX_OUT_OF_RANGE` (23) and
+  `PQHS_BIP39_ROOT_SEED_LEN`, `PQHS_ERR_HD_INDEX_OUT_OF_RANGE` (23) and
   `PQHS_ERR_INVALID_DERIVATION_PATH` (24). Python has the same names,
   `HdIndexOutOfRangeError` and `InvalidDerivationPathError`. JavaScript has
   `bip39RootSeedFromMnemonic`, `pqSeed`, `ed25519Bip44Seed`,

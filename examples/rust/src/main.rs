@@ -27,7 +27,7 @@ const NONCE: &[u8] = b"pqhybridsign-example-nonce";
 /// Message signed by every suite in this example.
 const MESSAGE: &[u8] = b"pqhybridsign roundtrip message";
 
-/// One fixed 32-byte master seed per suite, so a suite's keypair never
+/// One fixed 32-byte root seed per suite, so a suite's keypair never
 /// depends on another suite's.
 fn seed_for(suite_byte: u8) -> [u8; 32] {
     [suite_byte; 32]

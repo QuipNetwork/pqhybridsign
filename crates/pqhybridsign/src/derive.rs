@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Component seed derivation, specification section 9.
 //!
-//! A hybrid key starts from one master seed; this module expands it into the
+//! A hybrid key starts from one root seed; this module expands it into the
 //! independent classical and post-quantum component seeds via HKDF, keeping
 //! the two components' key material from ever overlapping.
 
@@ -19,7 +19,7 @@ const PQ_INFO_PREFIX: &[u8] = b"pq/";
 /// Longest label in the registry is 43 bytes. 64 leaves headroom.
 const MAX_INFO: usize = 64 + 16;
 
-/// HKDF-SHA256 keyed by `master` under [`SALT`].
+/// HKDF-SHA256 keyed by `root` under [`SALT`].
 ///
 /// `Hkdf::new` is `extract(..).1`: it materializes the pseudorandom key and
 /// drops the copy without wiping it. Extracting explicitly puts that copy in
@@ -33,8 +33,8 @@ const MAX_INFO: usize = 64 + 16;
 /// `Zeroize` on that type and exposes no field to reach, so nothing here or
 /// in a caller can wipe it. Wiping the PRK removes one of the two copies, not
 /// both.
-fn keyed(master: &[u8; 32]) -> Hkdf<Sha256> {
-    let (mut prk, hk) = Hkdf::<Sha256>::extract(Some(SALT), master);
+fn keyed(root: &[u8; 32]) -> Hkdf<Sha256> {
+    let (mut prk, hk) = Hkdf::<Sha256>::extract(Some(SALT), root);
     // A manual wipe, because the PRK is a `GenericArray`, which has no
     // `Zeroize` impl here and so cannot sit in `Zeroizing`. Nothing between
     // the extract and this line can return or panic.
@@ -42,22 +42,22 @@ fn keyed(master: &[u8; 32]) -> Hkdf<Sha256> {
     hk
 }
 
-/// Expand a master seed into the two component seeds.
+/// Expand a root seed into the two component seeds.
 ///
 /// `info` binds the suite label, as specification section 9 requires, so
-/// two suites derived from one master seed produce independent keys.
+/// two suites derived from one root seed produce independent keys.
 /// `label` must be the full null-terminated registry value, exactly as it
 /// appears in `M'`.
 ///
 /// This differs from the deployed `quip-crypto-primitives`, which uses a
 /// fixed info value for every suite. See QuipNetwork/quip-validator#9.
 pub fn derive_component_seeds(
-    master: &[u8; 32],
+    root: &[u8; 32],
     label: &[u8],
     classical_out: &mut [u8; 32],
     pq_out: &mut [u8],
 ) -> Result<()> {
-    let hk = keyed(master);
+    let hk = keyed(root);
 
     // `info` is a public prefix and the public suite label, so it needs no
     // wipe.
@@ -102,7 +102,7 @@ const JUNCTION_INFO_LEN: usize = JUNCTION_INFO_PREFIX.len() + 32;
 /// these differ at byte zero.
 const VRF_STATELESS_INFO_PREFIX: &[u8] = b"vrf-stateless/";
 
-/// Derives a master seed dedicated to one stateful suite's hybrid VRF
+/// Derives a root seed dedicated to one stateful suite's hybrid VRF
 /// stateless binding, specification section 20.3.
 ///
 /// # What this is for
@@ -122,9 +122,9 @@ const VRF_STATELESS_INFO_PREFIX: &[u8] = b"vrf-stateless/";
 /// counters over one key permit more few-time signatures than the key's own
 /// bound allows, which is a worse violation than an unmetered shared counter).
 ///
-/// This function derives the master seed for that second key. Run it through
+/// This function derives the root seed for that second key. Run it through
 /// an ordinary [`crate::stateful_composite::keygen`] the same way any other
-/// master seed is, and the result is a full, independent stateful-suite
+/// root seed is, and the result is a full, independent stateful-suite
 /// keypair -- its own classical secret and its own SHRINCS commitment -- with
 /// no key material in common with whatever `keygen` on the *parent* seed
 /// produces for the same suite.
@@ -153,8 +153,8 @@ const VRF_STATELESS_INFO_PREFIX: &[u8] = b"vrf-stateless/";
 /// string overruns `MAX_INFO`, which no registry label comes close to doing.
 /// [`Error::ComponentFailure`] if HKDF expansion fails, which does not
 /// happen for any fixed-length output this crate requests.
-pub fn derive_stateless_vrf_seed(master: &[u8; 32], label: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
-    let hk = keyed(master);
+pub fn derive_stateless_vrf_seed(root: &[u8; 32], label: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+    let hk = keyed(root);
 
     let n = VRF_STATELESS_INFO_PREFIX.len() + label.len();
     if n > MAX_INFO {
@@ -173,17 +173,17 @@ pub fn derive_stateless_vrf_seed(master: &[u8; 32], label: &[u8]) -> Result<Zero
     Ok(seed)
 }
 
-/// Derives a new master seed from a parent master seed and a hard-derivation
+/// Derives a new root seed from a parent root seed and a hard-derivation
 /// chain code, specification section 10.
 ///
 /// # What this is for, and what it is not
 ///
 /// Specification section 10 derives a junction from the whole hybrid suite
-/// at once: a new *master seed*, from which [`derive_component_seeds`] then
+/// at once: a new *root seed*, from which [`derive_component_seeds`] then
 /// re-derives both the classical and post-quantum components exactly as it
-/// would for any other master seed. Soft junctions are rejected suite-wide
+/// would for any other root seed. Soft junctions are rejected suite-wide
 /// -- including for sr25519 constructions, which support soft derivation on
-/// their own -- because no derived master seed exists for a soft junction:
+/// their own -- because no derived root seed exists for a soft junction:
 /// soft derivation only ever produces a child public key, not a child
 /// secret. That is why this module offers hard derivation only and has no
 /// soft-derivation entry point.
@@ -210,10 +210,10 @@ pub fn derive_stateless_vrf_seed(master: &[u8; 32], label: &[u8]) -> Result<Zero
 /// The child is returned in [`Zeroizing`], so it is wiped when the caller
 /// drops it.
 pub fn derive_hard_junction(
-    parent_master: &[u8; 32],
+    parent_root: &[u8; 32],
     chain_code: &[u8; 32],
 ) -> Result<Zeroizing<[u8; 32]>> {
-    let hk = keyed(parent_master);
+    let hk = keyed(parent_root);
 
     let mut info = [0u8; JUNCTION_INFO_LEN];
     info[..JUNCTION_INFO_PREFIX.len()].copy_from_slice(JUNCTION_INFO_PREFIX);
@@ -226,26 +226,26 @@ pub fn derive_hard_junction(
 }
 
 /// Applies a sequence of hard-derivation chain codes in order, each child
-/// becoming the next parent, and returns the final master seed.
+/// becoming the next parent, and returns the final root seed.
 ///
 /// `[a, b]` derives `derive_hard_junction(derive_hard_junction(parent, a),
 /// b)`, not the other order: path order is part of the derivation, the same
 /// way a filesystem path's components are ordered. Every intermediate
-/// master seed is wiped once the next one is derived from it, and the final
+/// root seed is wiped once the next one is derived from it, and the final
 /// seed is returned in [`Zeroizing`]. See [`derive_hard_junction`] for the
 /// re-keygen hazard that applies to every seed this function returns.
 ///
-/// An empty `chain_codes` returns the parent master seed unchanged, which is
+/// An empty `chain_codes` returns the parent root seed unchanged, which is
 /// the identity a path of no junctions should have. Note what that means for
 /// a caller that builds the path from parsed input: an empty path is not an
 /// error here, so a parse that silently yielded no junctions hands back the
 /// parent key rather than a child. Callers that require at least one junction
 /// must check for that themselves.
 pub fn derive_hard_junction_path(
-    parent_master: &[u8; 32],
+    parent_root: &[u8; 32],
     chain_codes: &[[u8; 32]],
 ) -> Result<Zeroizing<[u8; 32]>> {
-    let mut current = Zeroizing::new(*parent_master);
+    let mut current = Zeroizing::new(*parent_root);
     for chain_code in chain_codes {
         // The assignment drops the previous seed, which wipes it.
         current = derive_hard_junction(&current, chain_code)?;
@@ -273,9 +273,9 @@ mod tests {
     const ED_ML44: &[u8] = b"hybrid-ed25519-mldsa44-v1\0";
     const SR_ML44: &[u8] = b"hybrid-sr25519-mldsa44-v1\0";
 
-    fn seeds(master: &[u8; 32], label: &[u8]) -> ([u8; 32], [u8; 32]) {
+    fn seeds(root: &[u8; 32], label: &[u8]) -> ([u8; 32], [u8; 32]) {
         let (mut c, mut p) = ([0u8; 32], [0u8; 32]);
-        derive_component_seeds(master, label, &mut c, &mut p).expect("derive");
+        derive_component_seeds(root, label, &mut c, &mut p).expect("derive");
         (c, p)
     }
 
@@ -293,12 +293,12 @@ mod tests {
     #[test]
     fn suites_derive_independent_trees() {
         // Specification section 9: without suite separation two suites from
-        // one master seed collide. For EdSh/SrSh that collision means leaf reuse.
+        // one root seed collide. For EdSh/SrSh that collision means leaf reuse.
         assert_ne!(seeds(&[9u8; 32], ED_ML44), seeds(&[9u8; 32], SR_ML44));
     }
 
     #[test]
-    fn different_master_seeds_differ() {
+    fn different_root_seeds_differ() {
         assert_ne!(seeds(&[1u8; 32], ED_ML44), seeds(&[2u8; 32], ED_ML44));
     }
 
@@ -410,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn different_master_seeds_give_different_stateless_vrf_seeds() {
+    fn different_root_seeds_give_different_stateless_vrf_seeds() {
         assert_ne!(
             derive_stateless_vrf_seed(&[9u8; 32], ED_SH_LABEL).expect("derive"),
             derive_stateless_vrf_seed(&[1u8; 32], ED_SH_LABEL).expect("derive")
@@ -418,7 +418,7 @@ mod tests {
     }
 
     /// EdSh and SrSh must derive independent dedicated stateless keys from one
-    /// master seed, the same separation `suites_derive_independent_trees`
+    /// root seed, the same separation `suites_derive_independent_trees`
     /// checks for the ordinary component seeds.
     #[test]
     fn different_suite_labels_give_different_stateless_vrf_seeds() {
@@ -430,7 +430,7 @@ mod tests {
 
     /// The dedicated stateless-VRF seed must never collide with this suite's
     /// ordinary component seeds or with a hard-junction child of the same
-    /// master seed: three independent uses of one master seed, three
+    /// root seed: three independent uses of one root seed, three
     /// disjoint outputs.
     #[test]
     fn a_stateless_vrf_seed_cannot_collide_with_a_component_seed_or_a_junction_child() {

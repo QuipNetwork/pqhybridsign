@@ -274,7 +274,7 @@ export function adoptKey(journal: any, identity: Uint8Array): void;
 export function bip39RootSeedFromMnemonic(mnemonic: string, passphrase?: string | null): Uint8Array;
 
 /**
- * Derive a hard-junction child master seed.
+ * Derive a hard-junction child root seed.
  *
  * # The re-keygen hazard
  *
@@ -287,17 +287,17 @@ export function bip39RootSeedFromMnemonic(mnemonic: string, passphrase?: string 
  *
  * # Errors
  *
- * A JavaScript `Error` if `parentMaster` or `chainCode` is not exactly 32
+ * A JavaScript `Error` if `parentRoot` or `chainCode` is not exactly 32
  * bytes, or if the key derivation function fails.
  */
-export function deriveHardJunction(parent_master: Uint8Array, chain_code: Uint8Array): Uint8Array;
+export function deriveHardJunction(parent_root: Uint8Array, chain_code: Uint8Array): Uint8Array;
 
 /**
  * Apply a sequence of chain codes in order, each child becoming the next
  * parent (`[a, b]` means `deriveHardJunction(deriveHardJunction(parent,
  * a), b)`).
  *
- * **An empty `chainCodes` returns `parentMaster` unchanged.** That is the
+ * **An empty `chainCodes` returns `parentRoot` unchanged.** That is the
  * identity a path of no junctions should have; see
  * `pqhybridsign_abi::derive_hard_junction_path`.
  *
@@ -306,15 +306,15 @@ export function deriveHardJunction(parent_master: Uint8Array, chain_code: Uint8A
  *
  * # Errors
  *
- * A JavaScript `Error` if `parentMaster` is not exactly 32 bytes, if any
+ * A JavaScript `Error` if `parentRoot` is not exactly 32 bytes, if any
  * element of `chainCodes` is not a 32-byte `Uint8Array` -- naming its
  * index -- or if the key derivation function fails.
  */
-export function deriveHardJunctionPath(parent_master: Uint8Array, chain_codes: Array<any>): Uint8Array;
+export function deriveHardJunctionPath(parent_root: Uint8Array, chain_codes: Array<any>): Uint8Array;
 
 /**
  * Derive a dedicated VRF key for a stateful `suite` (`"ED-SH"` or `"SR-SH"`)
- * from a 32-byte master seed, disjoint from the identity key
+ * from a 32-byte root seed, disjoint from the identity key
  * (`pqhs-1l6`).
  *
  * Returns a plain JavaScript object with two properties: `key`, the
@@ -324,15 +324,15 @@ export function deriveHardJunctionPath(parent_master: Uint8Array, chain_codes: A
  *
  * # Errors
  *
- * A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`, if `master` is
+ * A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`, if `root` is
  * not exactly 32 bytes, or if derivation fails.
  */
-export function deriveVrfStatelessKey(suite: string, master: Uint8Array): any;
+export function deriveVrfStatelessKey(suite: string, root: Uint8Array): any;
 
 /**
- * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of
- * `root`: the same ed25519 account as Ledger and Talisman. `account` and
- * `index` default to 0.
+ * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of the
+ * BIP-39 root seed `root`: the same ed25519 account as Ledger and Talisman.
+ * `account` and `index` default to 0.
  *
  * # Errors
  *
@@ -388,7 +388,7 @@ export function keyIdentityFromSecretKey(suite: string, secret_key: Uint8Array):
 export function keygenFromComponentSeeds(suite: string, classical_seed: Uint8Array, pq_seed: Uint8Array): KeyPair;
 
 /**
- * Derive a keypair for `suite` from a 32-byte master seed.
+ * Derive a keypair for `suite` from a 32-byte root seed.
  *
  * # Errors
  *
@@ -399,7 +399,7 @@ export function keygenFromSeed(suite: string, seed: Uint8Array): KeyPair;
 
 /**
  * Derive a stateful keypair for `suite` (`"ED-SH"` or `"SR-SH"`) from a 32-byte
- * master seed, with a budget of `max_stateful_signatures` one-time leaves.
+ * root seed, with a budget of `max_stateful_signatures` one-time leaves.
  *
  * Returns a [`KeyPair`] whose `secretKey` is the exported blob
  * [`signStateful`](sign_stateful) reads and
@@ -422,12 +422,12 @@ export function keygenFromSeed(suite: string, seed: Uint8Array): KeyPair;
 export function keygenStatefulFromSeed(suite: string, seed: Uint8Array, max_stateful_signatures: number): KeyPair;
 
 /**
- * The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and
- * `index` of `root` (DESIGN.md, "Mnemonic derivation"). Pass it with a
- * classical seed to `keygenFromComponentSeeds` with the same suite.
- * `account` and `index` default to 0. They are JavaScript numbers, because
- * a wasm-bindgen `u32` would silently wrap a negative or oversized number
- * into another account.
+ * The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and `index`
+ * of the BIP-39 root seed `root` (DESIGN.md, "Mnemonic derivation"). Pass it
+ * with a classical seed to `keygenFromComponentSeeds` with the same suite.
+ * `account` and `index` default to 0. They are JavaScript numbers, because a
+ * wasm-bindgen `u32` would silently wrap a negative or oversized number into
+ * another account.
  *
  * # Errors
  *
