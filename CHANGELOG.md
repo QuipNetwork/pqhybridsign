@@ -2,13 +2,15 @@
 
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## 0.1.1 (unreleased)
+## 0.2.0 (unreleased)
 
 Adds phrase derivation, behind a new `phrase` feature that is on by default.
 A recovery phrase derives the classical and the post-quantum half of a key
-on separate paths. The classical half can then be an existing Polkadot or
-Ledger or Talisman account, and it does not expose the post-quantum half. Every key from a raw
-master seed, signature, verification result and wire format is unchanged.
+on separate paths. The classical half can then be an existing Polkadot,
+Ledger or Talisman account, and it does not expose the post-quantum half.
+Every key from a raw master seed, signature, verification result and wire
+format is unchanged. The version is 0.2.0 because public functions are
+removed, and every version field is 0.2.0.
 
 ### Removed
 
