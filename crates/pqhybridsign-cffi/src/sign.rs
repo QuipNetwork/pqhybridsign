@@ -20,7 +20,10 @@ use crate::suite::suite_from_code;
 /// [`pqhs_sign_stateless`](crate::pqhs_sign_stateless) instead.
 /// `PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL` if `sig_out` is smaller than
 /// [`pqhs_signature_len`](crate::pqhs_signature_len) needs for this
-/// message. `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero
+/// message. `PQHS_ERR_COMPONENT_FAILURE` if `sk` does not decode or a half
+/// of it is inconsistent with itself, for example an Ed25519 half whose
+/// stored public key is not the public key of its seed.
+/// `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero
 /// length is null, or if `sig_written` is null.
 ///
 /// # Safety

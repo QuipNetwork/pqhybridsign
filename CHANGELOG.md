@@ -24,13 +24,24 @@ functions are removed or changed, and every version field is 0.2.0.
   is unchanged.
 - Lattice signing and VRF evaluation take a `composite::SigningKey`, built by
   `composite::signing_key` or `signing_key_from_secret`, or by the
-  `composite_delta` functions of the same names. Each derives both public
-  halves from the secret and refuses a mismatch. EdSh and SrSh signing,
-  `vrf::sign_stateless` and `rotation::sign_rotation` check the secret
-  against its cached verify key before they spend a leaf or budget.
-  `rotation::sign_rotation` also refuses a payload whose current commitment
-  is not the key's. `stateful_composite::SecretKey::validated_public_key`
-  returns the derived key.
+  `composite_delta` functions of the same names. `signing_key` derives the
+  public key from the secret and refuses a supplied public key that differs
+  from it. `signing_key_from_secret` derives the public key and commits to
+  it, with nothing to compare it with, so a secret assembled from the halves
+  of two keys is a signing key for that composite identity. Neither
+  function takes a secret that does not decode, an ML-DSA-44 secret whose
+  stored public-key hash does not match its public key, or a secret whose
+  classical public key verification refuses.
+- `stateful_composite::SecretKey::import` refuses a blob whose cached verify
+  key or classical half does not belong to the secret. EdSh and SrSh
+  signing, `vrf::sign_stateless` and `rotation::sign_rotation` make the same
+  check before they spend a leaf or budget.
+  `stateful_composite::SecretKey::validated_public_key` returns the checked
+  key.
+- `rotation::sign_rotation` now requires `S::Pq: CommittedVerifyKey`. Before
+  it charges the budget, it refuses a payload whose current commitment is
+  not the key's, and a payload whose next classical public key verification
+  refuses.
 - `ClassicalScheme` and `PqScheme` require `public_key_from_secret`, and
   `PqStatefulScheme` requires `verify_key_from_secret`.
 - `message::write_m_prime` and `m_prime` take the key commitment from

@@ -62,7 +62,9 @@ impl StatefulKeyHandle {
     /// [`AbiError::WrongEntryPointForSuite`] for EdMl44-SrFn512.
     /// [`AbiError::BadLength`] if `sk` is not [`crate::secret_key_len`]
     /// bytes for `suite`, checked before `import` runs.
-    /// [`AbiError::ComponentFailure`] if the blob does not import.
+    /// [`AbiError::ComponentFailure`] if the blob does not import, which
+    /// includes a blob whose cached verify key or classical half does not
+    /// belong to its secret key.
     pub fn open(suite: Suite, sk: &[u8]) -> Result<Self, AbiError> {
         match suite {
             Suite::EdSh => Ok(Self {

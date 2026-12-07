@@ -1182,6 +1182,8 @@ def test_lattice_vector(suite):
     assert pk.hex() == vector["public_key_hex"]
     # Reconstruct the documented transcript independently of the Rust generator.
     label = bytes.fromhex(vector["label_hex"])
+    # A fixed domain string. The `v2` in it is part of the bytes, not a
+    # version selector.
     commitment = hashlib.sha256(
         b"pqhybridsign/composite-public-key/v2\x00"
         + len(label).to_bytes(8, "big") + label

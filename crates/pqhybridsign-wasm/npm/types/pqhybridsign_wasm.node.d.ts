@@ -489,8 +489,9 @@ export function secretKeyLen(suite: string): number;
  * # Errors
  *
  * A JavaScript `Error` if `suite` is not one of the four stateless
- * suites, or if `secret_key` is not exactly
- * `pqhybridsign_wasm::secretKeyLen(suite)` bytes.
+ * suites, if `secret_key` is not exactly
+ * `pqhybridsign_wasm::secretKeyLen(suite)` bytes, or if `secret_key` does
+ * not decode or a half of it is inconsistent with itself.
  */
 export function sign(suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
 

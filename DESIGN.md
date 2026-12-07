@@ -251,11 +251,15 @@ signature from one key and a post-quantum signature from another do not
 verify together. The domain string of `C` is a fixed byte string. The `v2`
 in it is not a version selector.
 
-A signer derives both public halves from the secret key. For EdSh and SrSh it
-compares the result with the cached verify key, and refuses a mismatch before
-it spends a leaf or any stateless budget. Lattice signing takes a
-`SigningKey`, which `composite::signing_key` and
-`composite::signing_key_from_secret` build after the same check.
+A signer commits to the public key that belongs to its secret key. For EdSh
+and SrSh it derives the classical half from the classical secret and takes
+the verify key from the SHRINCS secret. It compares that verify key with the
+cached one. Import refuses a mismatch, and signing checks again before it
+spends a leaf or any stateless budget. Lattice signing takes a `SigningKey`.
+`composite::signing_key` refuses a supplied public key that differs from the
+one derived from the secret. `composite::signing_key_from_secret` derives the
+public key and has nothing to compare it with, so it accepts a secret
+assembled from the halves of two keys and commits to that composite identity.
 
 For EdSh and SrSh the classical component signs `M'`. The SHRINCS component signs
 a canonical action hash built from `M'`, where `payload_hash = keccak256(M')`.
@@ -402,11 +406,14 @@ restore a stateful signer. The blob is
 ClassicalSK || PqSecretKey || nextLeaf(4, big-endian) || PqVerifyKey
 ```
 
-Import validates in two layers. The component validates its own half, which
+Import validates in three layers. The component validates its own half, which
 for SHRINCS means upstream re-derives the root from the private seeds and so
 rejects a tampered root, a spliced field, and an out-of-range counter. The
 composite then cross-checks its counter field against the counter the
 imported component key holds, so the parts cannot be restored out of step.
+Last, the composite checks the cached verify key and the classical half
+against the secret. It refuses a blob that pairs a secret with the verify key
+of another key.
 `SecretKey::next_leaf` lets an integrator reconcile against the journal at
 restore time rather than discovering drift at signing time.
 
