@@ -308,9 +308,18 @@ wasm-npm:
       ./scripts/build-npm.sh
       # The Promise-API suite against the built dist/, on top of (not
       # instead of) the raw-export smoke test below, which still guards
-      # the underlying wasm-bindgen surface.
-      (cd npm && npm test)
+      # the underlying wasm-bindgen surface. This is `npm test` with a
+      # JUnit reporter added next to the default one.
+      (cd npm && node --test \
+        --test-reporter=spec --test-reporter-destination=stdout \
+        --test-reporter=junit --test-reporter-destination="$CI_PROJECT_DIR/junit-npm.xml" \
+        "test/*.test.mjs")
       node tests/node/sign_and_verify.mjs
+  artifacts:
+    when: always
+    expire_in: 2 weeks
+    reports:
+      junit: junit-npm.xml
 
 deny:
   extends: [.everywhere, .toolchain]
@@ -346,27 +355,44 @@ msrv:
       cargo "+$msrv" --version
       cargo "+$msrv" check --workspace --all-targets
 
+# Each cargo test run copies its output to target/junit/<label>.log. The
+# after_script runs when a test fails too, and turns the logs into one JUnit
+# report for the merge request and pipeline test views.
+.rust-junit:
+  after_script:
+    - mkdir -p target/junit
+    - python3 .gitlab/libtest-junit.py target/junit/report.xml target/junit/*.log
+  artifacts:
+    when: always
+    expire_in: 2 weeks
+    reports:
+      junit: target/junit/report.xml
+
 test-debug:
-  extends: [.everywhere, .toolchain]
+  extends: [.everywhere, .toolchain, .rust-junit]
   stage: test
   timeout: 20m
   tags: [docker, amd64]
   script:
-    - cargo test --locked --workspace
+    - set -o pipefail
+    - mkdir -p target/junit
+    - cargo test --locked --workspace 2>&1 | tee target/junit/debug.log
     # `vrf` is not a default feature, so the workspace run above skips the
     # hybrid VRF entirely, including its compile-fail guarantee.
-    - cargo test --locked -p pqhybridsign --features vrf
+    - cargo test --locked -p pqhybridsign --features vrf 2>&1 | tee target/junit/debug-vrf.log
 
 test-release:
-  extends: [.everywhere, .toolchain]
+  extends: [.everywhere, .toolchain, .rust-junit]
   stage: test
   timeout: 20m
   tags: [docker, amd64]
   script:
+    - set -o pipefail
+    - mkdir -p target/junit
     # subtle uses debug_assert with secret-dependent branches, so release
     # mode exercises different code than the debug build above.
-    - cargo test --locked --workspace --release
-    - cargo test --locked -p pqhybridsign --release --features vrf
+    - cargo test --locked --workspace --release 2>&1 | tee target/junit/release.log
+    - cargo test --locked -p pqhybridsign --release --features vrf 2>&1 | tee target/junit/release-vrf.log
 
 # Full suite under each of the four profiles. Proves the tiering holds: a
 # test that generates a key under a 128s profile slows this job and is the
@@ -377,24 +403,26 @@ test-release:
 # `profile-*` gates. Tiering put a lot of code behind those gates, and an
 # unused import or dead helper there compiles clean everywhere else.
 profile-matrix:
-  extends: [.everywhere, .toolchain]
+  extends: [.everywhere, .toolchain, .rust-junit]
   stage: test
   timeout: 20m
   tags: [docker, amd64]
   script:
     - |
       set -euo pipefail
+      mkdir -p target/junit
       for p in profile-256s profile-256s-sha2 profile-128s-q18 profile-128s-q20; do
         cargo clippy --locked -p pqhybridsign --all-targets --no-default-features \
           --features "$p" -- -D warnings
         cargo test --locked -p pqhybridsign --release --no-default-features \
-          --features "$p"
+          --features "$p" 2>&1 | tee "target/junit/$p.log"
       done
       # The ABI crate has no profile-* feature, so its stateful VRF tests
       # cannot be cfg-gated. They are #[ignore]d to keep a 128s build of
       # cargo test --workspace inside the four-minute budget, and they
       # run here under the crate's default profile-256s.
-      cargo test --locked -p pqhybridsign-abi --release vrf:: -- --ignored
+      cargo test --locked -p pqhybridsign-abi --release vrf:: -- --ignored \
+        2>&1 | tee target/junit/abi-vrf-ignored.log
 
 # DESIGN.md line 846 specifies mutation testing over the encoding and
 # domain-separation modules, where a skipped check is the dangerous failure.
@@ -592,7 +620,12 @@ python:
       pip install 'maturin>=1.7,<2.0' pytest
       cd crates/pqhybridsign-py
       maturin develop
-      pytest
+      pytest --junitxml="$CI_PROJECT_DIR/junit-python.xml"
+  artifacts:
+    when: always
+    expire_in: 2 weeks
+    reports:
+      junit: junit-python.xml
 
 # ---------------------------------------------------------------------------
 # Release pipeline.
