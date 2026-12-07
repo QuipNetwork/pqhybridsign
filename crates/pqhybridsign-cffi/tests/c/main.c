@@ -925,32 +925,82 @@ done:
 /* Malformed verify input                                              */
 /* ------------------------------------------------------------------ */
 
+/* Writes a public key for `suite` and a signature over `msg` that verifies
+ * under it. A stateless suite signs deterministically. A stateful suite
+ * signs on the stateful path, the only one pqhs_verify accepts for it.
+ * Returns the number of failures. */
+static int make_genuine_pair(uint8_t suite, const uint8_t *msg, size_t msg_len, uint8_t *pk,
+                             size_t pk_len, uint8_t *sig, size_t sig_cap, size_t *sig_len) {
+    size_t sk_len;
+    if (pqhs_secret_key_len(suite, &sk_len) != PQHS_OK) return fail("secret_key_len", 1);
+    uint8_t *sk = calloc(1, sk_len);
+    uint8_t *sk_out = calloc(1, sk_len);
+    int failures = 0;
+    if (!sk || !sk_out) {
+        fprintf(stderr, "FAIL: genuine-pair allocation\n");
+        failures = 1;
+        goto done;
+    }
+    uint8_t seed[32];
+    memset(seed, 0x77, sizeof(seed));
+
+    int rc;
+    if (suite <= 4) {
+        rc = pqhs_keygen_from_seed(suite, seed, sizeof(seed), sk, sk_len, pk, pk_len);
+        if (rc == PQHS_OK) {
+            rc = pqhs_sign_deterministic(suite, sk, sk_len, msg, msg_len, NULL, 0, NULL, 0, sig,
+                                          sig_cap, sig_len);
+        }
+    } else {
+        rc = pqhs_keygen_stateful_from_seed(suite, seed, sizeof(seed), 4, sk, sk_len, pk, pk_len);
+        if (rc == PQHS_OK) {
+            failures += journal_provision(suite, pk, pk_len);
+            PqhsLeafJournal journal = {
+                .ctx = NULL,
+                .commit = journal_commit,
+                .next_leaf = journal_next_leaf,
+                .bound_key = journal_bound_key,
+                .bind_key = journal_bind_key,
+            };
+            rc = pqhs_sign_stateful(suite, sk, sk_len, &journal, msg, msg_len, NULL, 0, sk_out,
+                                     sk_len, sig, sig_cap, sig_len);
+        }
+    }
+    if (rc != PQHS_OK) failures += fail("genuine-pair setup", rc);
+
+done:
+    free(sk);
+    free(sk_out);
+    return failures;
+}
+
 /* pqhs_verify promises never to error and never to crash on a malformed pk
  * or sig: it reports `false` and PQHS_OK, so that a caller cannot learn
- * which component or encoding rejected from the error code. Nothing
- * exercised that promise against a non-null pointer of the wrong length,
- * which is exactly the shape attacker-supplied bytes arrive in. */
+ * which component or encoding rejected from the error code. Each suite
+ * starts from its own pair that verifies, and each case replaces exactly
+ * one operand, so a verifier that ignores the signature fails the
+ * signature rows. */
 static int check_malformed_verify_input(void) {
-    size_t pk_len, sig_max_len;
-    if (pqhs_public_key_len(1, &pk_len) != PQHS_OK) return fail("ed_ml44 public_key_len", 1);
-    if (pqhs_signature_len(1, &sig_max_len) != PQHS_OK) return fail("ed_ml44 signature_len", 1);
-
     int failures = 0;
 
-    /* The scratch buffers must cover every length this function hands to
-     * pqhs_verify, including the largest signature any of the six suites
-     * can produce -- a length past the end of the allocation would be the
-     * test's own out-of-bounds read, not the library's. */
+    /* Every buffer handed to pqhs_verify comes from an allocation of
+     * `scratch_len` bytes, which covers the oversized case of the largest
+     * key or signature of any suite -- a length past the end of the
+     * allocation would be the test's own out-of-bounds read, not the
+     * library's. */
     size_t scratch_len = 4096;
     for (uint8_t suite = 1; suite <= 6; suite++) {
         size_t n = 0;
-        if (pqhs_public_key_len(suite, &n) == PQHS_OK && n + 1 > scratch_len) scratch_len = n + 1;
-        if (pqhs_signature_len(suite, &n) == PQHS_OK && n + 1 > scratch_len) scratch_len = n + 1;
+        if (pqhs_public_key_len(suite, &n) == PQHS_OK && 2 * n > scratch_len) scratch_len = 2 * n;
+        if (pqhs_signature_len(suite, &n) == PQHS_OK && 2 * n > scratch_len) scratch_len = 2 * n;
     }
 
     uint8_t *zeros = calloc(1, scratch_len);
     uint8_t *ones = calloc(1, scratch_len);
-    if (!zeros || !ones) {
+    uint8_t *pk = calloc(1, scratch_len);
+    uint8_t *sig = calloc(1, scratch_len);
+    uint8_t *work = calloc(1, scratch_len);
+    if (!zeros || !ones || !pk || !sig || !work) {
         fprintf(stderr, "FAIL: malformed-verify allocation\n");
         failures = 1;
         goto done;
@@ -958,87 +1008,71 @@ static int check_malformed_verify_input(void) {
     memset(ones, 0xff, scratch_len);
 
     const uint8_t msg[] = "m";
-    /* Lengths that are wrong in every direction: empty, a single byte, one
-     * byte short of correct, one byte long, and far too long. */
-    const size_t lengths[] = {0, 1, 4, pk_len - 1, pk_len + 1, scratch_len};
-    const size_t length_count = sizeof(lengths) / sizeof(lengths[0]);
+    for (uint8_t suite = 1; suite <= 6; suite++) {
+        size_t pk_len, sig_max_len, sig_len = 0;
+        if (pqhs_public_key_len(suite, &pk_len) != PQHS_OK ||
+            pqhs_signature_len(suite, &sig_max_len) != PQHS_OK) {
+            failures += fail("malformed-verify sizes", 1);
+            continue;
+        }
+        memset(pk, 0, scratch_len);
+        memset(sig, 0, scratch_len);
+        int setup = make_genuine_pair(suite, msg, sizeof(msg), pk, pk_len, sig, sig_max_len,
+                                      &sig_len);
+        failures += setup;
+        if (setup) continue;
 
-    for (size_t suite = 1; suite <= 6; suite++) {
-        for (size_t i = 0; i < length_count; i++) {
-            for (int use_ones = 0; use_ones <= 1; use_ones++) {
-                const uint8_t *buf = use_ones ? ones : zeros;
-                char what[128];
+        char what[128];
+        bool valid = false;
+        int rc = pqhs_verify(suite, pk, pk_len, msg, sizeof(msg), NULL, 0, sig, sig_len, &valid);
+        snprintf(what, sizeof(what), "genuine pair (suite %u)", (unsigned)suite);
+        failures += expect_rc(what, rc, PQHS_OK);
+        failures += expect_true(what, valid);
 
-                /* A malformed public key against a right-shaped signature
-                 * buffer. */
-                bool valid = true;
-                int rc = pqhs_verify((uint8_t)suite, buf, lengths[i], msg, sizeof(msg), NULL, 0,
-                                      zeros, sig_max_len, &valid);
-                snprintf(what, sizeof(what), "malformed pk (suite %zu, len %zu, %s)", suite,
-                         lengths[i], use_ones ? "0xff" : "0x00");
-                failures += expect_rc(what, rc, PQHS_OK);
-                failures += expect_true(what, !valid);
+        for (int operand = 0; operand <= 1; operand++) {
+            const uint8_t *genuine = operand ? sig : pk;
+            size_t actual = operand ? sig_len : pk_len;
+            /* `work` holds the genuine operand followed by zeros, so the
+             * length cases below change only the length the call sees. */
+            memset(work, 0, scratch_len);
+            memcpy(work, genuine, actual);
 
-                /* A malformed signature against a right-shaped public key
-                 * buffer. */
+            struct {
+                const char *name;
+                const uint8_t *buf;
+                size_t len;
+            } cases[] = {
+                {"empty", work, 0},
+                {"one byte", work, 1},
+                {"one byte short", work, actual - 1},
+                {"one byte long", work, actual + 1},
+                {"oversized", work, scratch_len},
+                {"all 0x00", zeros, actual},
+                {"all 0xff", ones, actual},
+            };
+            for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
                 valid = true;
-                rc = pqhs_verify((uint8_t)suite, zeros, pk_len, msg, sizeof(msg), NULL, 0, buf,
-                                  lengths[i], &valid);
-                snprintf(what, sizeof(what), "malformed sig (suite %zu, len %zu, %s)", suite,
-                         lengths[i], use_ones ? "0xff" : "0x00");
+                if (operand) {
+                    rc = pqhs_verify(suite, pk, pk_len, msg, sizeof(msg), NULL, 0, cases[i].buf,
+                                      cases[i].len, &valid);
+                } else {
+                    rc = pqhs_verify(suite, cases[i].buf, cases[i].len, msg, sizeof(msg), NULL, 0,
+                                      sig, sig_len, &valid);
+                }
+                snprintf(what, sizeof(what), "malformed %s (suite %u, %s, len %zu)",
+                         operand ? "sig" : "pk", (unsigned)suite, cases[i].name, cases[i].len);
                 failures += expect_rc(what, rc, PQHS_OK);
                 failures += expect_true(what, !valid);
             }
         }
     }
 
-    /* A truncated but otherwise genuine signature must also fail closed. */
-    {
-        size_t sk_len;
-        if (pqhs_secret_key_len(1, &sk_len) != PQHS_OK) {
-            failures += fail("ed_ml44 secret_key_len", 1);
-            goto done;
-        }
-        uint8_t *sk = calloc(1, sk_len);
-        uint8_t *pk = calloc(1, pk_len);
-        uint8_t *sig = calloc(1, sig_max_len);
-        if (!sk || !pk || !sig) {
-            fprintf(stderr, "FAIL: truncated-signature allocation\n");
-            failures += 1;
-            free(sk);
-            free(pk);
-            free(sig);
-            goto done;
-        }
-        uint8_t seed[32];
-        memset(seed, 0x77, sizeof(seed));
-        size_t sig_len = 0;
-        int rc = pqhs_keygen_from_seed(1, seed, sizeof(seed), sk, sk_len, pk, pk_len);
-        if (rc == PQHS_OK) {
-            rc = pqhs_sign_deterministic(1, sk, sk_len, msg, sizeof(msg), NULL, 0, NULL, 0, sig,
-                                          sig_max_len, &sig_len);
-        }
-        if (rc != PQHS_OK) {
-            failures += fail("truncated-signature setup", rc);
-        } else {
-            bool valid = true;
-            rc = pqhs_verify(1, pk, pk_len, msg, sizeof(msg), NULL, 0, sig, sig_len - 1, &valid);
-            failures += expect_rc("truncated signature", rc, PQHS_OK);
-            failures += expect_true("truncated signature rejected", !valid);
-
-            valid = true;
-            rc = pqhs_verify(1, pk, pk_len - 1, msg, sizeof(msg), NULL, 0, sig, sig_len, &valid);
-            failures += expect_rc("truncated public key", rc, PQHS_OK);
-            failures += expect_true("truncated public key rejected", !valid);
-        }
-        free(sk);
-        free(pk);
-        free(sig);
-    }
-
 done:
     free(zeros);
     free(ones);
+    free(pk);
+    free(sig);
+    free(work);
     return failures;
 }
 
