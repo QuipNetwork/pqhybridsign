@@ -139,7 +139,7 @@ pub fn ed25519_bip44_seed(
     index: u32,
 ) -> Result<Zeroizing<[u8; 32]>> {
     check_levels(account, index)?;
-    let mut node = bip32_ed25519_master(root);
+    let mut node = bip32_ed25519_root(root);
     for level in [44, POLKADOT_COIN, account, 0, index] {
         bip32_ed25519_child(&mut node, level + HARDENED_OFFSET);
     }
@@ -344,7 +344,7 @@ fn quip_leaf(seed: &[u8], algorithm: u32, account: u32, index: u32) -> Zeroizing
 }
 
 /// polkadot.js `ledgerMaster`: the extended key `kL || kR || chain code`.
-fn bip32_ed25519_master(seed: &[u8]) -> Zeroizing<[u8; 96]> {
+fn bip32_ed25519_root(seed: &[u8]) -> Zeroizing<[u8; 96]> {
     const KEY: &[u8] = b"ed25519 seed";
     let mut node = Zeroizing::new([0u8; 96]);
     // HMAC pads a short key with zeros to the block size, so the padded key

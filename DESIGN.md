@@ -826,7 +826,7 @@ the classical seed. Raw 32-byte root seeds keep the section 9 split. The
 The post-quantum seed is QUIP HD v1 from the QUIP EVM SDK (ethereum-sdk
 `src/v1/shrincs/hd.ts` at `77204ed8`). The Quantum Alliance discussion paper
 "Hardened HD derivation for post-quantum keys" proposes this derivation as a
-standard. The paper leaves the master string, the network level, the
+standard. The paper leaves the root key string, the network level, the
 algorithm registry and a recovery profile for stateful keys open.
 
 ```
