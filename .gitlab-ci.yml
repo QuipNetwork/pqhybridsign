@@ -432,6 +432,16 @@ profile-matrix:
           --features "$p" -- -D warnings
         cargo test --locked -p pqhybridsign --release --no-default-features \
           --features "$p" 2>&1 | tee "target/junit/$p.log"
+        # `tests/vrf_vectors.rs` needs the `vrf` feature, so the run above
+        # builds it as an empty test binary and never reads the VRF vectors
+        # of this profile. Only `regenerate-vrf-vectors` would read them, and
+        # its 128s shards do not run on a merge request. This run verifies
+        # the vectors from their public data. It derives no key, so it stays
+        # cheap under a 128s profile.
+        cargo test --locked -p pqhybridsign --release --no-default-features \
+          --features "vrf,$p" --test vrf_vectors 2>&1 | tee "target/junit/$p-vrf-vectors.log"
+        # Cargo also succeeds when the test is renamed or filtered out.
+        grep -F "test shrincs::verify_h5_and_h6 ... ok" "target/junit/$p-vrf-vectors.log"
       done
       # The ABI crate has no profile-* feature, so its stateful VRF tests
       # cannot be cfg-gated. They are #[ignore]d to keep a 128s build of
