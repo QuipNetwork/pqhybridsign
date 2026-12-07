@@ -5,16 +5,13 @@
 
 use pqhybridsign::{
     budget::{BudgetKey, StatelessBudgetStore},
-    component::{
-        ClassicalScheme, PqStatefulScheme, PublicKeyFromSecret, StatefulVerifyKeyFromSecret,
-    },
+    component::{ClassicalScheme, PqStatefulScheme},
     error::Error,
-    message::public_key_commitment_v2,
+    message::public_key_commitment,
     shrincs::{EdSh, SrSh},
     stateful_composite::{self, CommittedVerifyKey, PublicKey, SecretKey},
     suite::StatefulSuite,
     vrf::{self, ClassicalVrf, DedicatedVrfKey},
-    vrf_v2,
 };
 use pqhybridsign_test_support::MemoryBudget;
 
@@ -38,8 +35,8 @@ impl StatelessBudgetStore for ReadFailure {
 
 fn exercise<S: StatefulSuite>()
 where
-    S::Classical: ClassicalVrf + PublicKeyFromSecret,
-    S::Pq: StatefulVerifyKeyFromSecret + CommittedVerifyKey,
+    S::Classical: ClassicalVrf,
+    S::Pq: CommittedVerifyKey,
 {
     let (sk_a, pk_a) = stateful_composite::keygen::<S>(&[1; 32], 2).unwrap();
     let (sk_b, pk_b) = stateful_composite::keygen::<S>(&[2; 32], 2).unwrap();
@@ -52,21 +49,22 @@ where
             .unwrap();
     let key_a = DedicatedVrfKey::adopt_unchecked(sk_a);
     let mut budget = MemoryBudget::new();
-    let mut v1 = vec![0; vrf::proof_len_stateless::<S>()];
-    let mut v2 = vec![0; v1.len()];
-    vrf::sign_stateless::<S>(&key_a, &mut budget, INPUT, &mut rand_core::OsRng, &mut v1).unwrap();
-    vrf_v2::sign_stateless::<S>(&key_a, &mut budget, INPUT, &mut rand_core::OsRng, &mut v2)
-        .unwrap();
-    assert_eq!(budget.total(), 2);
-    assert!(vrf::verify_stateless::<S>(pk_a.as_ref(), INPUT, &v1));
-    assert!(vrf_v2::verify_stateless::<S>(pk_a.as_ref(), INPUT, &v2));
-    assert!(!vrf::verify_stateless::<S>(pk_a.as_ref(), INPUT, &v2));
-    assert!(!vrf_v2::verify_stateless::<S>(pk_a.as_ref(), INPUT, &v1));
-    assert!(!vrf_v2::verify_stateless::<S>(pk_a.as_ref(), b"other", &v2));
+    let mut proof = vec![0; vrf::proof_len_stateless::<S>()];
+    vrf::sign_stateless::<S>(
+        &key_a,
+        &mut budget,
+        INPUT,
+        &mut rand_core::OsRng,
+        &mut proof,
+    )
+    .unwrap();
+    assert_eq!(budget.total(), 1);
+    assert!(vrf::verify_stateless::<S>(pk_a.as_ref(), INPUT, &proof));
+    assert!(!vrf::verify_stateless::<S>(pk_a.as_ref(), b"other", &proof));
     let output =
-        vrf_v2::make_bytes_stateless::<S, [u8; 32]>(pk_a.as_ref(), INPUT, &v2, CONTEXT).unwrap();
-    let mut again = vec![0; v2.len()];
-    vrf_v2::sign_stateless::<S>(
+        vrf::make_bytes_stateless::<S, [u8; 32]>(pk_a.as_ref(), INPUT, &proof, CONTEXT).unwrap();
+    let mut again = vec![0; proof.len()];
+    vrf::sign_stateless::<S>(
         &key_a,
         &mut budget,
         INPUT,
@@ -76,30 +74,26 @@ where
     .unwrap();
     assert_eq!(
         output,
-        vrf_v2::make_bytes_stateless::<S, [u8; 32]>(pk_a.as_ref(), INPUT, &again, CONTEXT).unwrap()
+        vrf::make_bytes_stateless::<S, [u8; 32]>(pk_a.as_ref(), INPUT, &again, CONTEXT).unwrap()
     );
-    assert_eq!(budget.total(), 3);
+    assert_eq!(budget.total(), 2);
 
     let classical_pk_len = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
     let mut mixed = pk_a.as_ref().to_vec();
     mixed[classical_pk_len..].copy_from_slice(pk_b.pq_verify_key());
     let header = vrf::header_len::<S::Classical>();
-    let commitment = public_key_commitment_v2(S::LABEL, &mixed);
-    let input = vrf_v2::bound_input(S::LABEL, &commitment, INPUT);
-    let binding = vrf::binding_message(vrf_v2::VRF_DOMAIN_V2, &input, &v2[..vrf::PRE_OUTPUT_LEN]);
-    <S::Pq as PqStatefulScheme>::sign_stateless(&attacker_pq, &binding, &mut v2[header..]).unwrap();
+    let commitment = public_key_commitment(S::LABEL, &mixed);
+    let input = vrf::bound_input(S::LABEL, &commitment, INPUT);
+    let binding = vrf::binding_message(vrf::VRF_DOMAIN, &input, &proof[..vrf::PRE_OUTPUT_LEN]);
+    <S::Pq as PqStatefulScheme>::sign_stateless(&attacker_pq, &binding, &mut proof[header..])
+        .unwrap();
     assert!(bool::from(<S::Pq as PqStatefulScheme>::verify_stateless(
         pk_b.pq_verify_key(),
         &binding,
-        &v2[header..]
+        &proof[header..]
     )));
-    assert!(!vrf_v2::verify_stateless::<S>(&mixed, INPUT, &v2));
-    assert!(vrf_v2::make_bytes_stateless::<S, [u8; 32]>(&mixed, INPUT, &v2, CONTEXT).is_err());
-
-    // V1 permits the same attacker to rebind the observed classical proof.
-    let binding = vrf::binding_message(S::LABEL, INPUT, &v1[..vrf::PRE_OUTPUT_LEN]);
-    <S::Pq as PqStatefulScheme>::sign_stateless(&attacker_pq, &binding, &mut v1[header..]).unwrap();
-    assert!(vrf::verify_stateless::<S>(&mixed, INPUT, &v1));
+    assert!(!vrf::verify_stateless::<S>(&mixed, INPUT, &proof));
+    assert!(vrf::make_bytes_stateless::<S, [u8; 32]>(&mixed, INPUT, &proof, CONTEXT).is_err());
 
     // A cached key substituted on import is rejected before producing output
     // or touching the budget. The verify bundle must match the secret.
@@ -107,9 +101,9 @@ where
     let vk_start = bad_blob.len() - pk_b.pq_verify_key().len();
     bad_blob[vk_start..].copy_from_slice(pk_b.pq_verify_key());
     let bad_key = DedicatedVrfKey::adopt_unchecked(SecretKey::<S>::import(&bad_blob).unwrap());
-    let mut untouched = vec![0x55; v2.len()];
+    let mut untouched = vec![0x55; proof.len()];
     let mut unused_budget = MemoryBudget::new();
-    assert!(vrf_v2::sign_stateless::<S>(
+    assert!(vrf::sign_stateless::<S>(
         &bad_key,
         &mut unused_budget,
         INPUT,
@@ -121,7 +115,7 @@ where
     assert!(untouched.iter().all(|&b| b == 0x55));
     let mut read_failure = ReadFailure::default();
     assert_eq!(
-        vrf_v2::sign_stateless::<S>(
+        vrf::sign_stateless::<S>(
             &key_a,
             &mut read_failure,
             INPUT,
@@ -132,7 +126,7 @@ where
     );
     assert!(!read_failure.record_attempted);
     assert_eq!(
-        vrf_v2::sign_stateless::<S>(
+        vrf::sign_stateless::<S>(
             &key_a,
             &mut MemoryBudget::failing(),
             INPUT,
@@ -142,7 +136,7 @@ where
         Err(Error::BudgetStoreFailed)
     );
     assert_eq!(
-        vrf_v2::sign_stateless::<S>(
+        vrf::sign_stateless::<S>(
             &key_a,
             &mut MemoryBudget::exhausted(),
             INPUT,
@@ -156,7 +150,7 @@ where
         budget
             .consumed(&BudgetKey::from_material(material))
             .unwrap(),
-        Some(3)
+        Some(2)
     );
 
     // Reconstructed verify form must be authenticated against stored data.
@@ -167,7 +161,7 @@ where
 }
 
 #[test]
-fn stateful_vrf_binds_identity_and_shares_budget() {
+fn stateful_vrf_binds_the_composite_identity() {
     exercise::<EdSh>();
     exercise::<SrSh>();
 }

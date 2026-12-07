@@ -16,7 +16,12 @@
 mod common;
 
 use common::{Ed25519Stub, HashClassical, HashClassicalSr, HashPq, MlDsaStub};
-use pqhybridsign::composite::{keypair_from_seed, sign, sign_deterministic, verify};
+#[path = "signing_key/mod.rs"]
+mod signing_key;
+
+use pqhybridsign::composite::{
+    keypair_from_seed, sign, sign_deterministic, signing_key_from_secret, verify,
+};
 use pqhybridsign::{error::Error, hybrid_suite, suite::Suite};
 
 hybrid_suite! {
@@ -78,7 +83,14 @@ fn signed(msg: &[u8], ctx: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut pk = vec![0u8; HashEdMl44::PUBLIC_KEY_LEN];
     keypair_from_seed::<HashEdMl44>(&[7u8; 32], &mut sk, &mut pk).expect("keypair");
     let mut sig = vec![0u8; HashEdMl44::SIGNATURE_LEN];
-    sign_deterministic::<HashEdMl44>(&sk, msg, ctx, b"nonce", &mut sig).expect("sign");
+    sign_deterministic::<HashEdMl44>(
+        &signing_key::fixed::<HashEdMl44>(&sk),
+        msg,
+        ctx,
+        b"nonce",
+        &mut sig,
+    )
+    .expect("sign");
     (pk, sig)
 }
 
@@ -86,7 +98,14 @@ fn signed(msg: &[u8], ctx: &[u8]) -> (Vec<u8>, Vec<u8>) {
 fn signature_splits_classical_then_pq() {
     let mut sig = vec![0u8; EdMl44Test::SIGNATURE_LEN];
     let sk = vec![0u8; EdMl44Test::SECRET_KEY_LEN];
-    sign_deterministic::<EdMl44Test>(&sk, b"m", b"", b"n", &mut sig).expect("sign");
+    sign_deterministic::<EdMl44Test>(
+        &signing_key::fixed::<EdMl44Test>(&sk),
+        b"m",
+        b"",
+        b"n",
+        &mut sig,
+    )
+    .expect("sign");
     assert_eq!(sig.len(), 2484);
     assert_eq!(EdMl44Test::SPLIT, 64);
 }
@@ -111,7 +130,14 @@ fn hedged_signatures_verify() {
     keypair_from_seed::<HashEdMl44>(&[3u8; 32], &mut sk, &mut pk).expect("keypair");
     let mut sig = vec![0u8; HashEdMl44::SIGNATURE_LEN];
     let mut rng = CountingRng(1);
-    sign::<HashEdMl44>(&sk, b"hello", b"", &mut rng, &mut sig).expect("sign");
+    sign::<HashEdMl44>(
+        &signing_key::fixed::<HashEdMl44>(&sk),
+        b"hello",
+        b"",
+        &mut rng,
+        &mut sig,
+    )
+    .expect("sign");
     assert!(verify::<HashEdMl44>(&pk, b"hello", b"", &sig));
 }
 
@@ -202,13 +228,26 @@ fn without_alloc_an_oversized_message_reports_the_ceiling() {
 
     // 1 prefix + 26 label + 1 length byte + 0 ctx + 484 msg = 512 exactly.
     let at_ceiling = vec![0xa5u8; 484];
-    sign_deterministic::<HashEdMl44>(&sk, &at_ceiling, b"", b"n", &mut sig)
-        .expect("484 bytes is the largest message that fits");
+    sign_deterministic::<HashEdMl44>(
+        &signing_key::fixed::<HashEdMl44>(&sk),
+        &at_ceiling,
+        b"",
+        b"n",
+        &mut sig,
+    )
+    .expect("484 bytes is the largest message that fits");
     assert!(verify::<HashEdMl44>(&pk, &at_ceiling, b"", &sig));
 
     let over = vec![0xa5u8; 1024];
     assert_eq!(
-        sign_deterministic::<HashEdMl44>(&sk, &over, b"", b"n", &mut sig).unwrap_err(),
+        sign_deterministic::<HashEdMl44>(
+            &signing_key::fixed::<HashEdMl44>(&sk),
+            &over,
+            b"",
+            b"n",
+            &mut sig
+        )
+        .unwrap_err(),
         Error::OutputBufferTooSmall {
             needed: 1 + 26 + 1 + 1024,
             actual: 512,
@@ -239,8 +278,22 @@ fn the_suite_label_reaches_the_classical_component() {
     keypair_from_seed::<HashEdMl44>(&[7u8; 32], &mut sk, &mut pk).expect("keypair");
     let mut ed_ml44 = vec![0u8; HashEdMl44::SIGNATURE_LEN];
     let mut sr_ml44 = vec![0u8; HashSrMl44::SIGNATURE_LEN];
-    sign_deterministic::<HashEdMl44>(&sk, b"m", b"", b"n", &mut ed_ml44).expect("ed_ml44");
-    sign_deterministic::<HashSrMl44>(&sk, b"m", b"", b"n", &mut sr_ml44).expect("sr_ml44");
+    sign_deterministic::<HashEdMl44>(
+        &signing_key::fixed::<HashEdMl44>(&sk),
+        b"m",
+        b"",
+        b"n",
+        &mut ed_ml44,
+    )
+    .expect("ed_ml44");
+    sign_deterministic::<HashSrMl44>(
+        &signing_key::fixed::<HashSrMl44>(&sk),
+        b"m",
+        b"",
+        b"n",
+        &mut sr_ml44,
+    )
+    .expect("sr_ml44");
     assert_ne!(ed_ml44[..HashEdMl44::SPLIT], sr_ml44[..HashSrMl44::SPLIT]);
 }
 
@@ -268,11 +321,25 @@ fn keypair_from_seed_rejects_wrong_length_buffers() {
 fn signing_rejects_wrong_length_buffers() {
     let sk = vec![0u8; HashEdMl44::SECRET_KEY_LEN];
     let mut sig = vec![0u8; HashEdMl44::SIGNATURE_LEN];
-    assert!(sign_deterministic::<HashEdMl44>(&sk[1..], b"m", b"", b"n", &mut sig).is_err());
-    assert!(sign_deterministic::<HashEdMl44>(&sk, b"m", b"", b"n", &mut sig[1..]).is_err());
+    let mut scratch = vec![0u8; HashEdMl44::PUBLIC_KEY_LEN];
+    assert!(signing_key_from_secret::<HashEdMl44>(&sk[1..], &mut scratch).is_err());
+    assert!(sign_deterministic::<HashEdMl44>(
+        &signing_key::fixed::<HashEdMl44>(&sk),
+        b"m",
+        b"",
+        b"n",
+        &mut sig[1..]
+    )
+    .is_err());
     let long_ctx = vec![0u8; 256];
     assert_eq!(
-        sign_deterministic::<HashEdMl44>(&sk, b"m", &long_ctx, b"n", &mut sig),
+        sign_deterministic::<HashEdMl44>(
+            &signing_key::fixed::<HashEdMl44>(&sk),
+            b"m",
+            &long_ctx,
+            b"n",
+            &mut sig
+        ),
         Err(Error::ContextTooLong)
     );
 }
@@ -293,7 +360,7 @@ fn sig_out_accepts_exact_or_larger_and_rejects_shorter() {
         // the wrong argument name misleads a caller into resizing `sk`.
         let mut short = vec![0u8; S::SIGNATURE_LEN - 1];
         assert_eq!(
-            sign_deterministic::<S>(&sk, b"m", b"", b"n", &mut short),
+            sign_deterministic::<S>(&signing_key::fixed::<S>(&sk), b"m", b"", b"n", &mut short),
             Err(Error::OutputBufferTooSmall {
                 needed: S::SIGNATURE_LEN,
                 actual: S::SIGNATURE_LEN - 1,
@@ -301,7 +368,13 @@ fn sig_out_accepts_exact_or_larger_and_rejects_shorter() {
         );
         let mut rng = CountingRng(1);
         assert_eq!(
-            sign::<S>(&sk, b"m", b"", &mut rng, &mut short),
+            sign::<S>(
+                &signing_key::fixed::<S>(&sk),
+                b"m",
+                b"",
+                &mut rng,
+                &mut short
+            ),
             Err(Error::OutputBufferTooSmall {
                 needed: S::SIGNATURE_LEN,
                 actual: S::SIGNATURE_LEN - 1,
@@ -310,13 +383,21 @@ fn sig_out_accepts_exact_or_larger_and_rejects_shorter() {
 
         // Exact: succeeds.
         let mut exact = vec![0u8; S::SIGNATURE_LEN];
-        sign_deterministic::<S>(&sk, b"m", b"", b"n", &mut exact).expect("exact-size sig_out");
+        sign_deterministic::<S>(&signing_key::fixed::<S>(&sk), b"m", b"", b"n", &mut exact)
+            .expect("exact-size sig_out");
         assert!(verify::<S>(&pk, b"m", b"", &exact));
 
         // Larger: succeeds too, and only the first `SIGNATURE_LEN` bytes are
         // the real signature -- the tail is left as the caller supplied it.
         let mut oversized = vec![0xffu8; S::SIGNATURE_LEN + 64];
-        sign_deterministic::<S>(&sk, b"m", b"", b"n", &mut oversized).expect("oversized sig_out");
+        sign_deterministic::<S>(
+            &signing_key::fixed::<S>(&sk),
+            b"m",
+            b"",
+            b"n",
+            &mut oversized,
+        )
+        .expect("oversized sig_out");
         assert_eq!(
             oversized[..S::SIGNATURE_LEN],
             exact[..],

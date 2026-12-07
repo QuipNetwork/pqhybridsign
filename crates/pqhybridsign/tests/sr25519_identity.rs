@@ -5,8 +5,10 @@
 use curve25519_dalek::constants::RISTRETTO_BASEPOINT_COMPRESSED;
 use pqhybridsign::{
     classical::Sr25519,
-    component::ClassicalScheme,
+    component::{ClassicalScheme, PqScheme},
     composite, composite_delta,
+    encoding_delta::{self, DeltaSig},
+    message,
     suite::{DeltaSuite, Suite},
     SrFn512, SrMl44,
 };
@@ -79,12 +81,26 @@ fn fixed_and_delta_suites_reject_identity_with_a_valid_pq_signature() {
     let mut pk = vec![0; SrMl44::PUBLIC_KEY_LEN];
     composite::keypair_from_seed::<SrMl44>(&[42; 32], &mut sk, &mut pk).unwrap();
     let mut sig = vec![0; SrMl44::SIGNATURE_LEN];
-    composite::sign_deterministic::<SrMl44>(&sk, b"message", b"context", b"nonce", &mut sig)
+    let mut scratch = vec![0; SrMl44::PUBLIC_KEY_LEN];
+    let key = composite::signing_key::<SrMl44>(&sk, &pk, &mut scratch).unwrap();
+    composite::sign_deterministic::<SrMl44>(&key, b"message", b"context", b"nonce", &mut sig)
         .unwrap();
     assert!(composite::verify::<SrMl44>(
         &pk, b"message", b"context", &sig
     ));
     pk[..32].fill(0);
+    // `M'` commits to the whole key, so the PQ half is re-signed for the
+    // identity key. It stays valid, and only the classical key check can
+    // reject the composite.
+    let commitment = message::public_key_commitment(SrMl44::LABEL, &pk);
+    let m = message::m_prime(SrMl44::LABEL, &commitment, b"context", b"message").unwrap();
+    <<SrMl44 as Suite>::Pq as PqScheme>::sign_deterministic(&sk[64..], &m, b"", &mut sig[64..])
+        .unwrap();
+    assert!(bool::from(<<SrMl44 as Suite>::Pq as PqScheme>::verify(
+        &pk[32..],
+        &m,
+        &sig[64..]
+    )));
     for forged in identity_forgeries() {
         sig[..64].copy_from_slice(&forged); // Preserve the valid PQ half.
         assert!(!composite::verify::<SrMl44>(
@@ -96,8 +112,10 @@ fn fixed_and_delta_suites_reject_identity_with_a_valid_pq_signature() {
     let mut pk = vec![0; <SrFn512 as DeltaSuite>::PUBLIC_KEY_LEN];
     composite_delta::keypair_from_seed::<SrFn512>(&[42; 32], &mut sk, &mut pk).unwrap();
     let mut sig = vec![0; SrFn512::MAX_SIGNATURE_LEN];
+    let mut scratch = vec![0; <SrFn512 as DeltaSuite>::PUBLIC_KEY_LEN];
+    let key = composite_delta::signing_key::<SrFn512>(&sk, &pk, &mut scratch).unwrap();
     let len = composite_delta::sign_deterministic::<SrFn512>(
-        &sk, b"message", b"context", b"nonce", &mut sig,
+        &key, b"message", b"context", b"nonce", &mut sig,
     )
     .unwrap();
     sig.truncate(len);
@@ -105,6 +123,23 @@ fn fixed_and_delta_suites_reject_identity_with_a_valid_pq_signature() {
         &pk, b"message", b"context", &sig
     ));
     pk[..32].fill(0);
+    // As above, the PQ half is re-signed for the identity key.
+    let commitment = message::public_key_commitment(SrFn512::LABEL, &pk);
+    let m = message::m_prime(SrFn512::LABEL, &commitment, b"context", b"message").unwrap();
+    let mut pq = vec![0; <<SrFn512 as DeltaSuite>::Pq as PqScheme>::SIGNATURE_LEN];
+    <<SrFn512 as DeltaSuite>::Pq as PqScheme>::sign_deterministic(&sk[64..], &m, b"", &mut pq)
+        .unwrap();
+    assert!(bool::from(
+        <<SrFn512 as DeltaSuite>::Pq as PqScheme>::verify(&pk[32..], &m, &pq)
+    ));
+    let mut sig = encoding_delta::encode_delta(
+        &DeltaSig {
+            classical: &sig[..64].try_into().unwrap(),
+            pq: &pq,
+        },
+        SrFn512::MIN_PQ_SIG_LEN,
+    )
+    .unwrap();
     for forged in identity_forgeries() {
         sig[..64].copy_from_slice(&forged);
         assert!(!composite_delta::verify::<SrFn512>(

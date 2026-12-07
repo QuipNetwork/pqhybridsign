@@ -383,11 +383,11 @@ test-debug:
     - cargo test --locked -p pqhybridsign --features vrf 2>&1 | tee target/junit/debug-vrf.log
     - |
       set -euo pipefail
-      vectors=crates/pqhybridsign/tests/vectors/v2
+      vectors=crates/pqhybridsign/tests/vectors
       log=$(mktemp)
       trap 'rm -f "$log"' EXIT
       cargo test --locked -p pqhybridsign --test generate_vectors -- \
-        --ignored --exact generate_v2_lattice_vectors --nocapture 2>&1 | tee "$log"
+        --ignored --exact generate_lattice_vectors --nocapture 2>&1 | tee "$log"
       # Cargo also succeeds when the filter matches zero tests.
       for suite in h1 h2 h3 h4; do
         grep -Fx "wrote $PWD/$vectors/$suite.json" "$log"
@@ -582,7 +582,7 @@ regenerate-fixtures:
         exit 1
       fi
 
-regenerate-v2-stateful-vectors:
+regenerate-stateful-vectors:
   extends: regenerate-fixtures
   script:
     - |
@@ -590,9 +590,9 @@ regenerate-v2-stateful-vectors:
       generated=$(mktemp -d)
       trap 'rm -rf "$generated"' EXIT
       PQHS_VECTOR_OUT_DIR="$generated" cargo test --locked -p pqhybridsign --release \
-        --no-default-features --features "$PROFILE" --test stateful_v2_vectors \
+        --no-default-features --features "$PROFILE" --test golden_stateful \
         -- --ignored --test-threads=2
-      expected="crates/pqhybridsign/tests/vectors/v2/shrincs-${PROFILE#profile-}"
+      expected="crates/pqhybridsign/tests/vectors/shrincs-${PROFILE#profile-}"
       for file in h5.json h6.json; do
         cmp "$expected/$file" "$generated/$file"
       done

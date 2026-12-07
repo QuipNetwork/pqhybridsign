@@ -59,7 +59,10 @@ use pqhybridsign::stateful::{
     StatefulHybridSignatureScheme, StatefulSignError,
 };
 use pqhybridsign::{
-    component::PqStatefulScheme, error::Error, message::m_prime, suite::StatefulSuite,
+    component::PqStatefulScheme,
+    error::Error,
+    message::{m_prime, public_key_commitment},
+    suite::StatefulSuite,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -169,10 +172,11 @@ fn pq_body(sig: &[u8], max_signatures: u32) -> &[u8] {
     }
 }
 
-/// `M'` for EdSh, the message both component verifiers actually see
-/// (specification section 7.1).
-fn bound_message(ctx: &[u8], msg: &[u8]) -> Vec<u8> {
-    m_prime(EdSh::LABEL, ctx, msg).expect("M' fits")
+/// `M'` for EdSh under `pk`, the message both component verifiers actually
+/// see (specification section 7.1).
+fn bound_message(pk: &PublicKey<EdSh>, ctx: &[u8], msg: &[u8]) -> Vec<u8> {
+    let commitment = public_key_commitment(EdSh::LABEL, pk.as_ref());
+    m_prime(EdSh::LABEL, &commitment, ctx, msg).expect("M' fits")
 }
 
 // ---------------------------------------------------------------------
@@ -825,7 +829,7 @@ fn keygen_from_the_same_seed_is_byte_identical_and_resets_the_counter() {
 fn any_single_byte_flip_in_the_bundle_fails_verification() {
     let fixture = fixture();
     let vk = fixture.public_key.pq_verify_key();
-    let bound = bound_message(FIXTURE_CTX, FIXTURE_MESSAGES[0]);
+    let bound = bound_message(&fixture.public_key, FIXTURE_CTX, FIXTURE_MESSAGES[0]);
     let body = pq_body(&fixture.signatures[0], FIXTURE_MAX);
 
     assert!(
