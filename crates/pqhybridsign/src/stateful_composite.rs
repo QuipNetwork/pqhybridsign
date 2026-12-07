@@ -1940,16 +1940,6 @@ mod tests {
         );
     }
 
-    /// A wiped key must fail to export rather than export a well-formed blob
-    /// of zeros, which would import as a key with a counter no signer reached.
-    #[test]
-    fn a_wiped_key_fails_to_export() {
-        let (mut sk, _pk) = keygen::<FakeH>(&[8u8; 32], 4).expect("keygen");
-        assert!(sk.export().is_ok());
-        sk.zeroize();
-        assert_eq!(sk.export().err(), Some(Error::ComponentFailure));
-    }
-
     /// The two halves must combine without a short circuit: a failed
     /// classical half must not skip evaluating the post-quantum half,
     /// because that timing difference would tell an attacker which

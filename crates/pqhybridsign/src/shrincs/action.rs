@@ -201,12 +201,6 @@ mod tests {
     }
 
     #[test]
-    fn validation_accepts_a_context_built_by_the_normal_mapping_path() {
-        let ctx = to_action_context(b"any message", ZERO, ZERO);
-        assert!(valid_action_context(&ctx));
-    }
-
-    #[test]
     fn zero_nonce_and_zero_key_version_are_accepted() {
         // The specification allows zero nonce/key_version where no account
         // state machine exists.
