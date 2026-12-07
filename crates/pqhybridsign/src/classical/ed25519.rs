@@ -199,7 +199,6 @@ fn raw_sign(sk: &[u8], msg: &[u8], sig_out: &mut [u8]) -> Result<()> {
 #[cfg(feature = "vrf")]
 mod vrf_impl {
     use super::{check_len, Ed25519, Error, Result};
-    use crate::classical::Wiped;
     use crate::component::ClassicalScheme;
     use crate::secret_sha512::SecretSha512;
     use crate::vrf::{ClassicalVrf, PRE_OUTPUT_LEN};
@@ -209,7 +208,7 @@ mod vrf_impl {
     use hkdf::Hkdf;
     use sha2::{Digest, Sha512};
     use subtle::{Choice, ConstantTimeEq};
-    use zeroize::Zeroize;
+    use zeroize::{Zeroize, Zeroizing};
 
     /// RFC 9381 section 5.5, `suite_string` for ECVRF-EDWARDS25519-SHA512-TAI.
     const SUITE_STRING: u8 = 0x03;
@@ -412,7 +411,7 @@ mod vrf_impl {
 
         let mut seed = [0u8; 32];
         seed.copy_from_slice(&sk[..32]);
-        let secret = Wiped(expand_secret(&seed));
+        let secret = Zeroizing::new(expand_secret(&seed));
         seed.zeroize();
 
         // `Y` is recomputed rather than read from the second half of `sk`, the
@@ -420,19 +419,19 @@ mod vrf_impl {
         // `H` and `c`, so a secret key whose two halves disagree would emit a
         // proof that verifies under neither of them; recomputing removes that
         // failure mode instead of documenting it.
-        let y_point = EdwardsPoint::mul_base(&secret.0.x);
+        let y_point = EdwardsPoint::mul_base(&secret.x);
         let y_string = y_point.compress().to_bytes();
 
         let h_point = encode_to_curve(&y_string, alpha).ok_or(Error::ComponentFailure)?;
         let h_string = h_point.compress().to_bytes();
-        let gamma = h_point * secret.0.x;
+        let gamma = h_point * secret.x;
 
-        let k = Wiped(nonce(&secret.0.prefix, &h_string));
-        let u_point = EdwardsPoint::mul_base(&k.0);
-        let v_point = h_point * k.0;
+        let k = Zeroizing::new(nonce(&secret.prefix, &h_string));
+        let u_point = EdwardsPoint::mul_base(&k);
+        let v_point = h_point * *k;
 
         let c = challenge([&y_point, &h_point, &gamma, &u_point, &v_point]);
-        let s = k.0 + challenge_scalar(&c) * secret.0.x;
+        let s = *k + challenge_scalar(&c) * secret.x;
 
         pre_output_out.copy_from_slice(&gamma.compress().to_bytes());
         proof_out[..C_LEN].copy_from_slice(&c);
