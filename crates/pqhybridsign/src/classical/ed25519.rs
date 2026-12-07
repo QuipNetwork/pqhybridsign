@@ -6,7 +6,7 @@ use crate::{
 use curve25519_dalek::edwards::CompressedEdwardsY;
 use ed25519_zebra::{SigningKey, VerificationKey};
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 /// Ed25519 classical component of suites EdMl44, EdFn512, EdSh.
 ///
@@ -44,11 +44,10 @@ impl ClassicalScheme for Ed25519 {
     fn derive(seed: &[u8; 32], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()> {
         check_len(sk_out, Self::SECRET_KEY_LEN)?;
         check_len(pk_out, Self::PUBLIC_KEY_LEN)?;
-        let mut signing = SigningKey::from(*seed);
-        let public: [u8; 32] = VerificationKey::from(&signing).into();
         // `SigningKey` is `Copy`, so it has no drop glue and its copy of the
         // seed would otherwise stay on the stack.
-        signing.zeroize();
+        let signing = Zeroizing::new(SigningKey::from(*seed));
+        let public: [u8; 32] = VerificationKey::from(&*signing).into();
         sk_out[..32].copy_from_slice(seed);
         sk_out[32..].copy_from_slice(&public);
         pk_out.copy_from_slice(&public);
@@ -117,13 +116,10 @@ fn check_len(buf: &[u8], want: usize) -> Result<()> {
 fn raw_sign(sk: &[u8], msg: &[u8], sig_out: &mut [u8]) -> Result<()> {
     check_len(sk, 64)?;
     check_len(sig_out, 64)?;
-    let mut seed = [0u8; 32];
-    seed.copy_from_slice(&sk[..32]);
-    let mut signing = SigningKey::from(seed);
-    seed.zeroize();
+    let seed: &[u8; 32] = sk[..32].try_into().map_err(|_| Error::ComponentFailure)?;
+    // `SigningKey` is `Copy`, so it has no drop glue of its own.
+    let signing = Zeroizing::new(SigningKey::from(*seed));
     let sig: [u8; 64] = signing.sign(msg).into();
-    // `SigningKey` is `Copy`, so it has no drop glue: wipe it explicitly.
-    signing.zeroize();
     sig_out.copy_from_slice(&sig);
     Ok(())
 }

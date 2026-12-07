@@ -31,7 +31,7 @@ use hmac::{digest::KeyInit, Hmac, Mac};
 use schnorrkel::{derive::ChainCode, ExpansionMode, MiniSecretKey};
 use sha2::Sha256;
 use unicode_normalization::UnicodeNormalization;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 /// BLAKE2b with a 32-byte output, Substrate's `blake2_256`.
 type Blake2b256 = Blake2b<U32>;
@@ -167,13 +167,18 @@ pub fn substrate_sr25519_seed(
     let codes = chain_codes(path)?;
     let mut seed = mini_secret(mnemonic, password)?;
     for code in &codes {
-        let mut mini = MiniSecretKey::from_bytes(&seed[..]).map_err(|_| Error::ComponentFailure)?;
-        let mut secret = mini.expand(ExpansionMode::Ed25519);
-        mini.zeroize();
-        let (mut child, _) = secret.hard_derive_mini_secret_key(Some(ChainCode(*code)), b"");
-        secret.zeroize();
+        // schnorrkel's `MiniSecretKey` and `SecretKey` have no destructor of
+        // their own.
+        let mini = Zeroizing::new(
+            MiniSecretKey::from_bytes(&seed[..]).map_err(|_| Error::ComponentFailure)?,
+        );
+        let secret = Zeroizing::new(mini.expand(ExpansionMode::Ed25519));
+        let child = Zeroizing::new(
+            secret
+                .hard_derive_mini_secret_key(Some(ChainCode(*code)), b"")
+                .0,
+        );
         seed.copy_from_slice(child.as_bytes());
-        child.zeroize();
     }
     Ok(seed)
 }
@@ -211,7 +216,11 @@ pub fn substrate_ed25519_seed(
 /// normalized, as in Substrate.
 fn mini_secret(mnemonic: &str, password: &str) -> Result<Zeroizing<[u8; 32]>> {
     let (_, parsed) = parse(mnemonic)?;
-    let (mut entropy, len) = parsed.to_entropy_array();
+    // Assigned straight into the wiping buffer, so no plain local holds the
+    // entropy.
+    let mut entropy = Zeroizing::new([0u8; 33]);
+    let len;
+    (*entropy, len) = parsed.to_entropy_array();
     let mut seed = Zeroizing::new([0u8; 64]);
     pbkdf2_hmac_sha512(
         &entropy[..len],
@@ -219,7 +228,6 @@ fn mini_secret(mnemonic: &str, password: &str) -> Result<Zeroizing<[u8; 32]>> {
         PBKDF2_ROUNDS,
         &mut seed,
     );
-    entropy.zeroize();
     let mut out = Zeroizing::new([0u8; 32]);
     out.copy_from_slice(&seed[..32]);
     Ok(out)

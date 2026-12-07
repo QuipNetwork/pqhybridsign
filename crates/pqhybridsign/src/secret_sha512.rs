@@ -6,6 +6,8 @@
 //! the state in its own stack frame, which this crate cannot reach.
 
 use sha2::{compress512, digest::generic_array::GenericArray};
+#[cfg(feature = "mnemonic")]
+use zeroize::Zeroizing;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const IV: [u64; 8] = [
@@ -43,6 +45,8 @@ impl SecretSha512 {
             &mut self.state,
             core::slice::from_ref(GenericArray::from_slice(&self.buffer)),
         );
+        // Wiped now, not at drop: the hasher lives on, and `finalize_into`
+        // pads on the assumption that unused buffer bytes are zero.
         self.buffer.zeroize();
         self.used = 0;
     }
@@ -74,6 +78,8 @@ impl SecretSha512 {
         for (chunk, word) in out.as_chunks_mut::<8>().0.iter_mut().zip(self.state.iter()) {
             chunk.copy_from_slice(&word.to_be_bytes());
         }
+        // The hasher is borrowed, so its drop may be far off: wipe the
+        // chaining state as soon as the digest is out.
         self.zeroize();
     }
 }
@@ -93,28 +99,26 @@ pub(crate) struct SecretHmacSha512 {
 #[cfg(feature = "mnemonic")]
 impl SecretHmacSha512 {
     pub(crate) fn new(key: &[u8]) -> Self {
-        let mut block = [0u8; 128];
+        let mut block = Zeroizing::new([0u8; 128]);
         if key.len() > block.len() {
             let mut h = SecretSha512::new();
             h.update(key);
-            let mut digest = [0u8; 64];
+            let mut digest = Zeroizing::new([0u8; 64]);
             h.finalize_into(&mut digest);
-            block[..64].copy_from_slice(&digest);
-            digest.zeroize();
+            block[..64].copy_from_slice(&*digest);
         } else {
             block[..key.len()].copy_from_slice(key);
         }
         let mut inner = SecretSha512::new();
         let mut outer = SecretSha512::new();
-        for b in &mut block {
+        for b in block.iter_mut() {
             *b ^= 0x36;
         }
-        inner.update(&block);
-        for b in &mut block {
+        inner.update(&*block);
+        for b in block.iter_mut() {
             *b ^= 0x36 ^ 0x5c;
         }
-        outer.update(&block);
-        block.zeroize();
+        outer.update(&*block);
         Self { inner, outer }
     }
 
@@ -125,10 +129,9 @@ impl SecretHmacSha512 {
     /// Writes the MAC to `out` and wipes both states. As with
     /// [`SecretSha512::finalize_into`], the value must not be used again.
     pub(crate) fn finalize_into(&mut self, out: &mut [u8; 64]) {
-        let mut inner_digest = [0u8; 64];
+        let mut inner_digest = Zeroizing::new([0u8; 64]);
         self.inner.finalize_into(&mut inner_digest);
-        self.outer.update(&inner_digest);
-        inner_digest.zeroize();
+        self.outer.update(&*inner_digest);
         self.outer.finalize_into(out);
     }
 }
@@ -140,23 +143,22 @@ impl SecretHmacSha512 {
 #[cfg(feature = "mnemonic")]
 pub(crate) fn pbkdf2_hmac_sha512(password: &[u8], salt: &[&[u8]], rounds: u32, out: &mut [u8; 64]) {
     let keyed = SecretHmacSha512::new(password);
-    let mut u = [0u8; 64];
+    let mut u = Zeroizing::new([0u8; 64]);
     let mut mac = keyed.clone();
     for part in salt {
         mac.update(part);
     }
     mac.update(&1u32.to_be_bytes());
     mac.finalize_into(&mut u);
-    out.copy_from_slice(&u);
+    out.copy_from_slice(&*u);
     for _ in 1..rounds {
         let mut mac = keyed.clone();
-        mac.update(&u);
+        mac.update(&*u);
         mac.finalize_into(&mut u);
-        for (o, x) in out.iter_mut().zip(&u) {
+        for (o, x) in out.iter_mut().zip(u.iter()) {
             *o ^= x;
         }
     }
-    u.zeroize();
 }
 
 #[cfg(test)]

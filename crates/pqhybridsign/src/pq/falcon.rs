@@ -11,7 +11,7 @@ use fn_dsa::{
     FN_DSA_LOGN_512, HASH_ID_RAW,
 };
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 /// FN-DSA-512 post-quantum component (Falcon), `fn-dsa` crate 0.4.0.
 ///
@@ -66,21 +66,17 @@ impl PqScheme for Falcon512 {
         rng: &mut impl rand_core::CryptoRngCore,
         sig_out: &mut [u8],
     ) -> Result<()> {
-        let mut seed = [0u8; 32];
-        rng.fill_bytes(&mut seed);
-        let result = sign_with_seed(sk, msg, &seed, sig_out);
-        seed.zeroize();
-        result
+        let mut seed = Zeroizing::new([0u8; 32]);
+        rng.fill_bytes(&mut *seed);
+        sign_with_seed(sk, msg, &seed, sig_out)
     }
 
     /// See `nonce_seed` for the seed construction: the same length-prefixed
     /// layout `Sr25519` uses, with a domain constant distinct to this
     /// component.
     fn sign_deterministic(sk: &[u8], msg: &[u8], nonce: &[u8], sig_out: &mut [u8]) -> Result<()> {
-        let mut seed = nonce_seed(sk, nonce, msg);
-        let result = sign_with_seed(sk, msg, &seed, sig_out);
-        seed.zeroize();
-        result
+        let seed = nonce_seed(sk, nonce, msg);
+        sign_with_seed(sk, msg, &seed, sig_out)
     }
 
     fn verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Choice {
@@ -122,7 +118,7 @@ fn check_len(buf: &[u8], want: usize) -> Result<()> {
 /// 4 bytes on a 32-bit target and 8 on a 64-bit one, and a nonce seed
 /// that depended on the pointer width of the machine that computed it
 /// would not survive being written down.
-fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> [u8; 32] {
+fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> Zeroizing<[u8; 32]> {
     let mut hasher = SecretSha512::new();
     hasher.update(NONCE_SEED_DOMAIN);
     hasher.update(&(sk.len() as u64).to_be_bytes());
@@ -131,11 +127,10 @@ fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> [u8; 32] {
     hasher.update(nonce);
     hasher.update(&(msg.len() as u64).to_be_bytes());
     hasher.update(msg);
-    let mut digest = [0u8; 64];
+    let mut digest = Zeroizing::new([0u8; 64]);
     hasher.finalize_into(&mut digest);
-    let mut seed = [0u8; 32];
+    let mut seed = Zeroizing::new([0u8; 32]);
     seed.copy_from_slice(&digest[..32]);
-    digest.zeroize();
     seed
 }
 
