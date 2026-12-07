@@ -236,31 +236,44 @@ on the leaf index and is only bounded at run time by
 Both components bind the same application message through `M'`:
 
 ```
-M' = Prefix(0x01) || Label || len(ctx) || ctx || M
+C  = SHA-256("pqhybridsign/composite-public-key/v2\0" ||
+             u64be(len(Label)) || Label || u64be(len(PK)) || PK)
+M' = Prefix(0x02) || Label || C || len(ctx) || ctx || M
 ```
 
 `Label` means the full null-terminated registry value. The same definition
 applies inside the HKDF `info` string. See Finding 2.
 
+`PK` is the complete composite public key, classical half first. For EdSh and
+SrSh, `PK` is the verify form, with the full 164-byte SHRINCS bundle. `C`
+binds both component signatures to one composite identity, so a classical
+signature from one key and a post-quantum signature from another do not
+verify together. The domain string of `C` is a fixed byte string. The `v2`
+in it is not a version selector.
+
+A signer derives both public halves from the secret key. For EdSh and SrSh it
+compares the result with the cached verify key, and refuses a mismatch before
+it spends a leaf or any stateless budget. Lattice signing takes a
+`SigningKey`, which `composite::signing_key` and
+`composite::signing_key_from_secret` build after the same check.
+
 For EdSh and SrSh the classical component signs `M'`. The SHRINCS component signs
 a canonical action hash built from `M'`, where `payload_hash = keccak256(M')`.
 Section 7.1 of the specification defines that mapping.
 
-`M'` does not name the public key, so a classical signature from one key and
-a post-quantum signature from another verify together under a composite key
-that neither signer made. Version 2 binds the full composite public key `PK`:
+The hybrid VRF binds the same `C`. Its classical VRF input is
 
 ```
-C     = SHA-256("pqhybridsign/composite-public-key/v2\0" ||
-                u64be(len(Label)) || Label || u64be(len(PK)) || PK)
-M'_v2 = Prefix(0x02) || Label || C || len(ctx) || ctx || M
+SHA-256("pqhybridsign/hybrid-vrf-input/v2\0" || u64be(len(Label)) || Label
+        || C || u64be(len(input)) || input)
 ```
 
-For EdSh and SrSh, `PK` is the verify form, with the full 164-byte SHRINCS
-bundle. The v2 signer derives both public halves from the secret key and
-refuses a mismatch with `PK` before it spends a leaf or budget. The signature
-bytes carry no version, so the protocol selects v1 or v2, and a v2 check never
-retries v1. The v2 VRF and rotation transcripts bind the same `C`.
+and every suite evaluates the classical VRF under the domain
+`"pqhybridsign/hybrid-vrf/v2\0"`. A proof verifies under no key except the
+composite key that produced it, and the output changes when either half of
+the key changes. The rotation message `M'_rotation` uses the `M'` layout above
+with `RotationLabel` in place of `Label`, and with `C` computed under the
+ordinary `Label` over the current verify-form key.
 
 ## Encodings
 

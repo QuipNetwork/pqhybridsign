@@ -8,12 +8,39 @@ Reworks the `mnemonic` feature, which is now on by default. A recovery
 phrase derives the classical and the post-quantum half of a key on separate
 paths. The classical half can then be an existing Polkadot, Ledger or
 Talisman account, and it does not expose the post-quantum half.
-Every key from a raw root seed, signature, verification result and wire
-format is unchanged. The version is 0.2.0 because public functions are
-removed, and every version field is 0.2.0.
+Every signature, VRF proof and rotation authorization now binds the full
+composite public key, so none made by an earlier release verifies. Every key
+from a raw root seed is unchanged. The version is 0.2.0 because public
+functions are removed or changed, and every version field is 0.2.0.
 
 ### Changed
 
+- Breaking: every signature, VRF proof and rotation statement binds the full
+  composite public key. `M'` is now `0x02 || Label || C || len(ctx) || ctx ||
+  M`, where `C` commits to the complete public key. See DESIGN.md, "Message
+  binding". A classical half from one key and a post-quantum half from
+  another no longer verify together. Signatures and proofs from earlier
+  releases do not verify, and there is no compatibility mode. Key derivation
+  is unchanged.
+- Lattice signing and VRF evaluation take a `composite::SigningKey`, built by
+  `composite::signing_key` or `signing_key_from_secret`, or by the
+  `composite_delta` functions of the same names. Each derives both public
+  halves from the secret and refuses a mismatch. EdSh and SrSh signing,
+  `vrf::sign_stateless` and `rotation::sign_rotation` check the secret
+  against its cached verify key before they spend a leaf or budget.
+  `rotation::sign_rotation` also refuses a payload whose current commitment
+  is not the key's. `stateful_composite::SecretKey::validated_public_key`
+  returns the derived key.
+- `ClassicalScheme` and `PqScheme` require `public_key_from_secret`, and
+  `PqStatefulScheme` requires `verify_key_from_secret`.
+- `message::write_m_prime` and `m_prime` take the key commitment from
+  `message::public_key_commitment`, and `message::PREFIX` is `0x02`.
+  `rotation::write_m_prime_rotation` and `m_prime_rotation` take the current
+  verify-form public key. `vrf::bound_input` and `vrf::VRF_DOMAIN` give the
+  bound VRF input and domain.
+- New golden vectors `tests/vectors/h1.json` to `h4.json` and new stateless
+  fixtures replace the old ones. The H5 and H6 vectors move to
+  `tests/vectors/shrincs-<profile>/`, one pair per SHRINCS profile.
 - The 32-byte hybrid seed is now called the root seed, and the 64-byte
   BIP-39 output is the BIP-39 root seed. `MASTER_SEED_LEN` becomes
   `ROOT_SEED_LEN` (32) in the ABI, and C `PQHS_MASTER_SEED_LEN` becomes
@@ -73,21 +100,6 @@ removed, and every version field is 0.2.0.
   `bip39RootSeedFromMnemonic`, `pqSeed`, `ed25519Bip44Seed`,
   `substrateSr25519Seed`, `substrateEd25519Seed` and
   `keygenFromComponentSeeds`.
-- Version 2 signatures, which also bind the full composite public key. See
-  DESIGN.md, "Message binding". Version 1 stays the default.
-  `composite_v2` signs and verifies the lattice suites, and
-  `SecretKey::sign_stateful_v2` and `sign_stateless_v2`, with
-  `verify_stateful_v2` and `verify_stateless_v2`, cover EdSh and SrSh.
-  `vrf_v2` and `rotation::sign_rotation_v2` and `verify_rotation_v2` bind the
-  same key commitment. `message::public_key_commitment_v2` and
-  `write_m_prime_v2` build the transcript.
-- Bindings: `SignatureVersion` in the ABI. C has `pqhs_sign_versioned` and a
-  `_versioned` form of every other sign and verify function, with
-  `PQHS_SIGNATURE_V1`, `PQHS_SIGNATURE_V2` and
-  `PQHS_ERR_INVALID_SIGNATURE_VERSION` (103). Python sign and verify
-  functions take `version="v1"` or `"v2"`. JavaScript has `signVersioned`,
-  `verifyVersioned` and a `Versioned` form of the other sign and verify
-  functions.
 
 ### Dependencies
 
