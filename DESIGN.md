@@ -150,61 +150,29 @@ hides the no-allocator half of the same module from the no-allocator run.
 The `stateful` suites need `std`, because the reference signer needs `std`
 today.
 
-### Ed25519 verification and key admission (QPA-01)
+### Ed25519 public-key admission
 
-Ed25519 public keys MUST decode to a point that is not small-order. The
-identity and points of order 2, 4 or 8 MUST be rejected, including their
-non-canonical encodings. This rule applies to key registration, imports,
-rotation targets and signature verification in EdMl44, EdFn512 and EdSh.
-A hybrid proof of possession does not make a small-order classical key safe:
-its classical signature is publicly constructible without a secret key.
+The ed25519 component rejects a public key that decodes to a point of small
+order, which includes the identity and every non-canonical encoding of such a
+point. Key import, rotation targets, and signature verification all apply this
+check through `ClassicalScheme::public_key_is_valid`. The reason is that a
+small-order key lets anyone construct a valid classical signature without a
+secret key, and that removes the classical half of the hybrid scheme. For
+every other key, verification follows ZIP-215 through `ed25519-zebra`. A
+second verifier of these suites must reject small-order keys. In a consensus
+deployment it must also use the ZIP-215 rules, because a strict RFC 8032
+verifier disagrees on non-canonical encodings and mixed-order keys.
 
-`ClassicalScheme::public_key_is_valid` exposes the component admission rule.
-Ed25519 overrides the default length check with decoding and small-order
-rejection. External registries must call it before trusting a key. Stateful
-public-key constructors and rotation verification enforce the same policy.
-These checks establish key suitability, not the identity of its owner.
+### Sr25519 public-key admission
 
-For admitted keys, verification retains ed25519-zebra's ZIP-215 rules:
-non-canonical encodings of A and R are accepted, s must be canonical, and the
-cofactored equation [8][s]B = [8]R + [8][k]A must hold. Mixed-order keys remain
-accepted. This change does not impose canonical encodings, prime-subgroup
-membership, small-order rejection of R, or the cofactorless equation.
-Implementations MUST agree on the acceptance rules in consensus deployments;
-substituting a strict verifier can still introduce other disagreements.
-
-Key derivation, signing, suite labels and wire formats are unchanged. The
-weak-key rejection is an acceptance change that requires coordinated
-activation in an existing consensus system.
-Tests assert weak-key rejection and honest signature compatibility, and fail
-on regressions. Dependency behavior is not a reason to waive this policy.
-
-### Sr25519 verification and key admission (QPA-02)
-
-Sr25519 public keys MUST decode to a non-identity Ristretto point. The
-identity encodes as 32 zero bytes and MUST be rejected in SrMl44, SrFn512
-and SrSh signature verification, public-key imports and rotation targets.
-Checking only the signature's R is insufficient: with an identity public
-key, both `R = identity, s = 0` and `R = B, s = 1` satisfy the signature
-equation for every message and signing context. A valid PQ signature does
-not restore the missing classical protection.
-
-`Sr25519::public_key_is_valid` exposes the admission rule through
-`ClassicalScheme`. Signature verification, VRF verification and VRF output
-derivation share the same checked parser. Stateful public-key constructors
-and rotation verification enforce this component policy. External registries
-MUST apply it before installing a key, in addition to authorization and
-proof-of-possession checks. For composite keys, check the full key length
-before passing the leading 32-byte classical component to the helper.
-
-Ristretto decoding already enforces canonical encodings; identity is its
-only low-order point. This change adds no signature-R restriction and
-changes no key derivation, signing, suite labels or wire formats. Existing
-consensus deployments must coordinate activation of the stricter acceptance
-rule and preserve historical verification where their protocol requires it.
-
-See the [remediation record](docs/qpa-02-remediation.md) for validation and
-the SDK key-admission trace.
+The sr25519 component rejects a public key that decodes to the Ristretto
+identity, whose encoding is 32 zero bytes. The secret scalar of that key is
+zero, so `R = B` with `s = 1` verifies for every message, and a check on `R`
+alone does not stop the forgery. Ristretto decoding rejects non-canonical
+encodings, and the identity is its only point of small order. Key import,
+rotation targets, signature verification, and the verifiable random function
+apply this rule. A second verifier of these suites must also reject the
+identity key.
 
 ### Component traits
 

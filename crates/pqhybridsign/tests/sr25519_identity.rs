@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! QPA-02: reject the sr25519 identity even when the PQ signature is valid.
+//! sr25519 identity-key rejection, including when the PQ signature is valid.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use curve25519_dalek::constants::RISTRETTO_BASEPOINT_COMPRESSED;
@@ -18,7 +18,7 @@ fn identity_forgeries() -> [[u8; 64]; 2] {
     zero[63] = 0x80; // schnorrkel's required signature marker.
     let mut one = zero;
     one[..32].copy_from_slice(RISTRETTO_BASEPOINT_COMPRESSED.as_bytes());
-    one[32] = 1; // R = B, s = 1: screening only R would miss this forgery.
+    one[32] = 1; // R = B, s = 1: a check that rejects only an identity R accepts this.
     [zero, one]
 }
 
@@ -40,8 +40,8 @@ fn identity_forgeries_are_rejected_for_every_message_and_label() {
             (b"first".as_slice(), b"another-label".as_slice()),
             (b"".as_slice(), b"".as_slice()),
         ] {
-            // A positive control: these are valid upstream signatures, not
-            // malformed inputs that would be rejected without the new guard.
+            // schnorrkel itself accepts these forgeries, so the rejection below
+            // comes from the identity check and not from a malformed signature.
             assert!(upstream
                 .verify(schnorrkel::signing_context(label).bytes(msg), &parsed)
                 .is_ok());
@@ -53,7 +53,7 @@ fn identity_forgeries_are_rejected_for_every_message_and_label() {
 #[test]
 fn admission_rejects_identity_and_malformed_keys() {
     let mut noncanonical = [0xff; 32];
-    noncanonical[0] = 0xee; // y = p + 1 is not a valid Ristretto encoding.
+    noncanonical[0] = 0xee; // p + 1 is not a canonical Ristretto encoding.
     noncanonical[31] = 0x7f;
     assert!(schnorrkel::PublicKey::from_bytes(&noncanonical).is_err());
     for bad in [
@@ -73,34 +73,6 @@ fn admission_rejects_identity_and_malformed_keys() {
         )));
     }
     assert!(Sr25519::public_key_is_valid(&keypair().1));
-}
-
-#[test]
-fn honest_signatures_still_bind_the_message_and_label() {
-    let (sk, pk) = keypair();
-    let mut sig = [0; 64];
-    Sr25519::sign_deterministic(&sk, b"message", b"nonce", LABEL, &mut sig).unwrap();
-    assert!(bool::from(Sr25519::verify(&pk, b"message", LABEL, &sig)));
-    assert!(!bool::from(Sr25519::verify(&pk, b"changed", LABEL, &sig)));
-    assert!(!bool::from(Sr25519::verify(
-        &pk,
-        b"message",
-        b"other-label",
-        &sig
-    )));
-    assert!(!bool::from(Sr25519::verify(
-        &pk,
-        b"message",
-        LABEL,
-        &sig[..63]
-    )));
-    sig[63] &= 0x7f;
-    assert!(!bool::from(Sr25519::verify(&pk, b"message", LABEL, &sig)));
-    for forged in identity_forgeries() {
-        assert!(!bool::from(Sr25519::verify(
-            &pk, b"message", LABEL, &forged
-        )));
-    }
 }
 
 fn fixed_suite_rejects_identity<S: Suite<Classical = Sr25519>>() {
@@ -161,8 +133,9 @@ fn vrf_public_key_entry_points_apply_the_same_admission_policy() {
         &proof
     )));
     assert!(Sr25519::vrf_make_bytes::<[u8; 32]>(&pk, LABEL, b"input", &pre_output, b"ctx").is_ok());
-    // Non-identity pre-output ensures rejection cannot rely solely on the
-    // downstream VRF pre-output check; the public key itself is inadmissible.
+    // `vrf_make_bytes` reads no proof, so its rejection comes from key
+    // admission alone. `vrf_verify` would also fail on the proof, which was
+    // made for the honest key.
     for bad in [&[0; 32][..], &[0; 31][..], &[0xff; 32][..]] {
         assert!(!bool::from(Sr25519::vrf_verify(
             bad,

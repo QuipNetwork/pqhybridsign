@@ -10,31 +10,16 @@ use zeroize::Zeroize;
 
 /// Ed25519 classical component of suites EdMl44, EdFn512, EdSh.
 ///
-/// Signing follows RFC 8032. Verification uses [ZIP-215] with an additional
-/// mandatory public-key admission rule: the decoded public key must not have
-/// small order (QPA-01). Identity and order-2, order-4 and order-8 keys have no
-/// independent classical security under the cofactored verification equation.
-/// A valid post-quantum signature cannot compensate for that missing factor.
+/// Signing follows RFC 8032. Verification follows [ZIP-215], except that a
+/// public key that decodes to a small-order point is rejected. For such a key
+/// `[8][k]A` is the identity, so a fixed `R` and `s` verify for every message
+/// without a secret key, and the hybrid would rest on its post-quantum half
+/// alone. [`public_key_is_valid`](ClassicalScheme::public_key_is_valid)
+/// applies the same rule at key admission. Keys from [`derive`] and
+/// signatures from [`sign`] are valid under both ZIP-215 and strict RFC 8032.
 ///
-/// [`public_key_is_valid`](ClassicalScheme::public_key_is_valid) applies the
-/// same rule for external key registration and import. It checks length,
-/// decoding and small order, including non-canonical encodings of weak points.
-/// It does not authenticate the key or establish possession of its secret.
-///
-/// For admitted keys, ZIP-215's remaining rules are unchanged: non-canonical
-/// encodings of `A` and `R` and mixed-order public keys remain accepted, `s`
-/// must be canonical, and verification uses `[8][s]B = [8]R + [8][k]A`.
-/// This is not a switch to `ed25519-dalek::verify_strict`.
-///
-/// Derived keys and produced signatures retain their existing bytes. All
-/// implementations of these hybrid suites must reject small-order public
-/// keys. Deployments upgrading an existing consensus system must coordinate
-/// activation of this stricter acceptance rule and account for historical
-/// verification.
-///
-/// `tests/ed25519_strict.rs` pins rejection of weak keys and continued
-/// acceptance of honestly generated signatures with hard-failing assertions.
-///
+/// [`derive`]: ClassicalScheme::derive
+/// [`sign`]: ClassicalScheme::sign
 /// [ZIP-215]: https://zips.z.cash/zip-0215
 #[derive(Clone, Copy, Debug)]
 pub struct Ed25519;
@@ -202,10 +187,8 @@ fn raw_sign(sk: &[u8], msg: &[u8], sig_out: &mut [u8]) -> Result<()> {
 /// Without it the VRF has trial uniqueness but not *full* uniqueness (RFC 9381
 /// section 3.1), meaning a prover holding a chosen, malformed key could show
 /// two different outputs on one input -- and this crate's whole reason to have
-/// a VRF is that exactly one output exists per key and input. The same
-/// low-order structure is what
-/// `tests/ed25519_strict.rs` exercises against the signature path. Both
-/// paths reject small-order public keys.
+/// a VRF is that exactly one output exists per key and input. Signature
+/// verification rejects small-order public keys for the same reason.
 ///
 /// Point decoding is likewise strict, unlike [`ClassicalScheme::verify`]:
 /// `string_to_point` requires the encoding to round-trip through
@@ -833,11 +816,11 @@ mod vrf_impl {
             .is_err());
         }
 
-        /// RFC 8032 section 5.1.3 rejects `y >= p`; ZIP-215 decoding accepts
-        /// it. Signature verification retains that decoding but rejects weak
-        /// public keys separately. The VRF requires canonical encodings.
-        /// `p` itself decodes under a lax decoder to the same small-order
-        /// point as `0`, so it is also inadmissible as a signature public key.
+        /// RFC 8032 section 5.1.3 rejects `y >= p`; ZIP-215, which this
+        /// component's *signature* verifier follows, accepts it. The VRF takes
+        /// the strict rule, so the two honest verifiers of one wire value
+        /// cannot disagree. `p` itself is the smallest such encoding, and it
+        /// decodes under a lax decoder to the same point as `0`.
         #[test]
         fn a_non_canonical_point_encoding_is_rejected() {
             let mut p = [0xffu8; 32];

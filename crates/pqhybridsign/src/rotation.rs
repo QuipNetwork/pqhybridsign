@@ -427,14 +427,12 @@ pub fn sign_rotation<S: StatefulSuite>(
 /// Mirrors `stateful_composite::verify`.
 ///
 /// Returns `None` on any rejection: a bad signature length, a `ctx` over 255
-/// bytes, a `current_commitment` that is not this key's, or a failed gate.
+/// bytes, a `current_commitment` that is not this key's, a failed gate, or a
+/// `next_classical_pk` that fails [`ClassicalScheme::public_key_is_valid`].
 /// Returns `Some(next)` only when both halves verify, with `next` built
 /// directly from `payload`'s already-checked fields -- there is no path that
 /// returns a partially built `NextStoredPublicKey`, and no separate "then
 /// install" step that a caller could invoke without having verified anything.
-/// The replacement classical key must satisfy the component's public-key
-/// admission policy; a valid signature cannot authorize a small-order Ed25519
-/// key or an identity sr25519 key.
 #[cfg(feature = "alloc")]
 pub fn verify_rotation<S: StatefulSuite>(
     current_pk: &stateful_composite::PublicKey<S>,
@@ -1448,10 +1446,10 @@ mod tests {
 
     #[cfg(feature = "alloc")]
     #[test]
-    fn qpa02_valid_authorization_cannot_install_an_identity_sr25519_key() {
+    fn valid_authorization_cannot_install_an_identity_sr25519_key() {
         use crate::classical::Sr25519;
         let (sk, pk) = stateful_composite::keygen::<SrFakeH>(&[42; 32], 1).unwrap();
-        let ctx = b"QPA-02 rotation";
+        let ctx = b"identity key rotation";
         let mut sig = alloc::vec![0; rotation_signature_len::<SrFakeH>()];
         for kind in [RotationKind::FullSwap, RotationKind::StatefulGraft] {
             let mut p = RotationPayload {
@@ -1485,7 +1483,7 @@ mod tests {
 
     #[cfg(feature = "alloc")]
     #[test]
-    fn qpa01_valid_authorization_cannot_install_a_weak_ed25519_key() {
+    fn valid_authorization_cannot_install_a_weak_ed25519_key() {
         use crate::classical::Ed25519;
         use curve25519_dalek::constants::EIGHT_TORSION;
         let (sk, pk) = stateful_composite::keygen::<EdFakeH>(&[42; 32], 1).unwrap();
@@ -1495,7 +1493,7 @@ mod tests {
             next_commitment: [2; 32],
             next_classical_pk: pk.classical().try_into().unwrap(),
         };
-        let ctx = b"QPA-01 rotation";
+        let ctx = b"weak key rotation";
         let mut sig = alloc::vec![0; rotation_signature_len::<EdFakeH>()];
         sign_rotation::<EdFakeH>(&sk, &mut MemoryStore::default(), ctx, &p, &mut sig).unwrap();
         assert!(verify_rotation::<EdFakeH>(&pk, ctx, &p, &sig).is_some());
@@ -1506,8 +1504,8 @@ mod tests {
                 sign_rotation::<EdFakeH>(&sk, &mut MemoryStore::default(), ctx, &p, &mut sig)
                     .unwrap();
                 let m = m_prime_rotation::<EdFakeH>(&p, ctx).unwrap();
-                // Both signatures are valid for the weak replacement key. The
-                // admission rule, not a stale or corrupted signature, rejects it.
+                // Both halves validly sign a payload naming the weak key, so
+                // only the admission rule rejects it.
                 assert!(bool::from(Ed25519::verify(
                     pk.classical(),
                     &m,
