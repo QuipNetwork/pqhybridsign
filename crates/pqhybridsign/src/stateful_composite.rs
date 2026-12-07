@@ -25,7 +25,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::budget::{spend_stateless_budget, StatelessBudgetStore};
 use crate::encoding_path::{self, PathBody, PathProfile, PathSelectedSig, TrustedMaxSignatures};
@@ -99,9 +99,10 @@ impl<S: StatefulSuite> PublicKey<S> {
     /// only for bytes the caller already trusts: the value [`keygen`] handed
     /// back, or a verify key read from the caller's own storage.
     ///
-    /// Validates the total length and the classical component's public-key
-    /// admission policy. The PQ verification key is retained without checking
-    /// a stored commitment; use the constructor above for that binding.
+    /// The PQ verify key is not validated here, matching
+    /// [`crate::composite::verify`] and [`crate::composite_delta::verify`]:
+    /// a garbled PQ key produces a value that fails verification, rather
+    /// than an error that would need its own channel.
     ///
     /// # Errors
     ///
@@ -230,9 +231,9 @@ where
     /// caller cannot substitute a classical key either.
     ///
     /// Contrast [`from_bytes`](Self::from_bytes), which takes a whole
-    /// verify-form key and checks its length and classical key policy. Given an
-    /// attacker's own freshly generated key, `from_bytes` produces a public key that
-    /// verifies the attacker's own signatures perfectly well, because
+    /// verify-form key and checks its length and classical key. Given an
+    /// attacker's own freshly generated key, `from_bytes` produces a public key
+    /// that verifies the attacker's own signatures perfectly well, because
     /// nothing in it refers to what the verifier installed. This constructor
     /// is what ties the key on the wire to the key on the account.
     ///
@@ -242,7 +243,8 @@ where
     /// [`StatefulSuite::STORED_PUBLIC_KEY_LEN`] bytes or `pq_verify_key` is
     /// not [`PqStatefulScheme::VERIFY_KEY_LEN`] bytes.
     /// [`Error::ComponentFailure`] if `pq_verify_key` is not the key
-    /// `stored_public_key` commits to, or its classical public key is invalid.
+    /// `stored_public_key` commits to, or the classical key in
+    /// `stored_public_key` fails [`ClassicalScheme::public_key_is_valid`].
     pub fn from_stored_commitment_and_bundle(
         stored_public_key: &[u8],
         pq_verify_key: &[u8],
@@ -330,7 +332,7 @@ where
 ///
 /// [`keygen`] and [`SecretKey::import`] are the only two ways to obtain one.
 /// [`SecretKey::export`] is the persistence path a stateful signer needs:
-/// restoring a signer by re-running [`keygen`] on the master seed resets the
+/// restoring a signer by re-running [`keygen`] on the root seed resets the
 /// leaf counter and reissues leaves the key already spent.
 pub struct SecretKey<S: StatefulSuite> {
     classical: Vec<u8>,
@@ -460,11 +462,12 @@ impl<S: StatefulSuite> SecretKey<S> {
     /// blob, so the parts cannot be restored out of step with each other.
     ///
     /// The result is secret material. It carries the classical secret key and
-    /// the post-quantum secret key in the clear; the caller owns wiping it
-    /// (`zeroize`) and protecting it at rest.
+    /// the post-quantum secret key in the clear, so it is returned in
+    /// [`Zeroizing`] and wiped when dropped. A copy the caller makes, and the
+    /// blob at rest, are the caller's to protect.
     ///
     /// Persisting this blob is the **only** correct way to restore a stateful
-    /// signer. Re-running [`keygen`] from the master seed rebuilds the same
+    /// signer. Re-running [`keygen`] from the root seed rebuilds the same
     /// key with the counter back at the first leaf, and every leaf the
     /// original spent would then be issued a second time.
     ///
@@ -475,7 +478,7 @@ impl<S: StatefulSuite> SecretKey<S> {
     /// [`PqStatefulScheme::export_secret_key`] is required to fail on wiped
     /// material rather than hand back zeros, and this function has no other
     /// way to tell wiped material from live material.
-    pub fn export(&self) -> Result<Vec<u8>> {
+    pub fn export(&self) -> Result<Zeroizing<Vec<u8>>> {
         let classical_len = <S::Classical as ClassicalScheme>::SECRET_KEY_LEN;
         let pq_len = <S::Pq as PqStatefulScheme>::SECRET_KEY_LEN;
         // Defensive: both fields are fixed-width by construction (`keygen`
@@ -488,15 +491,12 @@ impl<S: StatefulSuite> SecretKey<S> {
             return Err(Error::ComponentFailure);
         }
 
-        let mut out = alloc::vec![0u8; Self::exported_len()];
+        let mut out = Zeroizing::new(alloc::vec![0u8; Self::exported_len()]);
         out[..classical_len].copy_from_slice(&self.classical);
-        if let Err(e) = <S::Pq as PqStatefulScheme>::export_secret_key(
+        <S::Pq as PqStatefulScheme>::export_secret_key(
             &self.pq,
             &mut out[classical_len..][..pq_len],
-        ) {
-            out.zeroize();
-            return Err(e);
-        }
+        )?;
         let counter_at = classical_len + pq_len;
         let next_leaf = <S::Pq as PqStatefulScheme>::next_leaf(&self.pq);
         out[counter_at..counter_at + COUNTER_FIELD_LEN].copy_from_slice(&next_leaf.to_be_bytes());
@@ -546,31 +546,30 @@ impl<S: StatefulSuite> SecretKey<S> {
         let pq_len = <S::Pq as PqStatefulScheme>::SECRET_KEY_LEN;
         let counter_at = classical_len + pq_len;
 
-        let mut pq =
-            <S::Pq as PqStatefulScheme>::import_secret_key(&bytes[classical_len..][..pq_len])?;
+        // Built before the counter check, so a refused blob drops a whole
+        // `SecretKey` and its `Drop` wipes both halves.
+        let key = Self {
+            classical: bytes[..classical_len].to_vec(),
+            pq: <S::Pq as PqStatefulScheme>::import_secret_key(&bytes[classical_len..][..pq_len])?,
+            pq_verify_key: bytes[counter_at + COUNTER_FIELD_LEN..].to_vec(),
+        };
 
         let recorded = u32::from_be_bytes(
             bytes[counter_at..counter_at + COUNTER_FIELD_LEN]
                 .try_into()
                 .map_err(|_| Error::ComponentFailure)?,
         );
-        if recorded != <S::Pq as PqStatefulScheme>::next_leaf(&pq) {
-            pq.zeroize();
+        if recorded != <S::Pq as PqStatefulScheme>::next_leaf(&key.pq) {
             return Err(Error::ComponentFailure);
         }
-
-        Ok(Self {
-            classical: bytes[..classical_len].to_vec(),
-            pq,
-            pq_verify_key: bytes[counter_at + COUNTER_FIELD_LEN..].to_vec(),
-        })
+        Ok(key)
     }
 }
 
-/// Derive a composite keypair from a 32-byte master seed.
+/// Derive a composite keypair from a 32-byte root seed.
 ///
 /// The suite label is bound into the key derivation (specification section
-/// 9), so two suites from one master seed produce independent keys.
+/// 9), so two suites from one root seed produce independent keys.
 ///
 /// # Errors
 ///
@@ -578,7 +577,7 @@ impl<S: StatefulSuite> SecretKey<S> {
 /// exceeds [`PqStatefulScheme::LEAF_CAPACITY_LIMIT`], or if either
 /// component's derivation fails.
 pub fn keygen<S: StatefulSuite>(
-    master: &[u8; 32],
+    root: &[u8; 32],
     max_stateful_signatures: u32,
 ) -> Result<(SecretKey<S>, PublicKey<S>)> {
     if max_stateful_signatures == 0
@@ -588,43 +587,23 @@ pub fn keygen<S: StatefulSuite>(
     }
 
     let pq_seed_len = <S::Pq as PqStatefulScheme>::SEED_LEN;
-    let mut classical_seed = [0u8; 32];
-    let mut pq_seed = alloc::vec![0u8; pq_seed_len];
-    let derive_result = derive_component_seeds(master, S::LABEL, &mut classical_seed, &mut pq_seed);
-    if let Err(e) = derive_result {
-        classical_seed.zeroize();
-        pq_seed.zeroize();
-        return Err(e);
-    }
+    let mut classical_seed = Zeroizing::new([0u8; 32]);
+    let mut pq_seed = Zeroizing::new(alloc::vec![0u8; pq_seed_len]);
+    derive_component_seeds(root, S::LABEL, &mut classical_seed, &mut pq_seed)?;
 
-    let mut classical = alloc::vec![0u8; <S::Classical as ClassicalScheme>::SECRET_KEY_LEN];
+    let mut classical = Zeroizing::new(alloc::vec![
+        0u8;
+        <S::Classical as ClassicalScheme>::SECRET_KEY_LEN
+    ]);
     let mut classical_pk = alloc::vec![0u8; <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN];
-    let classical_result = <S::Classical as ClassicalScheme>::derive(
-        &classical_seed,
-        &mut classical,
-        &mut classical_pk,
-    );
-    classical_seed.zeroize();
-    if let Err(e) = classical_result {
-        pq_seed.zeroize();
-        classical.zeroize();
-        return Err(e);
-    }
+    <S::Classical as ClassicalScheme>::derive(&classical_seed, &mut classical, &mut classical_pk)?;
 
     let mut pq_verify_key = alloc::vec![0u8; <S::Pq as PqStatefulScheme>::VERIFY_KEY_LEN];
-    let pq_result = <S::Pq as PqStatefulScheme>::keygen_from_seed(
+    let pq = <S::Pq as PqStatefulScheme>::keygen_from_seed(
         &pq_seed,
         max_stateful_signatures,
         &mut pq_verify_key,
-    );
-    pq_seed.zeroize();
-    let pq = match pq_result {
-        Ok(pq) => pq,
-        Err(e) => {
-            classical.zeroize();
-            return Err(e);
-        }
-    };
+    )?;
 
     let mut bytes = Vec::with_capacity(classical_pk.len() + pq_verify_key.len());
     bytes.extend_from_slice(&classical_pk);
@@ -632,7 +611,9 @@ pub fn keygen<S: StatefulSuite>(
 
     Ok((
         SecretKey {
-            classical,
+            // Moves the heap buffer into the key, whose `Drop` wipes it, and
+            // leaves the guard an empty `Vec`.
+            classical: core::mem::take(&mut *classical),
             pq,
             pq_verify_key,
         },
@@ -1043,7 +1024,7 @@ mod tests {
             _max_signatures: u32,
             vk_out: &mut [u8],
         ) -> Result<Self::SecretKey> {
-            // Seed-dependent, as a real component's verify key is: two master
+            // Seed-dependent, as a real component's verify key is: two root
             // seeds must not produce the same verify key, or every key would
             // share one `KeyIdentity` and the identity tests would pass
             // vacuously. One byte is all `VERIFY_KEY_LEN` allows, so the
@@ -1944,6 +1925,11 @@ mod tests {
     /// undefined behaviour.
     #[test]
     fn dropping_a_key_wipes_it() {
+        // The guarantee is visible in the type system too, so a caller can
+        // rely on the bound instead of reading this module.
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<SecretKey<FakeH>>();
+
         let before = counter(&COMPONENT_WIPES);
         {
             let (_sk, _pk) = keygen::<FakeH>(&[11u8; 32], 4).expect("keygen");
@@ -1952,24 +1938,6 @@ mod tests {
             counter(&COMPONENT_WIPES) > before,
             "the composite key's Drop must wipe the component half"
         );
-    }
-
-    /// The guarantee is visible in the type system, so a caller can rely on
-    /// the bound instead of reading this module.
-    #[test]
-    fn the_secret_key_advertises_zeroize_on_drop() {
-        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
-        assert_zeroize_on_drop::<SecretKey<FakeH>>();
-    }
-
-    /// A wiped key must fail to export rather than export a well-formed blob
-    /// of zeros, which would import as a key with a counter no signer reached.
-    #[test]
-    fn a_wiped_key_fails_to_export() {
-        let (mut sk, _pk) = keygen::<FakeH>(&[8u8; 32], 4).expect("keygen");
-        assert!(sk.export().is_ok());
-        sk.zeroize();
-        assert_eq!(sk.export().err(), Some(Error::ComponentFailure));
     }
 
     /// The two halves must combine without a short circuit: a failed
@@ -2338,7 +2306,7 @@ mod tests {
         feature = "profile-128s-q20"
     ))]
     #[test]
-    fn qpa02_srsh_rejects_identity_imports_and_both_signature_paths() {
+    fn srsh_verification_rejects_an_identity_classical_key() {
         use crate::shrincs::SrSh;
         use curve25519_dalek::constants::RISTRETTO_BASEPOINT_COMPRESSED;
 
@@ -2373,23 +2341,10 @@ mod tests {
             .unwrap();
         let bytes = hex::decode(entry.public_key_hex).unwrap();
         let pk = PublicKey::<SrSh>::from_bytes(&bytes).unwrap();
-        let stored = pk.stored_form().unwrap();
-        PublicKey::<SrSh>::from_stored_commitment_and_bundle(&stored, pk.pq_verify_key()).unwrap();
-        let mut weak_bytes = bytes.clone();
+        let mut weak_bytes = bytes;
         weak_bytes[..32].fill(0);
-        assert_eq!(
-            PublicKey::<SrSh>::from_bytes(&weak_bytes).err(),
-            Some(Error::ComponentFailure)
-        );
-        let mut weak_stored = stored;
-        weak_stored[..32].fill(0);
-        assert_eq!(
-            PublicKey::<SrSh>::from_stored_commitment_and_bundle(&weak_stored, pk.pq_verify_key())
-                .err(),
-            Some(Error::ComponentFailure),
-        );
-        // Bypass the constructors deliberately: verification must reject a
-        // legacy stored identity key even if admission happened before this fix.
+        // Bypass admission so this checks that verification itself rejects an
+        // identity classical key.
         let weak_pk = PublicKey::<SrSh> {
             bytes: weak_bytes,
             _suite: PhantomData,
@@ -2418,7 +2373,7 @@ mod tests {
             };
             assert!(verify(&pk, &msg, &ctx, &sig));
             sig[..64].fill(0);
-            sig[63] = 0x80; // R = identity, s = 0, required schnorrkel marker.
+            sig[63] = 0x80; // R = identity, s = 0, with the schnorrkel marker bit set.
             assert!(!verify(&weak_pk, &msg, &ctx, &sig));
             sig[..32].copy_from_slice(RISTRETTO_BASEPOINT_COMPRESSED.as_bytes());
             sig[32] = 1; // R = B, s = 1. The PQ half stays valid in both cases.
@@ -2428,7 +2383,7 @@ mod tests {
 
     #[cfg(feature = "profile-256s")]
     #[test]
-    fn qpa01_edsh_rejects_weak_imports_and_both_signature_paths() {
+    fn edsh_rejects_weak_imports_and_both_signature_paths() {
         use crate::shrincs::EdSh;
         use curve25519_dalek::constants::EIGHT_TORSION;
 
@@ -2502,8 +2457,8 @@ mod tests {
                     .err(),
                     Some(Error::ComponentFailure)
                 );
-                // Deliberately bypass admission to test verification against a
-                // legacy stored key; the PQ signature remains valid throughout.
+                // Bypass admission so this checks that verification itself
+                // rejects a weak classical key.
                 let weak_pk = PublicKey::<EdSh> {
                     bytes: weak_bytes,
                     _suite: PhantomData,

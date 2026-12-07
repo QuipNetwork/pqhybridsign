@@ -198,7 +198,7 @@ fn t6_cross_suite_signatures_never_verify() {
 }
 
 #[test]
-fn one_master_seed_gives_two_independent_suites() {
+fn one_root_seed_gives_two_independent_suites() {
     // Specification section 9: suite-separated derivation. Without it, EdMl44
     // and SrMl44 would share a post-quantum key.
     let mut sk1 = vec![0u8; <EdMl44 as Suite>::SECRET_KEY_LEN];

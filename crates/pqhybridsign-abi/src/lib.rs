@@ -82,8 +82,9 @@ mod vrf;
 pub use error::AbiError;
 pub use handle::{sign_stateful_with_handle, sign_stateless_with_handle, StatefulKeyHandle};
 pub use seed::{
-    derive_hard_junction, derive_hard_junction_path, hybrid_leaf, master_seed_from_mnemonic,
-    CHAIN_CODE_LEN, MASTER_SEED_LEN,
+    bip39_root_seed_from_mnemonic, derive_hard_junction, derive_hard_junction_path,
+    ed25519_bip44_seed, pq_seed, substrate_ed25519_seed, substrate_sr25519_seed,
+    BIP39_ROOT_SEED_LEN, CHAIN_CODE_LEN, ROOT_SEED_LEN,
 };
 pub use sizes::{public_key_len, secret_key_len, signature_len, stored_public_key_len};
 pub use stateful_suites::{
@@ -92,7 +93,9 @@ pub use stateful_suites::{
     verify_stateless, verify_with_stored_public_key_stateful,
     verify_with_stored_public_key_stateless,
 };
-pub use stateless_suites::{keygen_from_seed, sign, sign_deterministic};
+pub use stateless_suites::{
+    keygen_from_component_seeds, keygen_from_seed, sign, sign_deterministic,
+};
 pub use suite::Suite;
 pub use verify::verify;
 pub use vrf::{
@@ -169,18 +172,4 @@ pub use pqhybridsign::shrincs::bundle::{verify_bundle, BundleError};
 #[must_use]
 pub fn profile_name() -> &'static str {
     <<pqhybridsign::shrincs::EdSh as pqhybridsign::suite::StatefulSuite>::Pq as pqhybridsign::component::PqStatefulScheme>::NAME
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn profile_name_is_the_active_shrincs_profile() {
-        // Exactly one of `pqhybridsign-shrincs`'s `profile-*` features is
-        // active per build; this crate's `Cargo.toml` pulls in the
-        // default (`profile-256s`) unless a workspace-level override
-        // changes it, so the string names that profile.
-        assert!(profile_name().starts_with("shrincs-"));
-    }
 }

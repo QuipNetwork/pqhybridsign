@@ -90,7 +90,7 @@ header = """/* SPDX-License-Identifier: AGPL-3.0-or-later
  * --- Zeroizing secret key material is the caller's job ---
  *
  * Every secret key buffer this library reads or writes -- `sk`, `sk_out`,
- * the mnemonic-derived seed -- lives only in the caller's own buffers,
+ * the phrase-derived seed -- lives only in the caller's own buffers,
  * passed in and read back out, and there is nothing here for this library
  * to wipe on shutdown for those. Wiping a secret key buffer once you are
  * done with it is your own responsibility.

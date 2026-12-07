@@ -17,7 +17,7 @@ use pyo3::types::{PyBool, PyBytes, PyType};
 use rand_core::OsRng;
 use zeroize::Zeroizing;
 
-use pqhybridsign_abi::{AbiError, BudgetKey, MASTER_SEED_LEN, VRF_OUTPUT_LEN};
+use pqhybridsign_abi::{AbiError, BudgetKey, ROOT_SEED_LEN, VRF_OUTPUT_LEN};
 
 use crate::bytes_in::extract_bytes;
 use crate::errors::to_py_err;
@@ -247,11 +247,11 @@ fn vrf_make_bytes(
 /// recovery. The key that carries an identity's rotation and recovery
 /// authority must not also spend that budget on VRF evaluations, so this
 /// type holds a **separate**, dedicated key: `derive` gets one from the
-/// master seed under a label disjoint from the identity key's, so the two
+/// root seed under a label disjoint from the identity key's, so the two
 /// never collide.
 ///
 /// The key lives only in memory. There is no export and no way to recover
-/// one from bytes: a dedicated VRF key is derived from the master seed
+/// one from bytes: a dedicated VRF key is derived from the root seed
 /// when it is needed, not stored. `derive` is deliberately the only
 /// constructor this binding exposes -- the ABI's `adopt_unchecked` (build
 /// one from a caller-supplied blob, on the caller's unverified word that
@@ -276,11 +276,11 @@ pub(crate) struct VrfStatelessKey {
 
 #[pymethods]
 impl VrfStatelessKey {
-    /// Derive a dedicated VRF key from `master` for `suite`.
+    /// Derive a dedicated VRF key from `root` for `suite`.
     ///
     /// Returns `(key, public_key)`. The derivation uses a label disjoint
     /// from the identity key's, so a VRF key and a rotation-and-recovery
-    /// identity key derived from the same master seed never collide.
+    /// identity key derived from the same root seed never collide.
     ///
     /// This runs a real key generation: about 47 seconds at a 128s
     /// profile. Released from the GIL while it runs, so other Python
@@ -290,17 +290,17 @@ impl VrfStatelessKey {
     ///
     /// `WrongEntryPointForSuiteError` for the four stateless suites: they
     /// have no stateful half and so no dedicated VRF key to derive.
-    /// `BadLengthError` if `master` is not 32 bytes. `ComponentFailureError`
+    /// `BadLengthError` if `root` is not 32 bytes. `ComponentFailureError`
     /// if derivation fails.
     #[classmethod]
     fn derive(
         _cls: &Bound<'_, PyType>,
         py: Python<'_>,
         suite: PySuite,
-        master: &Bound<'_, PyAny>,
+        root: &Bound<'_, PyAny>,
     ) -> PyResult<(Self, Py<PyBytes>)> {
         let suite = suite.into();
-        // Checked here, before `master` is converted, because the suite
+        // Checked here, before `root` is converted, because the suite
         // determines which length is even correct: a length verdict on a
         // suite this entry point does not serve tells the caller nothing
         // true. Written in terms of the suites this entry point DOES
@@ -312,15 +312,14 @@ impl VrfStatelessKey {
         ) {
             return Err(to_py_err(AbiError::WrongEntryPointForSuite));
         }
-        let master = extract_bytes(py, master)?;
-        let master: Zeroizing<[u8; MASTER_SEED_LEN]> = Zeroizing::new(
-            <[u8; MASTER_SEED_LEN]>::try_from(&master[..])
+        let root = extract_bytes(py, root)?;
+        let root: Zeroizing<[u8; ROOT_SEED_LEN]> = Zeroizing::new(
+            <[u8; ROOT_SEED_LEN]>::try_from(&root[..])
                 .map_err(|_| to_py_err(AbiError::BadLength))?,
         );
 
         let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
-        let inner =
-            py.detach(|| pqhybridsign_abi::VrfStatelessKey::derive(suite, &master, &mut pk));
+        let inner = py.detach(|| pqhybridsign_abi::VrfStatelessKey::derive(suite, &root, &mut pk));
         let inner = inner.map_err(to_py_err)?;
         Ok((Self { inner }, PyBytes::new(py, &pk).unbind()))
     }

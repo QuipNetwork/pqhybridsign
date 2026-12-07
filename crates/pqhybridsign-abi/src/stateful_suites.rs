@@ -21,12 +21,11 @@ use pqhybridsign::shrincs::{EdSh, SrSh};
 use pqhybridsign::stateful::{KeyIdentity, LeafJournal, StatefulHybridSignatureScheme};
 use pqhybridsign::stateful_composite::{keygen, CommittedVerifyKey, PublicKey, SecretKey};
 use pqhybridsign::suite::StatefulSuite;
-use zeroize::Zeroize;
 
 use crate::error::AbiError;
 use crate::suite::Suite;
 
-/// Derive a stateful keypair for `suite` from a 32-byte master seed, giving
+/// Derive a stateful keypair for `suite` from a 32-byte root seed, giving
 /// it a budget of `max_stateful_signatures` one-time leaves.
 ///
 /// `sk_out` and `pk_out` must be exactly [`crate::secret_key_len`] and
@@ -66,14 +65,7 @@ fn keygen_stateful<S: StatefulSuite>(
 ) -> Result<(), AbiError> {
     let seed: &[u8; 32] = seed.try_into().map_err(|_| AbiError::BadLength)?;
     let (sk, pk) = keygen::<S>(seed, max_stateful_signatures)?;
-    // `export` hands back `ClassicalSK || PqSecretKey || nextLeaf ||
-    // PqVerifyKey` in the clear -- a complete signer. Bind it so it can be
-    // wiped on the way out instead of being dropped as a temporary, which
-    // would leave that plaintext in freed heap for whatever allocates next.
-    let mut exported = sk.export()?;
-    let written = write_exact(sk_out, &exported);
-    exported.zeroize();
-    written?;
+    write_exact(sk_out, &sk.export()?)?;
     write_exact(pk_out, pk.as_ref())
 }
 
@@ -94,6 +86,8 @@ fn keygen_stateful<S: StatefulSuite>(
 /// [`AbiError::WrongEntryPointForSuite`] for EdMl44-SrFn512, which have no journal and
 /// so no identity to bind one to. [`AbiError::BadLength`] if `public_key` is
 /// not [`crate::public_key_len`] bytes for `suite`.
+/// [`AbiError::ComponentFailure`] if the classical public key is rejected,
+/// for example a small-order Ed25519 key.
 pub fn key_identity(suite: Suite, public_key: &[u8]) -> Result<KeyIdentity, AbiError> {
     match suite {
         Suite::EdSh => key_identity_of::<EdSh>(public_key),
@@ -280,14 +274,8 @@ fn sign_stateful_suite<S: StatefulSuite>(
 
     // Written regardless of `outcome`: see this function's caller-facing
     // documentation on `sign_stateful` for why a failed attempt can still
-    // have spent a leaf. The temporary is wiped rather than dropped: it is
-    // a full plaintext copy of the composite secret key, produced on every
-    // signing call, and it carries the leaf counter alongside it -- so one
-    // recovered from freed heap is a usable signer, not a fragment.
-    let mut exported = sk.export()?;
-    let written = write_exact(sk_out, &exported);
-    exported.zeroize();
-    written?;
+    // have spent a leaf.
+    write_exact(sk_out, &sk.export()?)?;
 
     let sig = outcome.map_err(AbiError::from)?;
     write_sig(sig_out, sig.as_ref())

@@ -55,7 +55,8 @@ use pqhybridsign::encoding_path::{
 };
 use pqhybridsign::shrincs::{action, keygen, EdSh, PublicKey, ShrincsScheme};
 use pqhybridsign::stateful::{
-    adopt_key, KeyIdentity, LeafJournal, StatefulHybridSignatureScheme, StatefulSignError,
+    accept_monotonic_leaf, adopt_key, KeyIdentity, LeafIndexStore, LeafJournal, ReplayRejected,
+    StatefulHybridSignatureScheme, StatefulSignError,
 };
 use pqhybridsign::{
     component::PqStatefulScheme, error::Error, message::m_prime, suite::StatefulSuite,
@@ -388,19 +389,37 @@ fn signer_guard_is_a_budget_check_not_a_reuse_detector() {
 //     cryptography runs.
 // ---------------------------------------------------------------------
 
-/// A verifier-side index policy, of the kind the specification calls
-/// `MonotonicIndex`.
+/// A verifier-side store for the specification's `MonotonicIndex` policy,
+/// which this crate ships as [`accept_monotonic_leaf`].
 ///
-/// This crate does **not** ship one: the composite verifier is stateless by
-/// construction (see the note in
+/// The composite verifier is stateless by construction (see the note in
 /// `two_messages_under_one_leaf_both_verify_because_it_is_not_a_verifier_property`),
-/// so an integrator that needs replay and reuse rejection owns this state.
-/// The policy is small, and its whole point is the *order*: the index check
+/// so an integrator that needs replay and reuse rejection owns this storage.
+#[derive(Default)]
+struct MemoryIndex {
+    highest: Option<u32>,
+}
+
+impl LeafIndexStore for MemoryIndex {
+    type Error = core::convert::Infallible;
+
+    fn highest_accepted(&self) -> Option<u32> {
+        self.highest
+    }
+
+    fn record(&mut self, leaf: u32) -> Result<(), Self::Error> {
+        self.highest = Some(leaf);
+        Ok(())
+    }
+}
+
+/// An integrator's verifier: the exported policy on the wire leaf first,
+/// then the cryptography. The whole point is the *order*: the index check
 /// decides before any cryptography is attempted, so a replay costs a
 /// comparison rather than a verification.
 struct MonotonicIndex {
-    highest_accepted: u32,
-    /// How many times the policy handed a signature to the cryptography.
+    store: MemoryIndex,
+    /// How many times the verifier handed a signature to the cryptography.
     crypto_calls: u32,
 }
 
@@ -408,7 +427,7 @@ struct MonotonicIndex {
 enum IndexVerdict {
     Accepted,
     /// Rejected on the declared leaf alone. No cryptography ran.
-    ReplayedLeaf,
+    Replayed(ReplayRejected),
     /// Rejected by the signature check itself.
     BadSignature,
 }
@@ -416,21 +435,19 @@ enum IndexVerdict {
 impl MonotonicIndex {
     fn new() -> Self {
         Self {
-            highest_accepted: 0,
+            store: MemoryIndex::default(),
             crypto_calls: 0,
         }
     }
 
     fn submit(&mut self, pk: &PublicKey<EdSh>, msg: &[u8], ctx: &[u8], sig: &[u8]) -> IndexVerdict {
-        let leaf = wire_leaf_count(sig);
-        if leaf <= self.highest_accepted {
-            return IndexVerdict::ReplayedLeaf;
+        if let Err(rejected) = accept_monotonic_leaf(&mut self.store, wire_leaf_count(sig)) {
+            return IndexVerdict::Replayed(rejected);
         }
         self.crypto_calls += 1;
         if !EdSh::verify_stateful(pk, msg, ctx, &sig.to_vec()) {
             return IndexVerdict::BadSignature;
         }
-        self.highest_accepted = leaf;
         IndexVerdict::Accepted
     }
 }
@@ -439,6 +456,8 @@ impl MonotonicIndex {
 fn monotonic_index_rejects_a_reused_leaf_before_any_cryptography_runs() {
     let fixture = fixture();
     let mut index = MonotonicIndex::new();
+    assert_eq!(wire_leaf_count(&fixture.signatures[0]), 1);
+    assert_eq!(wire_leaf_count(&fixture.signatures[1]), 2);
 
     assert_eq!(
         index.submit(
@@ -468,7 +487,18 @@ fn monotonic_index_rejects_a_reused_leaf_before_any_cryptography_runs() {
         &fixture.signatures[0],
     );
 
-    assert_eq!(verdict, IndexVerdict::ReplayedLeaf);
+    assert_eq!(
+        verdict,
+        IndexVerdict::Replayed(ReplayRejected::NotAboveHighest {
+            leaf: 1,
+            highest: 2
+        })
+    );
+    assert_eq!(
+        index.store.highest_accepted(),
+        Some(2),
+        "the refused replay left the durable record unchanged"
+    );
     assert_eq!(
         index.crypto_calls, 2,
         "the replay was decided before any verification ran"
@@ -735,7 +765,7 @@ fn import_rejects_out_of_range_counters() {
 
 #[test]
 fn keygen_from_the_same_seed_is_byte_identical_and_resets_the_counter() {
-    // Keygen is deterministic in the master seed. That is a feature for
+    // Keygen is deterministic in the root seed. That is a feature for
     // reproducible provisioning and a trap for recovery:
     //
     //   Re-running keygen from the seed MUST NOT be used as a restore path.

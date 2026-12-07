@@ -9,12 +9,12 @@ version is the `rust-version` field in the workspace `Cargo.toml`.
 cargo fmt --all -- --check                                    # format
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p pqhybridsign --all-targets --features vrf -- -D warnings
-cargo test --locked --workspace                               # 512 tests
+cargo test --locked --workspace
 cargo test --locked -p pqhybridsign --features vrf
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 ```
 
-Run the two clippy commands, not one. The reason is in Feature Flags below.
+Run every clippy command, not one. The reason is in Feature Flags below.
 
 The npm package builds and tests from its own directory:
 

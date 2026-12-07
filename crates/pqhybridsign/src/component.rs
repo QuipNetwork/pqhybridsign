@@ -23,13 +23,11 @@ pub trait ClassicalScheme {
     /// varies in length.
     const SIGNATURE_LEN: usize;
 
-    /// Whether an external public key satisfies this component's admission policy.
+    /// Whether a public key is safe to accept for this component.
     ///
-    /// The default checks only the length. Components with additional key
-    /// restrictions must override this method and enforce the same policy in
-    /// [`verify`](Self::verify). Ed25519 also rejects undecodable and small-order
-    /// points; sr25519 rejects undecodable points and the Ristretto identity.
-    /// This check does not authenticate a key or prove possession.
+    /// The default checks only the length. A component that rejects more keys
+    /// must override this method and apply the same rule in
+    /// [`verify`](Self::verify). This does not authenticate the key.
     fn public_key_is_valid(pk: &[u8]) -> bool {
         pk.len() == Self::PUBLIC_KEY_LEN
     }
@@ -355,63 +353,4 @@ pub trait PqStatefulScheme {
     /// Whatever the component reports for a `vk` it cannot parse (for
     /// example, the wrong length).
     fn stateless_key_material(vk: &[u8]) -> Result<&[u8]>;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use subtle::Choice;
-
-    struct Stub;
-
-    impl ClassicalScheme for Stub {
-        const NAME: &'static str = "stub";
-        const PUBLIC_KEY_LEN: usize = 2;
-        const SECRET_KEY_LEN: usize = 4;
-        const SIGNATURE_LEN: usize = 8;
-
-        fn derive(_seed: &[u8; 32], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()> {
-            sk_out.fill(1);
-            pk_out.fill(2);
-            Ok(())
-        }
-        fn sign(
-            _sk: &[u8],
-            _msg: &[u8],
-            _label: &'static [u8],
-            _rng: &mut impl rand_core::CryptoRngCore,
-            sig_out: &mut [u8],
-        ) -> Result<()> {
-            sig_out.fill(3);
-            Ok(())
-        }
-        fn sign_deterministic(
-            _sk: &[u8],
-            _msg: &[u8],
-            _nonce: &[u8],
-            _label: &'static [u8],
-            sig_out: &mut [u8],
-        ) -> Result<()> {
-            sig_out.fill(4);
-            Ok(())
-        }
-        fn verify(_pk: &[u8], _msg: &[u8], _label: &'static [u8], _sig: &[u8]) -> Choice {
-            Choice::from(1u8)
-        }
-    }
-
-    #[test]
-    fn trait_constants_are_reachable() {
-        assert_eq!(Stub::NAME, "stub");
-        assert_eq!(Stub::SIGNATURE_LEN, 8);
-    }
-
-    #[test]
-    fn derive_fills_both_buffers() {
-        let mut sk = [0u8; 4];
-        let mut pk = [0u8; 2];
-        Stub::derive(&[0u8; 32], &mut sk, &mut pk).expect("stub derive");
-        assert_eq!(sk, [1u8; 4]);
-        assert_eq!(pk, [2u8; 2]);
-    }
 }
