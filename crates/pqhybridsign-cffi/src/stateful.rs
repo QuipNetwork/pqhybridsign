@@ -18,7 +18,6 @@ use pqhybridsign_abi::{
 
 use crate::error::{PQHS_ERR_ALIASED_BUFFERS, PQHS_ERR_BAD_LENGTH, PQHS_ERR_NULL_POINTER, PQHS_OK};
 use crate::ffi::{borrow_slice, borrow_slice_mut, guard, ranges_overlap, write_out};
-use crate::sign::{signature_version, PQHS_SIGNATURE_V1};
 use crate::suite::suite_from_code;
 
 /// Width in bytes of a key identity: the value
@@ -572,55 +571,7 @@ pub unsafe extern "C" fn pqhs_sign_stateful(
     sig_out_len: usize,
     sig_written: *mut usize,
 ) -> c_int {
-    // SAFETY: the versioned function has the same pointer contracts.
-    unsafe {
-        pqhs_sign_stateful_versioned(
-            PQHS_SIGNATURE_V1,
-            suite,
-            sk,
-            sk_len,
-            journal,
-            msg,
-            msg_len,
-            ctx,
-            ctx_len,
-            sk_out,
-            sk_out_len,
-            sig_out,
-            sig_out_len,
-            sig_written,
-        )
-    }
-}
-
-/// Version-selected counterpart of [`pqhs_sign_stateful`].
-/// Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
-/// An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
-///
-/// # Safety
-/// The buffer, lifetime and aliasing requirements of [`pqhs_sign_stateful`] apply.
-#[no_mangle]
-pub unsafe extern "C" fn pqhs_sign_stateful_versioned(
-    version: u8,
-    suite: u8,
-    sk: *const u8,
-    sk_len: usize,
-    journal: *const PqhsLeafJournal,
-    msg: *const u8,
-    msg_len: usize,
-    ctx: *const u8,
-    ctx_len: usize,
-    sk_out: *mut u8,
-    sk_out_len: usize,
-    sig_out: *mut u8,
-    sig_out_len: usize,
-    sig_written: *mut usize,
-) -> c_int {
     guard(move || {
-        let version = match signature_version(version) {
-            Ok(version) => version,
-            Err(error) => return error,
-        };
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -690,7 +641,15 @@ pub unsafe extern "C" fn pqhs_sign_stateful_versioned(
             Err(e) => return e,
         };
         let mut ffi_journal = FfiJournal(journal_ref);
-        match version.sign_stateful(suite, sk, &mut ffi_journal, msg, ctx, sk_out, sig_out) {
+        match pqhybridsign_abi::sign_stateful(
+            suite,
+            sk,
+            &mut ffi_journal,
+            msg,
+            ctx,
+            sk_out,
+            sig_out,
+        ) {
             Ok(n) => match unsafe { write_out(sig_written, n) } {
                 Ok(()) => PQHS_OK,
                 Err(e) => e,
@@ -748,51 +707,7 @@ pub unsafe extern "C" fn pqhs_sign_stateless(
     sig_out_len: usize,
     sig_written: *mut usize,
 ) -> c_int {
-    // SAFETY: the versioned function has the same pointer contracts.
-    unsafe {
-        pqhs_sign_stateless_versioned(
-            PQHS_SIGNATURE_V1,
-            suite,
-            sk,
-            sk_len,
-            budget,
-            msg,
-            msg_len,
-            ctx,
-            ctx_len,
-            sig_out,
-            sig_out_len,
-            sig_written,
-        )
-    }
-}
-
-/// Version-selected counterpart of [`pqhs_sign_stateless`].
-/// Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
-/// An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
-///
-/// # Safety
-/// The buffer, lifetime and aliasing requirements of [`pqhs_sign_stateless`] apply.
-#[no_mangle]
-pub unsafe extern "C" fn pqhs_sign_stateless_versioned(
-    version: u8,
-    suite: u8,
-    sk: *const u8,
-    sk_len: usize,
-    budget: *const PqhsStatelessBudget,
-    msg: *const u8,
-    msg_len: usize,
-    ctx: *const u8,
-    ctx_len: usize,
-    sig_out: *mut u8,
-    sig_out_len: usize,
-    sig_written: *mut usize,
-) -> c_int {
     guard(move || {
-        let version = match signature_version(version) {
-            Ok(version) => version,
-            Err(error) => return error,
-        };
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -833,7 +748,7 @@ pub unsafe extern "C" fn pqhs_sign_stateless_versioned(
             Err(e) => return e,
         };
         let mut ffi_budget = FfiBudget(budget_ref);
-        match version.sign_stateless(suite, sk, &mut ffi_budget, msg, ctx, sig_out) {
+        match pqhybridsign_abi::sign_stateless(suite, sk, &mut ffi_budget, msg, ctx, sig_out) {
             Ok(n) => match unsafe { write_out(sig_written, n) } {
                 Ok(()) => PQHS_OK,
                 Err(e) => e,
@@ -890,44 +805,6 @@ pub unsafe extern "C" fn pqhs_verify_stateful(
     sig_len: usize,
     valid_out: *mut bool,
 ) -> c_int {
-    // SAFETY: the versioned function has the same pointer contracts.
-    unsafe {
-        pqhs_verify_stateful_versioned(
-            PQHS_SIGNATURE_V1,
-            suite,
-            pk,
-            pk_len,
-            msg,
-            msg_len,
-            ctx,
-            ctx_len,
-            sig,
-            sig_len,
-            valid_out,
-        )
-    }
-}
-
-/// Version-selected counterpart of [`pqhs_verify_stateful`].
-/// Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
-/// An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
-///
-/// # Safety
-/// The buffer, lifetime and aliasing requirements of [`pqhs_verify_stateful`] apply.
-#[no_mangle]
-pub unsafe extern "C" fn pqhs_verify_stateful_versioned(
-    version: u8,
-    suite: u8,
-    pk: *const u8,
-    pk_len: usize,
-    msg: *const u8,
-    msg_len: usize,
-    ctx: *const u8,
-    ctx_len: usize,
-    sig: *const u8,
-    sig_len: usize,
-    valid_out: *mut bool,
-) -> c_int {
     guard(move || {
         if valid_out.is_null() {
             return PQHS_ERR_NULL_POINTER;
@@ -935,10 +812,6 @@ pub unsafe extern "C" fn pqhs_verify_stateful_versioned(
         if let Err(e) = unsafe { write_out(valid_out, false) } {
             return e;
         }
-        let version = match signature_version(version) {
-            Ok(version) => version,
-            Err(error) => return error,
-        };
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -959,7 +832,7 @@ pub unsafe extern "C" fn pqhs_verify_stateful_versioned(
             Ok(s) => s,
             Err(e) => return e,
         };
-        match version.verify_stateful(suite, pk, msg, ctx, sig) {
+        match pqhybridsign_abi::verify_stateful(suite, pk, msg, ctx, sig) {
             Ok(valid) => match unsafe { write_out(valid_out, valid) } {
                 Ok(()) => PQHS_OK,
                 Err(e) => e,
@@ -998,44 +871,6 @@ pub unsafe extern "C" fn pqhs_verify_stateless(
     sig_len: usize,
     valid_out: *mut bool,
 ) -> c_int {
-    // SAFETY: the versioned function has the same pointer contracts.
-    unsafe {
-        pqhs_verify_stateless_versioned(
-            PQHS_SIGNATURE_V1,
-            suite,
-            pk,
-            pk_len,
-            msg,
-            msg_len,
-            ctx,
-            ctx_len,
-            sig,
-            sig_len,
-            valid_out,
-        )
-    }
-}
-
-/// Version-selected counterpart of [`pqhs_verify_stateless`].
-/// Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
-/// An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
-///
-/// # Safety
-/// The buffer, lifetime and aliasing requirements of [`pqhs_verify_stateless`] apply.
-#[no_mangle]
-pub unsafe extern "C" fn pqhs_verify_stateless_versioned(
-    version: u8,
-    suite: u8,
-    pk: *const u8,
-    pk_len: usize,
-    msg: *const u8,
-    msg_len: usize,
-    ctx: *const u8,
-    ctx_len: usize,
-    sig: *const u8,
-    sig_len: usize,
-    valid_out: *mut bool,
-) -> c_int {
     guard(move || {
         if valid_out.is_null() {
             return PQHS_ERR_NULL_POINTER;
@@ -1043,10 +878,6 @@ pub unsafe extern "C" fn pqhs_verify_stateless_versioned(
         if let Err(e) = unsafe { write_out(valid_out, false) } {
             return e;
         }
-        let version = match signature_version(version) {
-            Ok(version) => version,
-            Err(error) => return error,
-        };
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -1067,7 +898,7 @@ pub unsafe extern "C" fn pqhs_verify_stateless_versioned(
             Ok(s) => s,
             Err(e) => return e,
         };
-        match version.verify_stateless(suite, pk, msg, ctx, sig) {
+        match pqhybridsign_abi::verify_stateless(suite, pk, msg, ctx, sig) {
             Ok(valid) => match unsafe { write_out(valid_out, valid) } {
                 Ok(()) => PQHS_OK,
                 Err(e) => e,
@@ -1138,48 +969,6 @@ pub unsafe extern "C" fn pqhs_verify_with_stored_public_key_stateful(
     sig_len: usize,
     valid_out: *mut bool,
 ) -> c_int {
-    // SAFETY: the versioned function has the same pointer contracts.
-    unsafe {
-        pqhs_verify_with_stored_public_key_stateful_versioned(
-            PQHS_SIGNATURE_V1,
-            suite,
-            stored_public_key,
-            stored_public_key_len,
-            pq_verify_key,
-            pq_verify_key_len,
-            msg,
-            msg_len,
-            ctx,
-            ctx_len,
-            sig,
-            sig_len,
-            valid_out,
-        )
-    }
-}
-
-/// Version-selected counterpart of [`pqhs_verify_with_stored_public_key_stateful`].
-/// Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
-/// An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
-///
-/// # Safety
-/// The buffer, lifetime and aliasing requirements of [`pqhs_verify_with_stored_public_key_stateful`] apply.
-#[no_mangle]
-pub unsafe extern "C" fn pqhs_verify_with_stored_public_key_stateful_versioned(
-    version: u8,
-    suite: u8,
-    stored_public_key: *const u8,
-    stored_public_key_len: usize,
-    pq_verify_key: *const u8,
-    pq_verify_key_len: usize,
-    msg: *const u8,
-    msg_len: usize,
-    ctx: *const u8,
-    ctx_len: usize,
-    sig: *const u8,
-    sig_len: usize,
-    valid_out: *mut bool,
-) -> c_int {
     guard(move || {
         // See `pqhs_verify` for why `valid_out` is checked and set to
         // `false` ahead of every other check, including the suite code.
@@ -1189,10 +978,6 @@ pub unsafe extern "C" fn pqhs_verify_with_stored_public_key_stateful_versioned(
         if let Err(e) = unsafe { write_out(valid_out, false) } {
             return e;
         }
-        let version = match signature_version(version) {
-            Ok(version) => version,
-            Err(error) => return error,
-        };
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -1218,7 +1003,7 @@ pub unsafe extern "C" fn pqhs_verify_with_stored_public_key_stateful_versioned(
             Ok(s) => s,
             Err(e) => return e,
         };
-        match version.verify_with_stored_public_key_stateful(
+        match pqhybridsign_abi::verify_with_stored_public_key_stateful(
             suite,
             stored_public_key,
             pq_verify_key,
@@ -1267,48 +1052,6 @@ pub unsafe extern "C" fn pqhs_verify_with_stored_public_key_stateless(
     sig_len: usize,
     valid_out: *mut bool,
 ) -> c_int {
-    // SAFETY: the versioned function has the same pointer contracts.
-    unsafe {
-        pqhs_verify_with_stored_public_key_stateless_versioned(
-            PQHS_SIGNATURE_V1,
-            suite,
-            stored_public_key,
-            stored_public_key_len,
-            pq_verify_key,
-            pq_verify_key_len,
-            msg,
-            msg_len,
-            ctx,
-            ctx_len,
-            sig,
-            sig_len,
-            valid_out,
-        )
-    }
-}
-
-/// Version-selected counterpart of [`pqhs_verify_with_stored_public_key_stateless`].
-/// Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
-/// An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
-///
-/// # Safety
-/// The buffer, lifetime and aliasing requirements of [`pqhs_verify_with_stored_public_key_stateless`] apply.
-#[no_mangle]
-pub unsafe extern "C" fn pqhs_verify_with_stored_public_key_stateless_versioned(
-    version: u8,
-    suite: u8,
-    stored_public_key: *const u8,
-    stored_public_key_len: usize,
-    pq_verify_key: *const u8,
-    pq_verify_key_len: usize,
-    msg: *const u8,
-    msg_len: usize,
-    ctx: *const u8,
-    ctx_len: usize,
-    sig: *const u8,
-    sig_len: usize,
-    valid_out: *mut bool,
-) -> c_int {
     guard(move || {
         if valid_out.is_null() {
             return PQHS_ERR_NULL_POINTER;
@@ -1316,10 +1059,6 @@ pub unsafe extern "C" fn pqhs_verify_with_stored_public_key_stateless_versioned(
         if let Err(e) = unsafe { write_out(valid_out, false) } {
             return e;
         }
-        let version = match signature_version(version) {
-            Ok(version) => version,
-            Err(error) => return error,
-        };
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -1345,7 +1084,7 @@ pub unsafe extern "C" fn pqhs_verify_with_stored_public_key_stateless_versioned(
             Ok(s) => s,
             Err(e) => return e,
         };
-        match version.verify_with_stored_public_key_stateless(
+        match pqhybridsign_abi::verify_with_stored_public_key_stateless(
             suite,
             stored_public_key,
             pq_verify_key,
@@ -1637,47 +1376,7 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign(
     sig_out_len: usize,
     written: *mut usize,
 ) -> c_int {
-    // SAFETY: the versioned function has the same pointer contracts.
-    unsafe {
-        pqhs_stateful_key_sign_versioned(
-            PQHS_SIGNATURE_V1,
-            key,
-            journal,
-            msg,
-            msg_len,
-            ctx,
-            ctx_len,
-            sig_out,
-            sig_out_len,
-            written,
-        )
-    }
-}
-
-/// Version-selected counterpart of [`pqhs_stateful_key_sign`].
-/// Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
-/// An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
-///
-/// # Safety
-/// The buffer, lifetime and aliasing requirements of [`pqhs_stateful_key_sign`] apply.
-#[no_mangle]
-pub unsafe extern "C" fn pqhs_stateful_key_sign_versioned(
-    version: u8,
-    key: *mut PqhsStatefulKey,
-    journal: *const PqhsLeafJournal,
-    msg: *const u8,
-    msg_len: usize,
-    ctx: *const u8,
-    ctx_len: usize,
-    sig_out: *mut u8,
-    sig_out_len: usize,
-    written: *mut usize,
-) -> c_int {
     guard(move || {
-        let version = match signature_version(version) {
-            Ok(version) => version,
-            Err(error) => return error,
-        };
         if key.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
@@ -1723,7 +1422,7 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign_versioned(
         // SAFETY: `key` is non-null, checked above; the caller guarantees
         // it is a live handle from [`pqhs_stateful_key_open`].
         let key_ref = unsafe { &mut *key };
-        match version.sign_stateful_with_handle(
+        match pqhybridsign_abi::sign_stateful_with_handle(
             &mut key_ref.inner,
             &mut ffi_journal,
             msg,
@@ -1783,47 +1482,7 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign_stateless(
     sig_out_len: usize,
     written: *mut usize,
 ) -> c_int {
-    // SAFETY: the versioned function has the same pointer contracts.
-    unsafe {
-        pqhs_stateful_key_sign_stateless_versioned(
-            PQHS_SIGNATURE_V1,
-            key,
-            budget,
-            msg,
-            msg_len,
-            ctx,
-            ctx_len,
-            sig_out,
-            sig_out_len,
-            written,
-        )
-    }
-}
-
-/// Version-selected counterpart of [`pqhs_stateful_key_sign_stateless`].
-/// Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
-/// An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
-///
-/// # Safety
-/// The buffer, lifetime and aliasing requirements of [`pqhs_stateful_key_sign_stateless`] apply.
-#[no_mangle]
-pub unsafe extern "C" fn pqhs_stateful_key_sign_stateless_versioned(
-    version: u8,
-    key: *const PqhsStatefulKey,
-    budget: *const PqhsStatelessBudget,
-    msg: *const u8,
-    msg_len: usize,
-    ctx: *const u8,
-    ctx_len: usize,
-    sig_out: *mut u8,
-    sig_out_len: usize,
-    written: *mut usize,
-) -> c_int {
     guard(move || {
-        let version = match signature_version(version) {
-            Ok(version) => version,
-            Err(error) => return error,
-        };
         if key.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
@@ -1862,8 +1521,13 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign_stateless_versioned(
         // SAFETY: `key` is non-null, checked above; the caller guarantees
         // it is a live handle from [`pqhs_stateful_key_open`].
         let key_ref = unsafe { &*key };
-        match version.sign_stateless_with_handle(&key_ref.inner, &mut ffi_budget, msg, ctx, sig_out)
-        {
+        match pqhybridsign_abi::sign_stateless_with_handle(
+            &key_ref.inner,
+            &mut ffi_budget,
+            msg,
+            ctx,
+            sig_out,
+        ) {
             Ok(n) => match unsafe { write_out(written, n) } {
                 Ok(()) => PQHS_OK,
                 Err(e) => e,

@@ -4,21 +4,7 @@
 
 use std::os::raw::c_int;
 
-use pqhybridsign_abi::SignatureVersion;
 use rand_core::OsRng;
-
-/// Original hybrid signature transcript.
-pub const PQHS_SIGNATURE_V1: u8 = 1;
-/// Hybrid signature transcript bound to the complete composite public key.
-pub const PQHS_SIGNATURE_V2: u8 = 2;
-
-pub(crate) fn signature_version(code: u8) -> Result<SignatureVersion, c_int> {
-    match code {
-        PQHS_SIGNATURE_V1 => Ok(SignatureVersion::V1),
-        PQHS_SIGNATURE_V2 => Ok(SignatureVersion::V2),
-        _ => Err(crate::error::PQHS_ERR_INVALID_SIGNATURE_VERSION),
-    }
-}
 
 use crate::error::{PQHS_ERR_NULL_POINTER, PQHS_OK};
 use crate::ffi::{borrow_slice, borrow_slice_mut, guard, write_out};
@@ -58,49 +44,7 @@ pub unsafe extern "C" fn pqhs_sign(
     sig_out_len: usize,
     sig_written: *mut usize,
 ) -> c_int {
-    // SAFETY: the versioned function has the same pointer contracts.
-    unsafe {
-        pqhs_sign_versioned(
-            PQHS_SIGNATURE_V1,
-            suite,
-            sk,
-            sk_len,
-            msg,
-            msg_len,
-            ctx,
-            ctx_len,
-            sig_out,
-            sig_out_len,
-            sig_written,
-        )
-    }
-}
-
-/// Version-selected counterpart of [`pqhs_sign`].
-/// Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
-/// An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
-///
-/// # Safety
-/// The buffer, lifetime and aliasing requirements of [`pqhs_sign`] apply.
-#[no_mangle]
-pub unsafe extern "C" fn pqhs_sign_versioned(
-    version: u8,
-    suite: u8,
-    sk: *const u8,
-    sk_len: usize,
-    msg: *const u8,
-    msg_len: usize,
-    ctx: *const u8,
-    ctx_len: usize,
-    sig_out: *mut u8,
-    sig_out_len: usize,
-    sig_written: *mut usize,
-) -> c_int {
     guard(move || {
-        let version = match signature_version(version) {
-            Ok(version) => version,
-            Err(error) => return error,
-        };
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -129,7 +73,7 @@ pub unsafe extern "C" fn pqhs_sign_versioned(
             Ok(s) => s,
             Err(e) => return e,
         };
-        match version.sign(suite, sk, msg, ctx, &mut OsRng, sig_out) {
+        match pqhybridsign_abi::sign(suite, sk, msg, ctx, &mut OsRng, sig_out) {
             Ok(n) => match unsafe { write_out(sig_written, n) } {
                 Ok(()) => PQHS_OK,
                 Err(e) => e,
@@ -169,53 +113,7 @@ pub unsafe extern "C" fn pqhs_sign_deterministic(
     sig_out_len: usize,
     sig_written: *mut usize,
 ) -> c_int {
-    // SAFETY: the versioned function has the same pointer contracts.
-    unsafe {
-        pqhs_sign_deterministic_versioned(
-            PQHS_SIGNATURE_V1,
-            suite,
-            sk,
-            sk_len,
-            msg,
-            msg_len,
-            ctx,
-            ctx_len,
-            nonce,
-            nonce_len,
-            sig_out,
-            sig_out_len,
-            sig_written,
-        )
-    }
-}
-
-/// Version-selected counterpart of [`pqhs_sign_deterministic`].
-/// Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
-/// An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
-///
-/// # Safety
-/// The buffer, lifetime and aliasing requirements of [`pqhs_sign_deterministic`] apply.
-#[no_mangle]
-pub unsafe extern "C" fn pqhs_sign_deterministic_versioned(
-    version: u8,
-    suite: u8,
-    sk: *const u8,
-    sk_len: usize,
-    msg: *const u8,
-    msg_len: usize,
-    ctx: *const u8,
-    ctx_len: usize,
-    nonce: *const u8,
-    nonce_len: usize,
-    sig_out: *mut u8,
-    sig_out_len: usize,
-    sig_written: *mut usize,
-) -> c_int {
     guard(move || {
-        let version = match signature_version(version) {
-            Ok(version) => version,
-            Err(error) => return error,
-        };
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -245,7 +143,7 @@ pub unsafe extern "C" fn pqhs_sign_deterministic_versioned(
             Ok(s) => s,
             Err(e) => return e,
         };
-        match version.sign_deterministic(suite, sk, msg, ctx, nonce, sig_out) {
+        match pqhybridsign_abi::sign_deterministic(suite, sk, msg, ctx, nonce, sig_out) {
             Ok(n) => match unsafe { write_out(sig_written, n) } {
                 Ok(()) => PQHS_OK,
                 Err(e) => e,
@@ -299,44 +197,6 @@ pub unsafe extern "C" fn pqhs_verify(
     sig_len: usize,
     valid_out: *mut bool,
 ) -> c_int {
-    // SAFETY: the versioned function has the same pointer contracts.
-    unsafe {
-        pqhs_verify_versioned(
-            PQHS_SIGNATURE_V1,
-            suite,
-            pk,
-            pk_len,
-            msg,
-            msg_len,
-            ctx,
-            ctx_len,
-            sig,
-            sig_len,
-            valid_out,
-        )
-    }
-}
-
-/// Version-selected counterpart of [`pqhs_verify`].
-/// Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
-/// An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
-///
-/// # Safety
-/// The buffer, lifetime and aliasing requirements of [`pqhs_verify`] apply.
-#[no_mangle]
-pub unsafe extern "C" fn pqhs_verify_versioned(
-    version: u8,
-    suite: u8,
-    pk: *const u8,
-    pk_len: usize,
-    msg: *const u8,
-    msg_len: usize,
-    ctx: *const u8,
-    ctx_len: usize,
-    sig: *const u8,
-    sig_len: usize,
-    valid_out: *mut bool,
-) -> c_int {
     guard(move || {
         // `valid_out` is checked and set to `false` ahead of every other
         // check, including the suite code. A caller that ignores the return
@@ -350,10 +210,6 @@ pub unsafe extern "C" fn pqhs_verify_versioned(
         if let Err(e) = unsafe { write_out(valid_out, false) } {
             return e;
         }
-        let version = match signature_version(version) {
-            Ok(version) => version,
-            Err(error) => return error,
-        };
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -374,7 +230,7 @@ pub unsafe extern "C" fn pqhs_verify_versioned(
             Ok(s) => s,
             Err(e) => return e,
         };
-        let valid = version.verify(suite, pk, msg, ctx, sig);
+        let valid = pqhybridsign_abi::verify(suite, pk, msg, ctx, sig);
         match unsafe { write_out(valid_out, valid) } {
             Ok(()) => PQHS_OK,
             Err(e) => e,

@@ -356,15 +356,12 @@ impl StatefulSecretKey {
     /// the module documentation for the two ways that happens and the one
     /// way it does not, and why. Any exception `journal.commit` or
     /// `journal.next_leaf` itself raised is re-raised unchanged.
-    #[pyo3(signature = (msg, ctx, *, version="v1"))]
     fn sign_stateful(
         &mut self,
         py: Python<'_>,
         msg: &Bound<'_, PyAny>,
         ctx: &Bound<'_, PyAny>,
-        version: &str,
     ) -> PyResult<Py<PyBytes>> {
-        let version = crate::signature_version(version)?;
         let msg = extract_bytes(py, msg)?;
         let ctx = extract_bytes(py, ctx)?;
         let suite = self.handle.suite();
@@ -372,7 +369,7 @@ impl StatefulSecretKey {
         let mut sig_out = vec![0u8; pqhybridsign_abi::signature_len(suite)];
         let mut journal = PyJournal::new(self.journal.bind(py).clone());
 
-        let outcome = version.sign_stateful_with_handle(
+        let outcome = pqhybridsign_abi::sign_stateful_with_handle(
             &mut self.handle,
             &mut journal,
             &msg,
@@ -417,23 +414,25 @@ impl StatefulSecretKey {
     /// `budget.record` itself raised is re-raised unchanged, and a
     /// `consumed` result that is not `None` or a non-negative integer raises
     /// `TypeError` or `OverflowError`. Nothing is recorded in either case.
-    #[pyo3(signature = (msg, ctx, *, version="v1"))]
     fn sign_stateless(
         &self,
         py: Python<'_>,
         msg: &Bound<'_, PyAny>,
         ctx: &Bound<'_, PyAny>,
-        version: &str,
     ) -> PyResult<Py<PyBytes>> {
-        let version = crate::signature_version(version)?;
         let msg = extract_bytes(py, msg)?;
         let ctx = extract_bytes(py, ctx)?;
         let suite = self.handle.suite();
 
         let mut sig_out = vec![0u8; pqhybridsign_abi::signature_len(suite)];
         let mut budget = PyBudget::new(self.budget.bind(py).clone());
-        let outcome =
-            version.sign_stateless_with_handle(&self.handle, &mut budget, &msg, &ctx, &mut sig_out);
+        let outcome = pqhybridsign_abi::sign_stateless_with_handle(
+            &self.handle,
+            &mut budget,
+            &msg,
+            &ctx,
+            &mut sig_out,
+        );
 
         // Preserve the original Python exception instead of the ABI's flat
         // store-failure code. Failed reads already stop before signing.
@@ -810,7 +809,7 @@ fn stored_public_key(
 ///
 /// `WrongEntryPointForSuiteError` for the four stateless suites; use
 /// `verify` instead.
-#[pyfunction(signature = (suite, pk, msg, ctx, sig, *, version="v1"))]
+#[pyfunction]
 fn verify_stateful(
     py: Python<'_>,
     suite: PySuite,
@@ -818,16 +817,12 @@ fn verify_stateful(
     msg: &Bound<'_, PyAny>,
     ctx: &Bound<'_, PyAny>,
     sig: &Bound<'_, PyAny>,
-    version: &str,
 ) -> PyResult<bool> {
-    let version = crate::signature_version(version)?;
     let pk = extract_bytes(py, pk)?;
     let msg = extract_bytes(py, msg)?;
     let ctx = extract_bytes(py, ctx)?;
     let sig = extract_bytes(py, sig)?;
-    version
-        .verify_stateful(suite.into(), &pk, &msg, &ctx, &sig)
-        .map_err(to_py_err)
+    pqhybridsign_abi::verify_stateful(suite.into(), &pk, &msg, &ctx, &sig).map_err(to_py_err)
 }
 
 /// Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
@@ -841,7 +836,7 @@ fn verify_stateful(
 /// # Errors
 ///
 /// The same as `verify_stateful`.
-#[pyfunction(signature = (suite, pk, msg, ctx, sig, *, version="v1"))]
+#[pyfunction]
 fn verify_stateless(
     py: Python<'_>,
     suite: PySuite,
@@ -849,16 +844,12 @@ fn verify_stateless(
     msg: &Bound<'_, PyAny>,
     ctx: &Bound<'_, PyAny>,
     sig: &Bound<'_, PyAny>,
-    version: &str,
 ) -> PyResult<bool> {
-    let version = crate::signature_version(version)?;
     let pk = extract_bytes(py, pk)?;
     let msg = extract_bytes(py, msg)?;
     let ctx = extract_bytes(py, ctx)?;
     let sig = extract_bytes(py, sig)?;
-    version
-        .verify_stateless(suite.into(), &pk, &msg, &ctx, &sig)
-        .map_err(to_py_err)
+    pqhybridsign_abi::verify_stateless(suite.into(), &pk, &msg, &ctx, &sig).map_err(to_py_err)
 }
 
 /// Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
@@ -896,33 +887,30 @@ fn verify_stateless(
 /// `WrongEntryPointForSuiteError` for the four stateless suites: their
 /// public key is a single form with no commitment in it, so there is
 /// nothing for this entry point to bind; use `verify`.
-#[pyfunction(signature = (suite, stored_public_key, pq_verify_key, msg, ctx, sig, *, version="v1"))]
+#[pyfunction]
 fn verify_with_stored_public_key_stateful(
+    py: Python<'_>,
     suite: PySuite,
     stored_public_key: &Bound<'_, PyAny>,
     pq_verify_key: &Bound<'_, PyAny>,
     msg: &Bound<'_, PyAny>,
     ctx: &Bound<'_, PyAny>,
     sig: &Bound<'_, PyAny>,
-    version: &str,
 ) -> PyResult<bool> {
-    let py = sig.py();
-    let version = crate::signature_version(version)?;
     let stored_public_key = extract_bytes(py, stored_public_key)?;
     let pq_verify_key = extract_bytes(py, pq_verify_key)?;
     let msg = extract_bytes(py, msg)?;
     let ctx = extract_bytes(py, ctx)?;
     let sig = extract_bytes(py, sig)?;
-    version
-        .verify_with_stored_public_key_stateful(
-            suite.into(),
-            &stored_public_key,
-            &pq_verify_key,
-            &msg,
-            &ctx,
-            &sig,
-        )
-        .map_err(to_py_err)
+    pqhybridsign_abi::verify_with_stored_public_key_stateful(
+        suite.into(),
+        &stored_public_key,
+        &pq_verify_key,
+        &msg,
+        &ctx,
+        &sig,
+    )
+    .map_err(to_py_err)
 }
 
 /// Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
@@ -937,33 +925,30 @@ fn verify_with_stored_public_key_stateful(
 /// # Errors
 ///
 /// The same as `verify_with_stored_public_key_stateful`.
-#[pyfunction(signature = (suite, stored_public_key, pq_verify_key, msg, ctx, sig, *, version="v1"))]
+#[pyfunction]
 fn verify_with_stored_public_key_stateless(
+    py: Python<'_>,
     suite: PySuite,
     stored_public_key: &Bound<'_, PyAny>,
     pq_verify_key: &Bound<'_, PyAny>,
     msg: &Bound<'_, PyAny>,
     ctx: &Bound<'_, PyAny>,
     sig: &Bound<'_, PyAny>,
-    version: &str,
 ) -> PyResult<bool> {
-    let py = sig.py();
-    let version = crate::signature_version(version)?;
     let stored_public_key = extract_bytes(py, stored_public_key)?;
     let pq_verify_key = extract_bytes(py, pq_verify_key)?;
     let msg = extract_bytes(py, msg)?;
     let ctx = extract_bytes(py, ctx)?;
     let sig = extract_bytes(py, sig)?;
-    version
-        .verify_with_stored_public_key_stateless(
-            suite.into(),
-            &stored_public_key,
-            &pq_verify_key,
-            &msg,
-            &ctx,
-            &sig,
-        )
-        .map_err(to_py_err)
+    pqhybridsign_abi::verify_with_stored_public_key_stateless(
+        suite.into(),
+        &stored_public_key,
+        &pq_verify_key,
+        &msg,
+        &ctx,
+        &sig,
+    )
+    .map_err(to_py_err)
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

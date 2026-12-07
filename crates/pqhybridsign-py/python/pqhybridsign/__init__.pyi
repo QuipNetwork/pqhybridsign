@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-from typing import Any, Literal, Optional, Protocol, Union
+from typing import Any, Optional, Protocol, Union
 
 ReadableBuffer = Union[bytes, bytearray]
-_SignatureVersion = Literal["v1", "v2"]
 
 class PqHybridSignError(Exception):
-    """Base class for every error the library reports. An argument rejected
-    before it reaches the library, such as a `version` other than 'v1' or
-    'v2', raises `ValueError` instead."""
+    """Base class for every exception this module raises."""
 
 class BadLengthError(PqHybridSignError):
     """A byte string had the wrong length."""
@@ -210,18 +207,14 @@ class StatefulSecretKey:
 
     @property
     def suite(self) -> Suite: ...
-    def sign_stateful(
-        self, msg: ReadableBuffer, ctx: ReadableBuffer, *, version: _SignatureVersion = "v1"
-    ) -> bytes:
+    def sign_stateful(self, msg: ReadableBuffer, ctx: ReadableBuffer) -> bytes:
         """Sign `msg` under `ctx`, spending one leaf from this key's bound
         journal.
 
         After this call, including one that raised, persist `export()`
         before relying on the signature."""
 
-    def sign_stateless(
-        self, msg: ReadableBuffer, ctx: ReadableBuffer, *, version: _SignatureVersion = "v1"
-    ) -> bytes: ...
+    def sign_stateless(self, msg: ReadableBuffer, ctx: ReadableBuffer) -> bytes: ...
     def export(self) -> bytes:
         """Export this key's current state as bytes.
 
@@ -254,9 +247,7 @@ def keygen_from_component_seeds(
     """
 
 def sign(
-    suite: Suite, sk: ReadableBuffer, msg: ReadableBuffer, ctx: ReadableBuffer,
-    *,
-    version: _SignatureVersion = "v1",
+    suite: Suite, sk: ReadableBuffer, msg: ReadableBuffer, ctx: ReadableBuffer
 ) -> bytes:
     """Hedged (randomized) signing for `suite` (one of the four stateless
     suites)."""
@@ -267,8 +258,6 @@ def sign_deterministic(
     msg: ReadableBuffer,
     ctx: ReadableBuffer,
     nonce: ReadableBuffer,
-    *,
-    version: _SignatureVersion = "v1",
 ) -> bytes:
     """Deterministic signing for `suite` (one of the four stateless
     suites)."""
@@ -279,8 +268,6 @@ def verify(
     msg: ReadableBuffer,
     ctx: ReadableBuffer,
     sig: ReadableBuffer,
-    *,
-    version: _SignatureVersion = "v1",
 ) -> bool:
     """Verify `sig` over `msg` under `ctx` for `suite`, against `pk`.
     Covers all six suites. For ED_SH and SR_SH this accepts only a signature
@@ -295,8 +282,6 @@ def verify_stateful(
     msg: ReadableBuffer,
     ctx: ReadableBuffer,
     sig: ReadableBuffer,
-    *,
-    version: _SignatureVersion = "v1",
 ) -> bool:
     """Verify `sig` over `msg` under `ctx` for a stateful `suite` (ED_SH or
     SR_SH), accepting only a signature produced by `sign_stateful`, against one
@@ -314,8 +299,6 @@ def verify_stateless(
     msg: ReadableBuffer,
     ctx: ReadableBuffer,
     sig: ReadableBuffer,
-    *,
-    version: _SignatureVersion = "v1",
 ) -> bool:
     """The mirror image of `verify_stateful`: accepts only a signature
     produced by `sign_stateless`. Use this for rotation and recovery
@@ -443,8 +426,6 @@ def verify_with_stored_public_key_stateful(
     msg: ReadableBuffer,
     ctx: ReadableBuffer,
     sig: ReadableBuffer,
-    *,
-    version: _SignatureVersion = "v1",
 ) -> bool:
     """Verify `sig` over `msg` under `ctx` for a stateful `suite` (ED_SH or
     SR_SH), accepting only a signature produced by `sign_stateful`, against a
@@ -478,8 +459,6 @@ def verify_with_stored_public_key_stateless(
     msg: ReadableBuffer,
     ctx: ReadableBuffer,
     sig: ReadableBuffer,
-    *,
-    version: _SignatureVersion = "v1",
 ) -> bool:
     """The mirror image of `verify_with_stored_public_key_stateful`:
     accepts only a signature produced by `sign_stateless`. Use this for

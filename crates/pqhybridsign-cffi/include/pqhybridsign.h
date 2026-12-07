@@ -19,12 +19,6 @@
  *
  * Every function here is prefixed `pqhs_`.
  *
- * For identity-bound signatures use the _versioned signing and verification
- * functions with PQHS_SIGNATURE_V2. Unversioned calls select v1. Select the
- * required version from the enclosing protocol because both versions use the
- * same signature encoding. SHRINCS uses the same leaf journal and stateless
- * budget across versions.
- *
  * --- Every entry point returns an error code ---
  *
  * `0` (PQHS_OK) is success. A nonzero return is one of the PQHS_ERR_*
@@ -386,11 +380,6 @@
 #define PQHS_ERR_ALIASED_BUFFERS 102
 
 /**
- * The signature transcript selector is unknown.
- */
-#define PQHS_ERR_INVALID_SIGNATURE_VERSION 103
-
-/**
  * Width in bytes of a hybrid root seed, the `parent` and `out` of
  * [`pqhs_derive_hard_junction`] and [`pqhs_derive_hard_junction_path`].
  * It is also the width of a component seed, the `out` of [`pqhs_pq_seed`],
@@ -425,16 +414,6 @@
  * See [`PQHS_ROOT_SEED_LEN`] for why this is a literal.
  */
 #define PQHS_BIP39_ROOT_SEED_LEN 64
-
-/**
- * Original hybrid signature transcript.
- */
-#define PQHS_SIGNATURE_V1 1
-
-/**
- * Hybrid signature transcript bound to the complete composite public key.
- */
-#define PQHS_SIGNATURE_V2 2
 
 /**
  * Width in bytes of a key identity: the value
@@ -1086,26 +1065,6 @@ int pqhs_sign(uint8_t suite,
               size_t *sig_written);
 
 /**
- * Version-selected counterpart of [`pqhs_sign`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_sign`] apply.
- */
-int pqhs_sign_versioned(uint8_t version,
-                        uint8_t suite,
-                        const uint8_t *sk,
-                        size_t sk_len,
-                        const uint8_t *msg,
-                        size_t msg_len,
-                        const uint8_t *ctx,
-                        size_t ctx_len,
-                        uint8_t *sig_out,
-                        size_t sig_out_len,
-                        size_t *sig_written);
-
-/**
  * Deterministic signing for `suite`. Writes the signature into `sig_out`
  * and the number of bytes written into `*sig_written`.
  *
@@ -1134,28 +1093,6 @@ int pqhs_sign_deterministic(uint8_t suite,
                             uint8_t *sig_out,
                             size_t sig_out_len,
                             size_t *sig_written);
-
-/**
- * Version-selected counterpart of [`pqhs_sign_deterministic`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_sign_deterministic`] apply.
- */
-int pqhs_sign_deterministic_versioned(uint8_t version,
-                                      uint8_t suite,
-                                      const uint8_t *sk,
-                                      size_t sk_len,
-                                      const uint8_t *msg,
-                                      size_t msg_len,
-                                      const uint8_t *ctx,
-                                      size_t ctx_len,
-                                      const uint8_t *nonce,
-                                      size_t nonce_len,
-                                      uint8_t *sig_out,
-                                      size_t sig_out_len,
-                                      size_t *sig_written);
 
 /**
  * Verify `sig` over `msg` under `ctx` for `suite`, against `pk`. Covers all
@@ -1200,26 +1137,6 @@ int pqhs_verify(uint8_t suite,
                 const uint8_t *sig,
                 size_t sig_len,
                 bool *valid_out);
-
-/**
- * Version-selected counterpart of [`pqhs_verify`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_verify`] apply.
- */
-int pqhs_verify_versioned(uint8_t version,
-                          uint8_t suite,
-                          const uint8_t *pk,
-                          size_t pk_len,
-                          const uint8_t *msg,
-                          size_t msg_len,
-                          const uint8_t *ctx,
-                          size_t ctx_len,
-                          const uint8_t *sig,
-                          size_t sig_len,
-                          bool *valid_out);
 
 /**
  * Write the public key length for `suite`, in bytes, into `*out`.
@@ -1484,29 +1401,6 @@ int pqhs_sign_stateful(uint8_t suite,
                        size_t *sig_written);
 
 /**
- * Version-selected counterpart of [`pqhs_sign_stateful`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_sign_stateful`] apply.
- */
-int pqhs_sign_stateful_versioned(uint8_t version,
-                                 uint8_t suite,
-                                 const uint8_t *sk,
-                                 size_t sk_len,
-                                 const PqhsLeafJournal *journal,
-                                 const uint8_t *msg,
-                                 size_t msg_len,
-                                 const uint8_t *ctx,
-                                 size_t ctx_len,
-                                 uint8_t *sk_out,
-                                 size_t sk_out_len,
-                                 uint8_t *sig_out,
-                                 size_t sig_out_len,
-                                 size_t *sig_written);
-
-/**
  * Sign `msg` under `ctx` for `suite` without spending any leaf state, using
  * SHRINCS's stateless few-time path (specification section 21), and
  * spending one unit of the few-time stateless budget.
@@ -1553,27 +1447,6 @@ int pqhs_sign_stateless(uint8_t suite,
                         uint8_t *sig_out,
                         size_t sig_out_len,
                         size_t *sig_written);
-
-/**
- * Version-selected counterpart of [`pqhs_sign_stateless`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_sign_stateless`] apply.
- */
-int pqhs_sign_stateless_versioned(uint8_t version,
-                                  uint8_t suite,
-                                  const uint8_t *sk,
-                                  size_t sk_len,
-                                  const PqhsStatelessBudget *budget,
-                                  const uint8_t *msg,
-                                  size_t msg_len,
-                                  const uint8_t *ctx,
-                                  size_t ctx_len,
-                                  uint8_t *sig_out,
-                                  size_t sig_out_len,
-                                  size_t *sig_written);
 
 /**
  * Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
@@ -1623,26 +1496,6 @@ int pqhs_verify_stateful(uint8_t suite,
                          bool *valid_out);
 
 /**
- * Version-selected counterpart of [`pqhs_verify_stateful`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_verify_stateful`] apply.
- */
-int pqhs_verify_stateful_versioned(uint8_t version,
-                                   uint8_t suite,
-                                   const uint8_t *pk,
-                                   size_t pk_len,
-                                   const uint8_t *msg,
-                                   size_t msg_len,
-                                   const uint8_t *ctx,
-                                   size_t ctx_len,
-                                   const uint8_t *sig,
-                                   size_t sig_len,
-                                   bool *valid_out);
-
-/**
  * Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
  * only a signature produced by [`pqhs_sign_stateless`], against one whole
  * verify-form public key `pk`.
@@ -1670,26 +1523,6 @@ int pqhs_verify_stateless(uint8_t suite,
                           const uint8_t *sig,
                           size_t sig_len,
                           bool *valid_out);
-
-/**
- * Version-selected counterpart of [`pqhs_verify_stateless`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_verify_stateless`] apply.
- */
-int pqhs_verify_stateless_versioned(uint8_t version,
-                                    uint8_t suite,
-                                    const uint8_t *pk,
-                                    size_t pk_len,
-                                    const uint8_t *msg,
-                                    size_t msg_len,
-                                    const uint8_t *ctx,
-                                    size_t ctx_len,
-                                    const uint8_t *sig,
-                                    size_t sig_len,
-                                    bool *valid_out);
 
 /**
  * Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
@@ -1753,28 +1586,6 @@ int pqhs_verify_with_stored_public_key_stateful(uint8_t suite,
                                                 bool *valid_out);
 
 /**
- * Version-selected counterpart of [`pqhs_verify_with_stored_public_key_stateful`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_verify_with_stored_public_key_stateful`] apply.
- */
-int pqhs_verify_with_stored_public_key_stateful_versioned(uint8_t version,
-                                                          uint8_t suite,
-                                                          const uint8_t *stored_public_key,
-                                                          size_t stored_public_key_len,
-                                                          const uint8_t *pq_verify_key,
-                                                          size_t pq_verify_key_len,
-                                                          const uint8_t *msg,
-                                                          size_t msg_len,
-                                                          const uint8_t *ctx,
-                                                          size_t ctx_len,
-                                                          const uint8_t *sig,
-                                                          size_t sig_len,
-                                                          bool *valid_out);
-
-/**
  * Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
  * only a signature produced by [`pqhs_sign_stateless`], against a
  * signer-supplied verify key that must be the one `stored_public_key`
@@ -1805,28 +1616,6 @@ int pqhs_verify_with_stored_public_key_stateless(uint8_t suite,
                                                  const uint8_t *sig,
                                                  size_t sig_len,
                                                  bool *valid_out);
-
-/**
- * Version-selected counterpart of [`pqhs_verify_with_stored_public_key_stateless`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_verify_with_stored_public_key_stateless`] apply.
- */
-int pqhs_verify_with_stored_public_key_stateless_versioned(uint8_t version,
-                                                           uint8_t suite,
-                                                           const uint8_t *stored_public_key,
-                                                           size_t stored_public_key_len,
-                                                           const uint8_t *pq_verify_key,
-                                                           size_t pq_verify_key_len,
-                                                           const uint8_t *msg,
-                                                           size_t msg_len,
-                                                           const uint8_t *ctx,
-                                                           size_t ctx_len,
-                                                           const uint8_t *sig,
-                                                           size_t sig_len,
-                                                           bool *valid_out);
 
 /**
  * Import `sk` once and return an opaque handle through `out`.
@@ -1985,25 +1774,6 @@ int pqhs_stateful_key_sign(PqhsStatefulKey *key,
                            size_t *written);
 
 /**
- * Version-selected counterpart of [`pqhs_stateful_key_sign`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_stateful_key_sign`] apply.
- */
-int pqhs_stateful_key_sign_versioned(uint8_t version,
-                                     PqhsStatefulKey *key,
-                                     const PqhsLeafJournal *journal,
-                                     const uint8_t *msg,
-                                     size_t msg_len,
-                                     const uint8_t *ctx,
-                                     size_t ctx_len,
-                                     uint8_t *sig_out,
-                                     size_t sig_out_len,
-                                     size_t *written);
-
-/**
  * Sign `msg` under `ctx` with `key` without spending any leaf, using
  * SHRINCS's stateless few-time path (specification section 21), and
  * spending one unit of the few-time stateless budget.
@@ -2046,25 +1816,6 @@ int pqhs_stateful_key_sign_stateless(const PqhsStatefulKey *key,
                                      uint8_t *sig_out,
                                      size_t sig_out_len,
                                      size_t *written);
-
-/**
- * Version-selected counterpart of [`pqhs_stateful_key_sign_stateless`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_stateful_key_sign_stateless`] apply.
- */
-int pqhs_stateful_key_sign_stateless_versioned(uint8_t version,
-                                               const PqhsStatefulKey *key,
-                                               const PqhsStatelessBudget *budget,
-                                               const uint8_t *msg,
-                                               size_t msg_len,
-                                               const uint8_t *ctx,
-                                               size_t ctx_len,
-                                               uint8_t *sig_out,
-                                               size_t sig_out_len,
-                                               size_t *written);
 
 /**
  * Write the hybrid VRF proof length for `suite`, in bytes, into `*out`.

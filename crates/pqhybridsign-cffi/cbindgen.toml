@@ -21,12 +21,6 @@ header = """/* SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Every function here is prefixed `pqhs_`.
  *
- * For identity-bound signatures use the _versioned signing and verification
- * functions with PQHS_SIGNATURE_V2. Unversioned calls select v1. Select the
- * required version from the enclosing protocol because both versions use the
- * same signature encoding. SHRINCS uses the same leaf journal and stateless
- * budget across versions.
- *
  * --- Every entry point returns an error code ---
  *
  * `0` (PQHS_OK) is success. A nonzero return is one of the PQHS_ERR_*

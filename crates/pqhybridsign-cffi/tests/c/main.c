@@ -49,22 +49,12 @@ struct byte_span {
 
 struct lattice_vector {
     uint8_t suite;
-    struct byte_span root_seed, msg, ctx, nonce, public_key, v1_signature, v2_signature;
+    struct byte_span root_seed, msg, ctx, nonce, public_key, signature;
 };
 
 static const struct lattice_vector lattice_vectors[] = {
 #include "lattice_vectors.inc"
 };
-
-static int check_vector_verify(const struct lattice_vector *v, uint8_t version,
-                               struct byte_span signature, bool expected) {
-    bool valid = !expected;
-    int rc = pqhs_verify_versioned(version, v->suite, v->public_key.data, v->public_key.len,
-                                   v->msg.data, v->msg.len, v->ctx.data, v->ctx.len,
-                                   signature.data, signature.len, &valid);
-    return expect_rc("vector verify", rc, PQHS_OK) +
-           expect_true("vector verification result", valid == expected);
-}
 
 static int check_lattice_vector(const struct lattice_vector *v) {
     size_t sk_len, pk_len, sig_capacity;
@@ -86,22 +76,23 @@ static int check_lattice_vector(const struct lattice_vector *v) {
                             memcmp(pk, v->public_key.data, pk_len) == 0);
 
     size_t written = 0;
-    rc = pqhs_sign_deterministic_versioned(PQHS_SIGNATURE_V2, v->suite, sk, sk_len,
-                                           v->msg.data, v->msg.len, v->ctx.data, v->ctx.len,
-                                           v->nonce.data, v->nonce.len, sig, sig_capacity, &written);
-    failures += expect_rc("vector v2 sign", rc, PQHS_OK);
-    failures += expect_true("vector v2 signature bytes", rc == PQHS_OK && written <= sig_capacity &&
-                            written == v->v2_signature.len &&
-                            memcmp(sig, v->v2_signature.data, written) == 0);
-    failures += check_vector_verify(v, PQHS_SIGNATURE_V2, v->v2_signature, true);
-    failures += check_vector_verify(v, PQHS_SIGNATURE_V1, v->v1_signature, true);
-    failures += check_vector_verify(v, PQHS_SIGNATURE_V1, v->v2_signature, false);
-    failures += check_vector_verify(v, PQHS_SIGNATURE_V2, v->v1_signature, false);
+    rc = pqhs_sign_deterministic(v->suite, sk, sk_len, v->msg.data, v->msg.len,
+                                 v->ctx.data, v->ctx.len, v->nonce.data, v->nonce.len,
+                                 sig, sig_capacity, &written);
+    failures += expect_rc("vector sign", rc, PQHS_OK);
+    failures += expect_true("vector signature bytes", rc == PQHS_OK && written <= sig_capacity &&
+                            written == v->signature.len &&
+                            memcmp(sig, v->signature.data, written) == 0);
+    bool valid = false;
+    rc = pqhs_verify(v->suite, v->public_key.data, v->public_key.len, v->msg.data, v->msg.len,
+                     v->ctx.data, v->ctx.len, v->signature.data, v->signature.len, &valid);
+    failures += expect_rc("vector verify", rc, PQHS_OK);
+    failures += expect_true("vector signature verified", valid);
 done:
     free(sk);
     free(pk);
     free(sig);
-    if (failures) fprintf(stderr, "FAIL: H%u interoperability vector\n", (unsigned)v->suite);
+    if (failures) fprintf(stderr, "FAIL: H%u golden vector\n", (unsigned)v->suite);
     return failures;
 }
 
@@ -156,22 +147,6 @@ static int check_ed_ml44(void) {
                       &still_valid);
     failures += expect_rc("ed_ml44 verify (tampered) call", rc, PQHS_OK);
     failures += expect_true("ed_ml44 tampered message rejected", !still_valid);
-
-    rc = pqhs_verify_versioned(PQHS_SIGNATURE_V2, 1, pk, pk_len, msg, sizeof(msg),
-                               ctx, sizeof(ctx), sig, sig_len, &valid);
-    failures += expect_rc("v2 verify call", rc, PQHS_OK);
-    failures += expect_true("v2 rejects a v1 signature", !valid);
-    rc = pqhs_sign_versioned(PQHS_SIGNATURE_V2, 1, sk, sk_len, msg, sizeof(msg),
-                             ctx, sizeof(ctx), sig, sig_max_len, &sig_len);
-    failures += expect_rc("v2 sign", rc, PQHS_OK);
-    rc = pqhs_verify_versioned(PQHS_SIGNATURE_V2, 1, pk, pk_len, msg, sizeof(msg),
-                               ctx, sizeof(ctx), sig, sig_len, &valid);
-    failures += expect_rc("v2 verify", rc, PQHS_OK);
-    failures += expect_true("v2 signature verified", valid);
-    rc = pqhs_verify_versioned(0, 1, pk, pk_len, msg, sizeof(msg), ctx, sizeof(ctx),
-                               sig, sig_len, &valid);
-    failures += expect_rc("unknown version", rc, PQHS_ERR_INVALID_SIGNATURE_VERSION);
-    failures += expect_true("unknown version clears the result", !valid);
 
 done:
     free(sk);

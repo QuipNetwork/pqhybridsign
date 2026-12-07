@@ -88,25 +88,22 @@ pub(crate) fn keygen_from_component_seeds(
 /// [`StatefulSecretKey`](crate::stateful::StatefulSecretKey) methods
 /// instead. `BadLengthError` if `sk` is not exactly `secret_key_len(suite)`
 /// bytes.
-#[pyfunction(signature = (suite, sk, msg, ctx, *, version="v1"))]
+#[pyfunction]
 pub(crate) fn sign(
     py: Python<'_>,
     suite: PySuite,
     sk: &Bound<'_, PyAny>,
     msg: &Bound<'_, PyAny>,
     ctx: &Bound<'_, PyAny>,
-    version: &str,
 ) -> PyResult<Py<PyBytes>> {
-    let version = crate::signature_version(version)?;
     let suite: pqhybridsign_abi::Suite = suite.into();
     let sk = extract_bytes(py, sk)?;
     let msg = extract_bytes(py, msg)?;
     let ctx = extract_bytes(py, ctx)?;
 
     let mut sig = vec![0u8; pqhybridsign_abi::signature_len(suite)];
-    let n = version
-        .sign(suite, &sk, &msg, &ctx, &mut OsRng, &mut sig)
-        .map_err(to_py_err)?;
+    let n =
+        pqhybridsign_abi::sign(suite, &sk, &msg, &ctx, &mut OsRng, &mut sig).map_err(to_py_err)?;
     Ok(PyBytes::new(py, &sig[..n]).unbind())
 }
 
@@ -118,7 +115,7 @@ pub(crate) fn sign(
 /// # Errors
 ///
 /// The same as [`sign`].
-#[pyfunction(signature = (suite, sk, msg, ctx, nonce, *, version="v1"))]
+#[pyfunction]
 pub(crate) fn sign_deterministic(
     py: Python<'_>,
     suite: PySuite,
@@ -126,9 +123,7 @@ pub(crate) fn sign_deterministic(
     msg: &Bound<'_, PyAny>,
     ctx: &Bound<'_, PyAny>,
     nonce: &Bound<'_, PyAny>,
-    version: &str,
 ) -> PyResult<Py<PyBytes>> {
-    let version = crate::signature_version(version)?;
     let suite: pqhybridsign_abi::Suite = suite.into();
     let sk = extract_bytes(py, sk)?;
     let msg = extract_bytes(py, msg)?;
@@ -136,8 +131,7 @@ pub(crate) fn sign_deterministic(
     let nonce = extract_bytes(py, nonce)?;
 
     let mut sig = vec![0u8; pqhybridsign_abi::signature_len(suite)];
-    let n = version
-        .sign_deterministic(suite, &sk, &msg, &ctx, &nonce, &mut sig)
+    let n = pqhybridsign_abi::sign_deterministic(suite, &sk, &msg, &ctx, &nonce, &mut sig)
         .map_err(to_py_err)?;
     Ok(PyBytes::new(py, &sig[..n]).unbind())
 }
@@ -154,7 +148,7 @@ pub(crate) fn sign_deterministic(
 /// Returns `False`, never raises, for a malformed `pk` or `sig`: see
 /// `pqhybridsign_abi::verify` for why a verify failure is never
 /// distinguished by cause.
-#[pyfunction(signature = (suite, pk, msg, ctx, sig, *, version="v1"))]
+#[pyfunction]
 pub(crate) fn verify(
     py: Python<'_>,
     suite: PySuite,
@@ -162,15 +156,13 @@ pub(crate) fn verify(
     msg: &Bound<'_, PyAny>,
     ctx: &Bound<'_, PyAny>,
     sig: &Bound<'_, PyAny>,
-    version: &str,
 ) -> PyResult<bool> {
-    let version = crate::signature_version(version)?;
     let suite: pqhybridsign_abi::Suite = suite.into();
     let pk = extract_bytes(py, pk)?;
     let msg = extract_bytes(py, msg)?;
     let ctx = extract_bytes(py, ctx)?;
     let sig = extract_bytes(py, sig)?;
-    Ok(version.verify(suite, &pk, &msg, &ctx, &sig))
+    Ok(pqhybridsign_abi::verify(suite, &pk, &msg, &ctx, &sig))
 }
 
 /// The SHRINCS profile this build links against, for example

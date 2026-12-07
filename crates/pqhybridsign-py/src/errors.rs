@@ -17,9 +17,7 @@ create_exception!(
     _pqhybridsign,
     PqHybridSignError,
     PyException,
-    "Base class for every error the library reports. An argument rejected \
-     before it reaches the library, such as a `version` other than 'v1' or \
-     'v2', raises `ValueError` instead."
+    "Base class for every exception this module raises."
 );
 
 macro_rules! sub_exception {

@@ -101,8 +101,19 @@ fn ed_ml44_matches_the_generic_api() {
     .unwrap();
 
     let mut generic_sig = vec![0u8; <EdMl44 as CoreSuite>::SIGNATURE_LEN];
-    composite::sign_deterministic::<EdMl44>(&generic_sk, MSG, CTX, b"nonce", &mut generic_sig)
-        .unwrap();
+    composite::sign_deterministic::<EdMl44>(
+        &composite::signing_key::<EdMl44>(
+            &generic_sk,
+            &generic_pk,
+            &mut vec![0; <EdMl44 as CoreSuite>::PUBLIC_KEY_LEN],
+        )
+        .unwrap(),
+        MSG,
+        CTX,
+        b"nonce",
+        &mut generic_sig,
+    )
+    .unwrap();
 
     assert_eq!(&abi_sig[..n], &generic_sig[..]);
     assert!(pqhybridsign_abi::verify(
@@ -375,8 +386,19 @@ fn sr_ml44_dispatch_matches_the_generic_api() {
     pqhybridsign_abi::sign_deterministic(Suite::SrMl44, &abi_sk, MSG, CTX, b"nonce", &mut abi_sig)
         .unwrap();
     let mut generic_sig = vec![0u8; <SrMl44 as CoreSuite>::SIGNATURE_LEN];
-    composite::sign_deterministic::<SrMl44>(&generic_sk, MSG, CTX, b"nonce", &mut generic_sig)
-        .unwrap();
+    composite::sign_deterministic::<SrMl44>(
+        &composite::signing_key::<SrMl44>(
+            &generic_sk,
+            &generic_pk,
+            &mut vec![0; <SrMl44 as CoreSuite>::PUBLIC_KEY_LEN],
+        )
+        .unwrap(),
+        MSG,
+        CTX,
+        b"nonce",
+        &mut generic_sig,
+    )
+    .unwrap();
     assert_eq!(abi_sig, generic_sig);
 
     assert!(pqhybridsign_abi::verify(
@@ -420,7 +442,12 @@ fn sr_fn512_dispatch_matches_the_generic_api() {
     .unwrap();
     let mut generic_sig = vec![0u8; <SrFn512 as DeltaSuite>::MAX_SIGNATURE_LEN];
     let generic_n = composite_delta::sign_deterministic::<SrFn512>(
-        &generic_sk,
+        &composite_delta::signing_key::<SrFn512>(
+            &generic_sk,
+            &generic_pk,
+            &mut vec![0; <SrFn512 as DeltaSuite>::PUBLIC_KEY_LEN],
+        )
+        .unwrap(),
         MSG,
         CTX,
         b"nonce",

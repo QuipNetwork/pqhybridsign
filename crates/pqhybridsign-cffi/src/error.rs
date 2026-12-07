@@ -146,8 +146,6 @@ pub const PQHS_ERR_PANIC: c_int = 101;
 /// [`crate::pqhs_sign_stateful`], where passing the same buffer twice is
 /// the most natural way to write an in-place key update in C.
 pub const PQHS_ERR_ALIASED_BUFFERS: c_int = 102;
-/// The signature transcript selector is unknown.
-pub const PQHS_ERR_INVALID_SIGNATURE_VERSION: c_int = 103;
 
 /// The stable code [`crate::pqhs_error_message`] and every other function in
 /// this crate return for `error`.
@@ -199,7 +197,6 @@ pub extern "C" fn pqhs_error_message(code: c_int) -> *const c_char {
         }
         PQHS_ERR_NULL_POINTER => c"a required pointer argument was null",
         PQHS_ERR_PANIC => c"an internal panic was caught at the C boundary",
-        PQHS_ERR_INVALID_SIGNATURE_VERSION => c"unknown signature version",
         PQHS_ERR_ALIASED_BUFFERS => {
             c"two buffer arguments that must not alias pointed at overlapping memory"
         }
@@ -278,7 +275,6 @@ mod tests {
             PQHS_ERR_NULL_POINTER,
             PQHS_ERR_PANIC,
             PQHS_ERR_ALIASED_BUFFERS,
-            PQHS_ERR_INVALID_SIGNATURE_VERSION,
         ] {
             let msg = unsafe { std::ffi::CStr::from_ptr(pqhs_error_message(code)) }
                 .to_str()
@@ -288,7 +284,6 @@ mod tests {
         assert_eq!(PQHS_ERR_NULL_POINTER, 100);
         assert_eq!(PQHS_ERR_PANIC, 101);
         assert_eq!(PQHS_ERR_ALIASED_BUFFERS, 102);
-        assert_eq!(PQHS_ERR_INVALID_SIGNATURE_VERSION, 103);
     }
 
     #[test]

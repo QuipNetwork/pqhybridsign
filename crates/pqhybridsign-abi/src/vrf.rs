@@ -35,6 +35,7 @@
 //! to bytes, so a binding must hold it. [`VrfStatelessKey`] is that
 //! holder, built the same way [`crate::StatefulKeyHandle`] is.
 
+use crate::stateless_suites::{delta_key, fixed_key};
 use pqhybridsign::budget::StatelessBudgetStore;
 use pqhybridsign::shrincs::{EdSh, SrSh};
 use pqhybridsign::stateful_composite::SecretKey;
@@ -147,7 +148,7 @@ fn prove_fixed<S: CoreSuite>(
 where
     S::Classical: ClassicalVrf,
 {
-    Ok(vrf::sign::<S>(sk, input, rng, proof_out)?)
+    Ok(vrf::sign::<S>(&fixed_key::<S>(sk)?, input, rng, proof_out)?)
 }
 
 fn prove_delta<S: DeltaSuite>(
@@ -159,7 +160,12 @@ fn prove_delta<S: DeltaSuite>(
 where
     S::Classical: ClassicalVrf,
 {
-    Ok(vrf::sign_delta::<S>(sk, input, rng, proof_out)?)
+    Ok(vrf::sign_delta::<S>(
+        &delta_key::<S>(sk)?,
+        input,
+        rng,
+        proof_out,
+    )?)
 }
 
 /// Evaluate the hybrid VRF with a reproducible classical proof.
@@ -196,7 +202,11 @@ fn prove_fixed_deterministic<S: CoreSuite>(
 where
     S::Classical: ClassicalVrf,
 {
-    Ok(vrf::sign_deterministic::<S>(sk, input, proof_out)?)
+    Ok(vrf::sign_deterministic::<S>(
+        &fixed_key::<S>(sk)?,
+        input,
+        proof_out,
+    )?)
 }
 
 fn prove_delta_deterministic<S: DeltaSuite>(
@@ -207,7 +217,11 @@ fn prove_delta_deterministic<S: DeltaSuite>(
 where
     S::Classical: ClassicalVrf,
 {
-    Ok(vrf::sign_delta_deterministic::<S>(sk, input, proof_out)?)
+    Ok(vrf::sign_delta_deterministic::<S>(
+        &delta_key::<S>(sk)?,
+        input,
+        proof_out,
+    )?)
 }
 
 /// Verify a hybrid VRF proof. Both halves must accept.

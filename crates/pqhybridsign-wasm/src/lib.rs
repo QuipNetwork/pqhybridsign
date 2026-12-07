@@ -190,8 +190,8 @@ use std::cell::RefCell;
 
 use js_sys::{Array, Function, Object, Reflect, Uint8Array};
 use pqhybridsign_abi::{
-    BudgetKey, KeyIdentity, LeafJournal, SignatureVersion, StatefulKeyHandle, StatelessBudgetStore,
-    KEY_IDENTITY_LEN,
+    sign_stateful_with_handle, sign_stateless_with_handle, BudgetKey, KeyIdentity, LeafJournal,
+    StatefulKeyHandle, StatelessBudgetStore, KEY_IDENTITY_LEN,
 };
 use rand_core::OsRng;
 use wasm_bindgen::prelude::*;
@@ -327,10 +327,6 @@ fn any_suite(name: &str) -> Result<pqhybridsign_abi::Suite, String> {
 /// Wrap an error message as a thrown JavaScript `Error`.
 fn js_error(message: impl core::fmt::Display) -> JsValue {
     JsValue::from(js_sys::Error::new(&message.to_string()))
-}
-
-fn signature_version(name: &str) -> Result<SignatureVersion, JsValue> {
-    SignatureVersion::from_name(name).ok_or_else(|| js_error("version must be v1 or v2"))
 }
 
 /// Copy `bytes` into a fixed-size array, or report a JavaScript `Error`
@@ -501,24 +497,11 @@ pub fn sign(
     msg: &[u8],
     ctx: &[u8],
 ) -> Result<Uint8Array, JsValue> {
-    sign_versioned("v1", suite, secret_key, msg, ctx)
-}
-
-/// Version-selected counterpart of `sign`. Pass "v1" or "v2" from protocol state.
-#[wasm_bindgen(js_name = signVersioned)]
-pub fn sign_versioned(
-    version: &str,
-    suite: &str,
-    secret_key: Vec<u8>,
-    msg: &[u8],
-    ctx: &[u8],
-) -> Result<Uint8Array, JsValue> {
     let secret_key = Zeroizing::new(secret_key);
-    let version = signature_version(version)?;
     let suite = stateless_suite(suite).map_err(js_error)?;
     let mut sig = vec![0u8; pqhybridsign_abi::signature_len(suite)];
 
-    let result = version.sign(suite, &secret_key, msg, ctx, &mut OsRng, &mut sig);
+    let result = pqhybridsign_abi::sign(suite, &secret_key, msg, ctx, &mut OsRng, &mut sig);
 
     let n = result.map_err(js_error)?;
     Ok(Uint8Array::from(&sig[..n]))
@@ -540,25 +523,12 @@ pub fn sign_deterministic(
     ctx: &[u8],
     nonce: &[u8],
 ) -> Result<Uint8Array, JsValue> {
-    sign_deterministic_versioned("v1", suite, secret_key, msg, ctx, nonce)
-}
-
-/// Version-selected counterpart of `signDeterministic`. Pass "v1" or "v2" from protocol state.
-#[wasm_bindgen(js_name = signDeterministicVersioned)]
-pub fn sign_deterministic_versioned(
-    version: &str,
-    suite: &str,
-    secret_key: Vec<u8>,
-    msg: &[u8],
-    ctx: &[u8],
-    nonce: &[u8],
-) -> Result<Uint8Array, JsValue> {
     let secret_key = Zeroizing::new(secret_key);
-    let version = signature_version(version)?;
     let suite = stateless_suite(suite).map_err(js_error)?;
     let mut sig = vec![0u8; pqhybridsign_abi::signature_len(suite)];
 
-    let result = version.sign_deterministic(suite, &secret_key, msg, ctx, nonce, &mut sig);
+    let result =
+        pqhybridsign_abi::sign_deterministic(suite, &secret_key, msg, ctx, nonce, &mut sig);
 
     let n = result.map_err(js_error)?;
     Ok(Uint8Array::from(&sig[..n]))
@@ -598,22 +568,8 @@ pub fn verify(
     ctx: &[u8],
     sig: &[u8],
 ) -> Result<bool, JsValue> {
-    verify_versioned("v1", suite, public_key, msg, ctx, sig)
-}
-
-/// Version-selected counterpart of `verify`. Pass "v1" or "v2" from protocol state.
-#[wasm_bindgen(js_name = verifyVersioned)]
-pub fn verify_versioned(
-    version: &str,
-    suite: &str,
-    public_key: &[u8],
-    msg: &[u8],
-    ctx: &[u8],
-    sig: &[u8],
-) -> Result<bool, JsValue> {
-    let version = signature_version(version)?;
     let suite = any_suite(suite).map_err(js_error)?;
-    Ok(version.verify(suite, public_key, msg, ctx, sig))
+    Ok(pqhybridsign_abi::verify(suite, public_key, msg, ctx, sig))
 }
 
 /// Verify `sig` over `msg` under `ctx` for a stateful suite (`"ED-SH"` or
@@ -643,24 +599,8 @@ pub fn verify_stateful(
     ctx: &[u8],
     sig: &[u8],
 ) -> Result<bool, JsValue> {
-    verify_stateful_versioned("v1", suite, public_key, msg, ctx, sig)
-}
-
-/// Version-selected counterpart of `verifyStateful`. Pass "v1" or "v2" from protocol state.
-#[wasm_bindgen(js_name = verifyStatefulVersioned)]
-pub fn verify_stateful_versioned(
-    version: &str,
-    suite: &str,
-    public_key: &[u8],
-    msg: &[u8],
-    ctx: &[u8],
-    sig: &[u8],
-) -> Result<bool, JsValue> {
-    let version = signature_version(version)?;
     let suite = stateful_suite(suite).map_err(js_error)?;
-    version
-        .verify_stateful(suite, public_key, msg, ctx, sig)
-        .map_err(js_error)
+    pqhybridsign_abi::verify_stateful(suite, public_key, msg, ctx, sig).map_err(js_error)
 }
 
 /// Verify `sig` over `msg` under `ctx` for a stateful suite (`"ED-SH"` or
@@ -684,24 +624,8 @@ pub fn verify_stateless(
     ctx: &[u8],
     sig: &[u8],
 ) -> Result<bool, JsValue> {
-    verify_stateless_versioned("v1", suite, public_key, msg, ctx, sig)
-}
-
-/// Version-selected counterpart of `verifyStateless`. Pass "v1" or "v2" from protocol state.
-#[wasm_bindgen(js_name = verifyStatelessVersioned)]
-pub fn verify_stateless_versioned(
-    version: &str,
-    suite: &str,
-    public_key: &[u8],
-    msg: &[u8],
-    ctx: &[u8],
-    sig: &[u8],
-) -> Result<bool, JsValue> {
-    let version = signature_version(version)?;
     let suite = stateful_suite(suite).map_err(js_error)?;
-    version
-        .verify_stateless(suite, public_key, msg, ctx, sig)
-        .map_err(js_error)
+    pqhybridsign_abi::verify_stateless(suite, public_key, msg, ctx, sig).map_err(js_error)
 }
 
 /// Stored public key length, in bytes, for `suite`: the form a verifier
@@ -776,8 +700,8 @@ pub fn verify_with_stored_public_key_stateful(
     ctx: &[u8],
     sig: &[u8],
 ) -> Result<bool, JsValue> {
-    verify_with_stored_public_key_stateful_versioned(
-        "v1",
+    let suite = stateful_suite(suite).map_err(js_error)?;
+    pqhybridsign_abi::verify_with_stored_public_key_stateful(
         suite,
         stored_public_key,
         pq_verify_key,
@@ -785,44 +709,7 @@ pub fn verify_with_stored_public_key_stateful(
         ctx,
         sig,
     )
-}
-
-/// Verify a v1 stateful-path signature against the trusted stored key.
-#[wasm_bindgen(js_name = verifyWithStoredPublicKey)]
-pub fn verify_with_stored_public_key(
-    suite: &str,
-    stored_public_key: &[u8],
-    pq_verify_key: &[u8],
-    msg: &[u8],
-    ctx: &[u8],
-    sig: &[u8],
-) -> Result<bool, JsValue> {
-    verify_with_stored_public_key_stateful(suite, stored_public_key, pq_verify_key, msg, ctx, sig)
-}
-
-/// Version-selected counterpart of `verifyWithStoredPublicKeyStateful`. Pass "v1" or "v2" from protocol state.
-#[wasm_bindgen(js_name = verifyWithStoredPublicKeyStatefulVersioned)]
-pub fn verify_with_stored_public_key_stateful_versioned(
-    version: &str,
-    suite: &str,
-    stored_public_key: &[u8],
-    pq_verify_key: &[u8],
-    msg: &[u8],
-    ctx: &[u8],
-    sig: &[u8],
-) -> Result<bool, JsValue> {
-    let version = signature_version(version)?;
-    let suite = stateful_suite(suite).map_err(js_error)?;
-    version
-        .verify_with_stored_public_key_stateful(
-            suite,
-            stored_public_key,
-            pq_verify_key,
-            msg,
-            ctx,
-            sig,
-        )
-        .map_err(js_error)
+    .map_err(js_error)
 }
 
 /// Verify `sig` over `msg` under `ctx` for a stateful suite (`"ED-SH"` or
@@ -849,8 +736,8 @@ pub fn verify_with_stored_public_key_stateless(
     ctx: &[u8],
     sig: &[u8],
 ) -> Result<bool, JsValue> {
-    verify_with_stored_public_key_stateless_versioned(
-        "v1",
+    let suite = stateful_suite(suite).map_err(js_error)?;
+    pqhybridsign_abi::verify_with_stored_public_key_stateless(
         suite,
         stored_public_key,
         pq_verify_key,
@@ -858,31 +745,7 @@ pub fn verify_with_stored_public_key_stateless(
         ctx,
         sig,
     )
-}
-
-/// Version-selected counterpart of `verifyWithStoredPublicKeyStateless`. Pass "v1" or "v2" from protocol state.
-#[wasm_bindgen(js_name = verifyWithStoredPublicKeyStatelessVersioned)]
-pub fn verify_with_stored_public_key_stateless_versioned(
-    version: &str,
-    suite: &str,
-    stored_public_key: &[u8],
-    pq_verify_key: &[u8],
-    msg: &[u8],
-    ctx: &[u8],
-    sig: &[u8],
-) -> Result<bool, JsValue> {
-    let version = signature_version(version)?;
-    let suite = stateful_suite(suite).map_err(js_error)?;
-    version
-        .verify_with_stored_public_key_stateless(
-            suite,
-            stored_public_key,
-            pq_verify_key,
-            msg,
-            ctx,
-            sig,
-        )
-        .map_err(js_error)
+    .map_err(js_error)
 }
 
 // ---- Stateful suites (ED-SH, SR-SH): the leaf journal and budget bridges ----
@@ -1358,27 +1221,13 @@ pub fn sign_stateful(
     msg: &[u8],
     ctx: &[u8],
 ) -> Result<SignStatefulResult, JsValue> {
-    sign_stateful_versioned("v1", suite, secret_key, journal, msg, ctx)
-}
-
-/// Version-selected counterpart of `signStateful`. Pass "v1" or "v2" from protocol state.
-#[wasm_bindgen(js_name = signStatefulVersioned)]
-pub fn sign_stateful_versioned(
-    version: &str,
-    suite: &str,
-    secret_key: Vec<u8>,
-    journal: &JsValue,
-    msg: &[u8],
-    ctx: &[u8],
-) -> Result<SignStatefulResult, JsValue> {
     let secret_key = Zeroizing::new(secret_key);
-    let version = signature_version(version)?;
     let suite = stateful_suite(suite).map_err(js_error)?;
     let mut sk_out = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(suite)]);
     let mut sig = vec![0u8; pqhybridsign_abi::signature_len(suite)];
     let mut journal = JsJournal::new(journal);
 
-    let result = version.sign_stateful(
+    let result = pqhybridsign_abi::sign_stateful(
         suite,
         &secret_key,
         &mut journal,
@@ -1431,26 +1280,13 @@ pub fn sign_stateless(
     msg: &[u8],
     ctx: &[u8],
 ) -> Result<Uint8Array, JsValue> {
-    sign_stateless_versioned("v1", suite, secret_key, budget, msg, ctx)
-}
-
-/// Version-selected counterpart of `signStateless`. Pass "v1" or "v2" from protocol state.
-#[wasm_bindgen(js_name = signStatelessVersioned)]
-pub fn sign_stateless_versioned(
-    version: &str,
-    suite: &str,
-    secret_key: Vec<u8>,
-    budget: &JsValue,
-    msg: &[u8],
-    ctx: &[u8],
-) -> Result<Uint8Array, JsValue> {
     let secret_key = Zeroizing::new(secret_key);
-    let version = signature_version(version)?;
     let suite = stateful_suite(suite).map_err(js_error)?;
     let mut sig = vec![0u8; pqhybridsign_abi::signature_len(suite)];
     let mut budget = JsBudget::new(budget);
 
-    let result = version.sign_stateless(suite, &secret_key, &mut budget, msg, ctx, &mut sig);
+    let result =
+        pqhybridsign_abi::sign_stateless(suite, &secret_key, &mut budget, msg, ctx, &mut sig);
 
     if let Some(err) = budget.take_error() {
         return Err(err);
@@ -1578,24 +1414,10 @@ impl StatefulKey {
         msg: &[u8],
         ctx: &[u8],
     ) -> Result<Uint8Array, JsValue> {
-        self.sign_stateful_versioned("v1", journal, msg, ctx)
-    }
-
-    /// Version-selected counterpart of `signStateful`. Pass "v1" or "v2" from protocol state.
-    #[wasm_bindgen(js_name = signStatefulVersioned)]
-    pub fn sign_stateful_versioned(
-        &mut self,
-        version: &str,
-        journal: &JsValue,
-        msg: &[u8],
-        ctx: &[u8],
-    ) -> Result<Uint8Array, JsValue> {
-        let version = signature_version(version)?;
         let mut sig = vec![0u8; pqhybridsign_abi::signature_len(self.inner.suite())];
         let mut journal = JsJournal::new(journal);
 
-        let result =
-            version.sign_stateful_with_handle(&mut self.inner, &mut journal, msg, ctx, &mut sig);
+        let result = sign_stateful_with_handle(&mut self.inner, &mut journal, msg, ctx, &mut sig);
 
         if let Some(err) = journal.take_error() {
             return Err(err);
@@ -1627,24 +1449,10 @@ impl StatefulKey {
         msg: &[u8],
         ctx: &[u8],
     ) -> Result<Uint8Array, JsValue> {
-        self.sign_stateless_versioned("v1", budget, msg, ctx)
-    }
-
-    /// Version-selected counterpart of `signStateless`. Pass "v1" or "v2" from protocol state.
-    #[wasm_bindgen(js_name = signStatelessVersioned)]
-    pub fn sign_stateless_versioned(
-        &self,
-        version: &str,
-        budget: &JsValue,
-        msg: &[u8],
-        ctx: &[u8],
-    ) -> Result<Uint8Array, JsValue> {
-        let version = signature_version(version)?;
         let mut sig = vec![0u8; pqhybridsign_abi::signature_len(self.inner.suite())];
         let mut budget = JsBudget::new(budget);
 
-        let result =
-            version.sign_stateless_with_handle(&self.inner, &mut budget, msg, ctx, &mut sig);
+        let result = sign_stateless_with_handle(&self.inner, &mut budget, msg, ctx, &mut sig);
 
         if let Some(err) = budget.take_error() {
             return Err(err);

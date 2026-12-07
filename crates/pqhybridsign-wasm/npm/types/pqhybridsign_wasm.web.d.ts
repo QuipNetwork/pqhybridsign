@@ -160,10 +160,6 @@ export class StatefulKey {
      */
     signStateful(journal: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
     /**
-     * Version-selected counterpart of `signStateful`. Pass "v1" or "v2" from protocol state.
-     */
-    signStatefulVersioned(version: string, journal: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
-    /**
      * Sign `msg` under `ctx` without spending a leaf, spending one unit
      * of the few-time stateless budget instead.
      *
@@ -181,10 +177,6 @@ export class StatefulKey {
      * threw is re-thrown unchanged.
      */
     signStateless(budget: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
-    /**
-     * Version-selected counterpart of `signStateless`. Pass "v1" or "v2" from protocol state.
-     */
-    signStatelessVersioned(version: string, budget: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
 }
 
 /**
@@ -515,11 +507,6 @@ export function sign(suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx
 export function signDeterministic(suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, nonce: Uint8Array): Uint8Array;
 
 /**
- * Version-selected counterpart of `signDeterministic`. Pass "v1" or "v2" from protocol state.
- */
-export function signDeterministicVersioned(version: string, suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, nonce: Uint8Array): Uint8Array;
-
-/**
  * Sign `msg` under `ctx` for a stateful `suite` (`"ED-SH"` or `"SR-SH"`), spending
  * one leaf recorded through `journal`.
  *
@@ -552,11 +539,6 @@ export function signDeterministicVersioned(version: string, suite: string, secre
 export function signStateful(suite: string, secret_key: Uint8Array, journal: any, msg: Uint8Array, ctx: Uint8Array): SignStatefulResult;
 
 /**
- * Version-selected counterpart of `signStateful`. Pass "v1" or "v2" from protocol state.
- */
-export function signStatefulVersioned(version: string, suite: string, secret_key: Uint8Array, journal: any, msg: Uint8Array, ctx: Uint8Array): SignStatefulResult;
-
-/**
  * Sign `msg` under `ctx` for a stateful `suite` without spending a leaf,
  * spending one unit of the few-time stateless budget instead.
  *
@@ -580,16 +562,6 @@ export function signStatefulVersioned(version: string, suite: string, secret_key
  * re-thrown unchanged.
  */
 export function signStateless(suite: string, secret_key: Uint8Array, budget: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
-
-/**
- * Version-selected counterpart of `signStateless`. Pass "v1" or "v2" from protocol state.
- */
-export function signStatelessVersioned(version: string, suite: string, secret_key: Uint8Array, budget: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
-
-/**
- * Version-selected counterpart of `sign`. Pass "v1" or "v2" from protocol state.
- */
-export function signVersioned(version: string, suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
 
 /**
  * Maximum signature length, in bytes, for `suite`. ED-FN-512, SR-FN-512, ED-SH and SR-SH are
@@ -709,11 +681,6 @@ export function verify(suite: string, public_key: Uint8Array, msg: Uint8Array, c
 export function verifyStateful(suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
- * Version-selected counterpart of `verifyStateful`. Pass "v1" or "v2" from protocol state.
- */
-export function verifyStatefulVersioned(version: string, suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
  * Verify `sig` over `msg` under `ctx` for a stateful suite (`"ED-SH"` or
  * `"SR-SH"`), accepting only a signature produced by
  * [`signStateless`](sign_stateless), against one whole verify-form
@@ -729,21 +696,6 @@ export function verifyStatefulVersioned(version: string, suite: string, public_k
  * The same as [`verifyStateful`](verify_stateful).
  */
 export function verifyStateless(suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
- * Version-selected counterpart of `verifyStateless`. Pass "v1" or "v2" from protocol state.
- */
-export function verifyStatelessVersioned(version: string, suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
- * Version-selected counterpart of `verify`. Pass "v1" or "v2" from protocol state.
- */
-export function verifyVersioned(version: string, suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
- * Verify a v1 stateful-path signature against the trusted stored key.
- */
-export function verifyWithStoredPublicKey(suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
  * Verify `sig` over `msg` under `ctx` for a stateful suite (`"ED-SH"` or
@@ -785,11 +737,6 @@ export function verifyWithStoredPublicKey(suite: string, stored_public_key: Uint
 export function verifyWithStoredPublicKeyStateful(suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
- * Version-selected counterpart of `verifyWithStoredPublicKeyStateful`. Pass "v1" or "v2" from protocol state.
- */
-export function verifyWithStoredPublicKeyStatefulVersioned(version: string, suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
  * Verify `sig` over `msg` under `ctx` for a stateful suite (`"ED-SH"` or
  * `"SR-SH"`), accepting only a signature produced by
  * [`signStateless`](sign_stateless), against a signer-supplied verify key
@@ -807,11 +754,6 @@ export function verifyWithStoredPublicKeyStatefulVersioned(version: string, suit
  * [`verifyWithStoredPublicKeyStateful`](verify_with_stored_public_key_stateful).
  */
 export function verifyWithStoredPublicKeyStateless(suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
- * Version-selected counterpart of `verifyWithStoredPublicKeyStateless`. Pass "v1" or "v2" from protocol state.
- */
-export function verifyWithStoredPublicKeyStatelessVersioned(version: string, suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
  * Derive 32 output bytes from a verified hybrid VRF proof.
@@ -924,34 +866,22 @@ export interface InitOutput {
     readonly secretKeyLen: (a: number, b: number) => [number, number, number];
     readonly sign: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly signDeterministic: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
-    readonly signDeterministicVersioned: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number];
     readonly signStateful: (a: number, b: number, c: number, d: number, e: any, f: number, g: number, h: number, i: number) => [number, number, number];
-    readonly signStatefulVersioned: (a: number, b: number, c: number, d: number, e: number, f: number, g: any, h: number, i: number, j: number, k: number) => [number, number, number];
     readonly signStateless: (a: number, b: number, c: number, d: number, e: any, f: number, g: number, h: number, i: number) => [number, number, number];
-    readonly signStatelessVersioned: (a: number, b: number, c: number, d: number, e: number, f: number, g: any, h: number, i: number, j: number, k: number) => [number, number, number];
-    readonly signVersioned: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly signatureLen: (a: number, b: number) => [number, number, number];
     readonly statefulkey_export: (a: number) => [number, number, number];
     readonly statefulkey_keyIdentity: (a: number) => any;
     readonly statefulkey_open: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly statefulkey_signStateful: (a: number, b: any, c: number, d: number, e: number, f: number) => [number, number, number];
-    readonly statefulkey_signStatefulVersioned: (a: number, b: number, c: number, d: any, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly statefulkey_signStateless: (a: number, b: any, c: number, d: number, e: number, f: number) => [number, number, number];
-    readonly statefulkey_signStatelessVersioned: (a: number, b: number, c: number, d: any, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly storedPublicKeyLen: (a: number, b: number) => [number, number, number];
     readonly substrateEd25519Seed: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly substrateSr25519Seed: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly verify: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly verifyStateful: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
-    readonly verifyStatefulVersioned: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number];
     readonly verifyStateless: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
-    readonly verifyStatelessVersioned: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number];
-    readonly verifyVersioned: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number];
-    readonly verifyWithStoredPublicKey: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number];
     readonly verifyWithStoredPublicKeyStateful: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number];
-    readonly verifyWithStoredPublicKeyStatefulVersioned: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];
     readonly verifyWithStoredPublicKeyStateless: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number];
-    readonly verifyWithStoredPublicKeyStatelessVersioned: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];
     readonly vrfMakeBytes: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly vrfProofLen: (a: number, b: number) => [number, number, number];
     readonly vrfProve: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];

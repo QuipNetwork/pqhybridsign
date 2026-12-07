@@ -13,10 +13,7 @@
  * their own loader and otherwise share every method below.
  */
 
-/** Signature transcript selected by the enclosing protocol. */
-export type SignatureVersion = "v1" | "v2";
-
-/** One of the six hybrid suites in this build. */
+/** One of the six SHRINCS suites this package's build links against. */
 export type Suite =
   | "ED-ML-44"
   | "ED-FN-512"
@@ -127,14 +124,7 @@ export interface StatefulKeyHandle {
   keyIdentity(): Promise<Uint8Array>;
   export(): Promise<Uint8Array>;
   signStateful(journal: LeafJournal, msg: Uint8Array, ctx: Uint8Array): Promise<Uint8Array>;
-  signStatefulVersioned(version: SignatureVersion, journal: LeafJournal, msg: Uint8Array, ctx: Uint8Array): Promise<Uint8Array>;
   signStateless(
-    budget: StatelessBudgetStore,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-  ): Promise<Uint8Array>;
-  signStatelessVersioned(
-    version: SignatureVersion,
     budget: StatelessBudgetStore,
     msg: Uint8Array,
     ctx: Uint8Array,
@@ -204,19 +194,6 @@ export interface RawSignStatefulResult {
   free(): void;
 }
 
-function takeStatefulResult(result: RawSignStatefulResult): SignStatefulResult {
-  try {
-    // Copy both fields out before free(): nextSecretKey especially must
-    // outlive the wasm handle so the caller can persist it.
-    return {
-      signature: result.signature.slice(),
-      nextSecretKey: result.nextSecretKey.slice(),
-    };
-  } finally {
-    result.free();
-  }
-}
-
 /**
  * The wasm-bindgen `StatefulKey` class as `StatefulKey.open` on the raw
  * module returns it: a disposable handle over wasm-owned memory. See
@@ -226,14 +203,7 @@ export interface RawStatefulKey {
   keyIdentity(): Uint8Array;
   export(): Uint8Array;
   signStateful(journal: LeafJournal, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
-  signStatefulVersioned(version: SignatureVersion, journal: LeafJournal, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
   signStateless(
-    budget: StatelessBudgetStore,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-  ): Uint8Array;
-  signStatelessVersioned(
-    version: SignatureVersion,
     budget: StatelessBudgetStore,
     msg: Uint8Array,
     ctx: Uint8Array,
@@ -297,23 +267,7 @@ export interface RawModule {
     msg: Uint8Array,
     ctx: Uint8Array,
   ): RawSignStatefulResult;
-  signStatefulVersioned(
-    version: SignatureVersion,
-    suite: string,
-    secretKey: Uint8Array,
-    journal: LeafJournal,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-  ): RawSignStatefulResult;
   signStateless(
-    suite: string,
-    secretKey: Uint8Array,
-    budget: StatelessBudgetStore,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-  ): Uint8Array;
-  signStatelessVersioned(
-    version: SignatureVersion,
     suite: string,
     secretKey: Uint8Array,
     budget: StatelessBudgetStore,
@@ -324,16 +278,7 @@ export interface RawModule {
   publicKeyLen(suite: string): number;
   secretKeyLen(suite: string): number;
   sign(suite: string, secretKey: Uint8Array, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
-  signVersioned(version: SignatureVersion, suite: string, secretKey: Uint8Array, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
   signDeterministic(
-    suite: string,
-    secretKey: Uint8Array,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-    nonce: Uint8Array,
-  ): Uint8Array;
-  signDeterministicVersioned(
-    version: SignatureVersion,
     suite: string,
     secretKey: Uint8Array,
     msg: Uint8Array,
@@ -349,49 +294,7 @@ export interface RawModule {
     ctx: Uint8Array,
     sig: Uint8Array,
   ): boolean;
-  verifyVersioned(
-    version: SignatureVersion,
-    suite: string,
-    publicKey: Uint8Array,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-    sig: Uint8Array,
-  ): boolean;
-  verifyStatefulVersioned(
-    version: SignatureVersion,
-    suite: string,
-    publicKey: Uint8Array,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-    sig: Uint8Array,
-  ): boolean;
-  verifyStatelessVersioned(
-    version: SignatureVersion,
-    suite: string,
-    publicKey: Uint8Array,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-    sig: Uint8Array,
-  ): boolean;
   verifyWithStoredPublicKey(
-    suite: string,
-    storedPublicKey: Uint8Array,
-    pqVerifyKey: Uint8Array,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-    sig: Uint8Array,
-  ): boolean;
-  verifyWithStoredPublicKeyStatefulVersioned(
-    version: SignatureVersion,
-    suite: string,
-    storedPublicKey: Uint8Array,
-    pqVerifyKey: Uint8Array,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-    sig: Uint8Array,
-  ): boolean;
-  verifyWithStoredPublicKeyStatelessVersioned(
-    version: SignatureVersion,
     suite: string,
     storedPublicKey: Uint8Array,
     pqVerifyKey: Uint8Array,
@@ -543,16 +446,7 @@ export interface PqHybridSignApi {
     pqSeed: Uint8Array,
   ): Promise<KeyPair>;
   sign(suite: Suite, secretKey: Uint8Array, msg: Uint8Array, ctx: Uint8Array): Promise<Uint8Array>;
-  signVersioned(version: SignatureVersion, suite: Suite, secretKey: Uint8Array, msg: Uint8Array, ctx: Uint8Array): Promise<Uint8Array>;
   signDeterministic(
-    suite: Suite,
-    secretKey: Uint8Array,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-    nonce: Uint8Array,
-  ): Promise<Uint8Array>;
-  signDeterministicVersioned(
-    version: SignatureVersion,
     suite: Suite,
     secretKey: Uint8Array,
     msg: Uint8Array,
@@ -575,23 +469,7 @@ export interface PqHybridSignApi {
     msg: Uint8Array,
     ctx: Uint8Array,
   ): Promise<SignStatefulResult>;
-  signStatefulVersioned(
-    version: SignatureVersion,
-    suite: Suite,
-    secretKey: Uint8Array,
-    journal: LeafJournal,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-  ): Promise<SignStatefulResult>;
   signStateless(
-    suite: Suite,
-    secretKey: Uint8Array,
-    budget: StatelessBudgetStore,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-  ): Promise<Uint8Array>;
-  signStatelessVersioned(
-    version: SignatureVersion,
     suite: Suite,
     secretKey: Uint8Array,
     budget: StatelessBudgetStore,
@@ -605,49 +483,7 @@ export interface PqHybridSignApi {
     ctx: Uint8Array,
     sig: Uint8Array,
   ): Promise<boolean>;
-  verifyVersioned(
-    version: SignatureVersion,
-    suite: Suite,
-    publicKey: Uint8Array,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-    sig: Uint8Array,
-  ): Promise<boolean>;
-  verifyStatefulVersioned(
-    version: SignatureVersion,
-    suite: Suite,
-    publicKey: Uint8Array,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-    sig: Uint8Array,
-  ): Promise<boolean>;
-  verifyStatelessVersioned(
-    version: SignatureVersion,
-    suite: Suite,
-    publicKey: Uint8Array,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-    sig: Uint8Array,
-  ): Promise<boolean>;
   verifyWithStoredPublicKey(
-    suite: Suite,
-    storedPublicKey: Uint8Array,
-    pqVerifyKey: Uint8Array,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-    sig: Uint8Array,
-  ): Promise<boolean>;
-  verifyWithStoredPublicKeyStatefulVersioned(
-    version: SignatureVersion,
-    suite: Suite,
-    storedPublicKey: Uint8Array,
-    pqVerifyKey: Uint8Array,
-    msg: Uint8Array,
-    ctx: Uint8Array,
-    sig: Uint8Array,
-  ): Promise<boolean>;
-  verifyWithStoredPublicKeyStatelessVersioned(
-    version: SignatureVersion,
     suite: Suite,
     storedPublicKey: Uint8Array,
     pqVerifyKey: Uint8Array,
@@ -956,15 +792,9 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
     async sign(suite, secretKey, msg, ctx) {
       return guard((raw) => raw.sign(suite, secretKey, msg, ctx));
     },
-    async signVersioned(version, suite, secretKey, msg, ctx) {
-      return guard((raw) => raw.signVersioned(version, suite, secretKey, msg, ctx));
-    },
 
     async signDeterministic(suite, secretKey, msg, ctx, nonce) {
       return guard((raw) => raw.signDeterministic(suite, secretKey, msg, ctx, nonce));
-    },
-    async signDeterministicVersioned(version, suite, secretKey, msg, ctx, nonce) {
-      return guard((raw) => raw.signDeterministicVersioned(version, suite, secretKey, msg, ctx, nonce));
     },
 
     async keygenStatefulFromSeed(suite, seed, maxStatefulSignatures) {
@@ -1019,14 +849,8 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
           async signStateful(journal, msg, ctx) {
             return guardHandle(() => inner.signStateful(journal, msg, ctx));
           },
-          async signStatefulVersioned(version, journal, msg, ctx) {
-            return guardHandle(() => inner.signStatefulVersioned(version, journal, msg, ctx));
-          },
           async signStateless(budget, msg, ctx) {
             return guardHandle(() => inner.signStateless(budget, msg, ctx));
-          },
-          async signStatelessVersioned(version, budget, msg, ctx) {
-            return guardHandle(() => inner.signStatelessVersioned(version, budget, msg, ctx));
           },
           free() {
             // Poisoned already: the underlying instance is gone (guard
@@ -1067,47 +891,32 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
     },
 
     async signStateful(suite, secretKey, journal, msg, ctx) {
-      return guard((raw) => takeStatefulResult(raw.signStateful(suite, secretKey, journal, msg, ctx)));
-    },
-    async signStatefulVersioned(version, suite, secretKey, journal, msg, ctx) {
-      return guard((raw) =>
-        takeStatefulResult(raw.signStatefulVersioned(version, suite, secretKey, journal, msg, ctx)),
-      );
+      return guard((raw) => {
+        const result = raw.signStateful(suite, secretKey, journal, msg, ctx);
+        try {
+          // Copy both fields out before free(): nextSecretKey especially must
+          // outlive the wasm handle so the caller can persist it.
+          return {
+            signature: result.signature.slice(),
+            nextSecretKey: result.nextSecretKey.slice(),
+          };
+        } finally {
+          result.free();
+        }
+      });
     },
 
     async signStateless(suite, secretKey, budget, msg, ctx) {
       return guard((raw) => raw.signStateless(suite, secretKey, budget, msg, ctx));
     },
-    async signStatelessVersioned(version, suite, secretKey, budget, msg, ctx) {
-      return guard((raw) => raw.signStatelessVersioned(version, suite, secretKey, budget, msg, ctx));
-    },
 
     async verify(suite, publicKey, msg, ctx, sig) {
       return guard((raw) => raw.verify(suite, publicKey, msg, ctx, sig));
-    },
-    async verifyVersioned(version, suite, publicKey, msg, ctx, sig) {
-      return guard((raw) => raw.verifyVersioned(version, suite, publicKey, msg, ctx, sig));
-    },
-    async verifyStatefulVersioned(version, suite, publicKey, msg, ctx, sig) {
-      return guard((raw) => raw.verifyStatefulVersioned(version, suite, publicKey, msg, ctx, sig));
-    },
-    async verifyStatelessVersioned(version, suite, publicKey, msg, ctx, sig) {
-      return guard((raw) => raw.verifyStatelessVersioned(version, suite, publicKey, msg, ctx, sig));
     },
 
     async verifyWithStoredPublicKey(suite, storedPublicKey, pqVerifyKey, msg, ctx, sig) {
       return guard((raw) =>
         raw.verifyWithStoredPublicKey(suite, storedPublicKey, pqVerifyKey, msg, ctx, sig),
-      );
-    },
-    async verifyWithStoredPublicKeyStatefulVersioned(version, suite, storedPublicKey, pqVerifyKey, msg, ctx, sig) {
-      return guard((raw) =>
-        raw.verifyWithStoredPublicKeyStatefulVersioned(version, suite, storedPublicKey, pqVerifyKey, msg, ctx, sig),
-      );
-    },
-    async verifyWithStoredPublicKeyStatelessVersioned(version, suite, storedPublicKey, pqVerifyKey, msg, ctx, sig) {
-      return guard((raw) =>
-        raw.verifyWithStoredPublicKeyStatelessVersioned(version, suite, storedPublicKey, pqVerifyKey, msg, ctx, sig),
       );
     },
 

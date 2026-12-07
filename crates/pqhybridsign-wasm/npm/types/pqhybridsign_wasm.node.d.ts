@@ -160,10 +160,6 @@ export class StatefulKey {
      */
     signStateful(journal: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
     /**
-     * Version-selected counterpart of `signStateful`. Pass "v1" or "v2" from protocol state.
-     */
-    signStatefulVersioned(version: string, journal: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
-    /**
      * Sign `msg` under `ctx` without spending a leaf, spending one unit
      * of the few-time stateless budget instead.
      *
@@ -181,10 +177,6 @@ export class StatefulKey {
      * threw is re-thrown unchanged.
      */
     signStateless(budget: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
-    /**
-     * Version-selected counterpart of `signStateless`. Pass "v1" or "v2" from protocol state.
-     */
-    signStatelessVersioned(version: string, budget: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
 }
 
 /**
@@ -515,11 +507,6 @@ export function sign(suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx
 export function signDeterministic(suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, nonce: Uint8Array): Uint8Array;
 
 /**
- * Version-selected counterpart of `signDeterministic`. Pass "v1" or "v2" from protocol state.
- */
-export function signDeterministicVersioned(version: string, suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, nonce: Uint8Array): Uint8Array;
-
-/**
  * Sign `msg` under `ctx` for a stateful `suite` (`"ED-SH"` or `"SR-SH"`), spending
  * one leaf recorded through `journal`.
  *
@@ -552,11 +539,6 @@ export function signDeterministicVersioned(version: string, suite: string, secre
 export function signStateful(suite: string, secret_key: Uint8Array, journal: any, msg: Uint8Array, ctx: Uint8Array): SignStatefulResult;
 
 /**
- * Version-selected counterpart of `signStateful`. Pass "v1" or "v2" from protocol state.
- */
-export function signStatefulVersioned(version: string, suite: string, secret_key: Uint8Array, journal: any, msg: Uint8Array, ctx: Uint8Array): SignStatefulResult;
-
-/**
  * Sign `msg` under `ctx` for a stateful `suite` without spending a leaf,
  * spending one unit of the few-time stateless budget instead.
  *
@@ -580,16 +562,6 @@ export function signStatefulVersioned(version: string, suite: string, secret_key
  * re-thrown unchanged.
  */
 export function signStateless(suite: string, secret_key: Uint8Array, budget: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
-
-/**
- * Version-selected counterpart of `signStateless`. Pass "v1" or "v2" from protocol state.
- */
-export function signStatelessVersioned(version: string, suite: string, secret_key: Uint8Array, budget: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
-
-/**
- * Version-selected counterpart of `sign`. Pass "v1" or "v2" from protocol state.
- */
-export function signVersioned(version: string, suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
 
 /**
  * Maximum signature length, in bytes, for `suite`. ED-FN-512, SR-FN-512, ED-SH and SR-SH are
@@ -709,11 +681,6 @@ export function verify(suite: string, public_key: Uint8Array, msg: Uint8Array, c
 export function verifyStateful(suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
- * Version-selected counterpart of `verifyStateful`. Pass "v1" or "v2" from protocol state.
- */
-export function verifyStatefulVersioned(version: string, suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
  * Verify `sig` over `msg` under `ctx` for a stateful suite (`"ED-SH"` or
  * `"SR-SH"`), accepting only a signature produced by
  * [`signStateless`](sign_stateless), against one whole verify-form
@@ -729,21 +696,6 @@ export function verifyStatefulVersioned(version: string, suite: string, public_k
  * The same as [`verifyStateful`](verify_stateful).
  */
 export function verifyStateless(suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
- * Version-selected counterpart of `verifyStateless`. Pass "v1" or "v2" from protocol state.
- */
-export function verifyStatelessVersioned(version: string, suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
- * Version-selected counterpart of `verify`. Pass "v1" or "v2" from protocol state.
- */
-export function verifyVersioned(version: string, suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
- * Verify a v1 stateful-path signature against the trusted stored key.
- */
-export function verifyWithStoredPublicKey(suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
  * Verify `sig` over `msg` under `ctx` for a stateful suite (`"ED-SH"` or
@@ -785,11 +737,6 @@ export function verifyWithStoredPublicKey(suite: string, stored_public_key: Uint
 export function verifyWithStoredPublicKeyStateful(suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
- * Version-selected counterpart of `verifyWithStoredPublicKeyStateful`. Pass "v1" or "v2" from protocol state.
- */
-export function verifyWithStoredPublicKeyStatefulVersioned(version: string, suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
  * Verify `sig` over `msg` under `ctx` for a stateful suite (`"ED-SH"` or
  * `"SR-SH"`), accepting only a signature produced by
  * [`signStateless`](sign_stateless), against a signer-supplied verify key
@@ -807,11 +754,6 @@ export function verifyWithStoredPublicKeyStatefulVersioned(version: string, suit
  * [`verifyWithStoredPublicKeyStateful`](verify_with_stored_public_key_stateful).
  */
 export function verifyWithStoredPublicKeyStateless(suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
- * Version-selected counterpart of `verifyWithStoredPublicKeyStateless`. Pass "v1" or "v2" from protocol state.
- */
-export function verifyWithStoredPublicKeyStatelessVersioned(version: string, suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
  * Derive 32 output bytes from a verified hybrid VRF proof.
