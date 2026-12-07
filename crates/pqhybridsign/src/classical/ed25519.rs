@@ -208,7 +208,7 @@ mod vrf_impl {
     use hkdf::Hkdf;
     use sha2::{Digest, Sha512};
     use subtle::{Choice, ConstantTimeEq};
-    use zeroize::{Zeroize, Zeroizing};
+    use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
     /// RFC 9381 section 5.5, `suite_string` for ECVRF-EDWARDS25519-SHA512-TAI.
     const SUITE_STRING: u8 = 0x03;
@@ -311,18 +311,12 @@ mod vrf_impl {
 
     /// The RFC 8032 expansion of a secret seed: the clamped secret scalar and
     /// the 32-octet prefix RFC 9381 section 5.4.2.2 hashes into the nonce.
+    #[derive(Zeroize, ZeroizeOnDrop)]
     struct Expanded {
         /// `x`, the secret scalar, reduced modulo the group order.
         x: Scalar,
         /// `truncated_hashed_sk_string`.
         prefix: [u8; 32],
-    }
-
-    impl Zeroize for Expanded {
-        fn zeroize(&mut self) {
-            self.x.zeroize();
-            self.prefix.zeroize();
-        }
     }
 
     /// RFC 8032 section 5.1.5 steps 1 to 3.
@@ -337,19 +331,22 @@ mod vrf_impl {
     fn expand_secret(seed: &[u8; 32]) -> Expanded {
         let mut hasher = SecretSha512::new();
         hasher.update(seed);
-        let mut hashed = [0u8; 64];
+        let mut hashed = Zeroizing::new([0u8; 64]);
         hasher.finalize_into(&mut hashed);
-        let mut clamped = [0u8; 32];
+        let mut clamped = Zeroizing::new([0u8; 32]);
         clamped.copy_from_slice(&hashed[..32]);
         clamped[0] &= 248;
         clamped[31] &= 127;
         clamped[31] |= 64;
-        let mut prefix = [0u8; 32];
-        prefix.copy_from_slice(&hashed[32..]);
-        let x = Scalar::from_bytes_mod_order(clamped);
-        clamped.zeroize();
-        hashed.zeroize();
-        Expanded { x, prefix }
+        // Filled in place, so the prefix and the scalar are never in a local
+        // that is not wiped on drop.
+        let mut expanded = Expanded {
+            x: Scalar::ZERO,
+            prefix: [0u8; 32],
+        };
+        expanded.prefix.copy_from_slice(&hashed[32..]);
+        expanded.x = Scalar::from_bytes_mod_order(*clamped);
+        expanded
     }
 
     /// RFC 9381 section 5.4.2.2, `ECVRF_nonce_generation_RFC8032`.
@@ -358,15 +355,13 @@ mod vrf_impl {
     /// component: the nonce is a function of the secret key and `H`, so there
     /// is no witness to draw and nothing that could reach `getrandom` and
     /// panic on a target that has none.
-    fn nonce(prefix: &[u8; 32], h_string: &[u8; 32]) -> Scalar {
+    fn nonce(prefix: &[u8; 32], h_string: &[u8; 32]) -> Zeroizing<Scalar> {
         let mut hasher = SecretSha512::new();
         hasher.update(prefix);
         hasher.update(h_string);
-        let mut wide = [0u8; 64];
+        let mut wide = Zeroizing::new([0u8; 64]);
         hasher.finalize_into(&mut wide);
-        let k = Scalar::from_bytes_mod_order_wide(&wide);
-        wide.zeroize();
-        k
+        Zeroizing::new(Scalar::from_bytes_mod_order_wide(&wide))
     }
 
     /// RFC 9381 section 5.2, `ECVRF_proof_to_hash`, starting from a decoded
@@ -399,6 +394,13 @@ mod vrf_impl {
 
     /// RFC 9381 section 5.1, `ECVRF_prove`, writing `Gamma` and `c || s` into
     /// separate buffers.
+    ///
+    /// The secret scalars are multiplied by reference, so the operators do not
+    /// take by-value copies of them that nothing wipes.
+    #[expect(
+        clippy::op_ref,
+        reason = "borrow secret scalars to avoid unwiped copies"
+    )]
     fn prove(
         sk: &[u8],
         alpha: &[&[u8]],
@@ -409,10 +411,9 @@ mod vrf_impl {
         check_len(pre_output_out, PRE_OUTPUT_LEN)?;
         check_len(proof_out, Ed25519::PROOF_LEN)?;
 
-        let mut seed = [0u8; 32];
-        seed.copy_from_slice(&sk[..32]);
-        let secret = Zeroizing::new(expand_secret(&seed));
-        seed.zeroize();
+        // Borrowed in place: a copy of the seed would need its own wipe.
+        let seed: &[u8; 32] = sk[..32].try_into().map_err(|_| Error::ComponentFailure)?;
+        let secret = expand_secret(seed);
 
         // `Y` is recomputed rather than read from the second half of `sk`, the
         // same choice `sr25519::sign_with_rng` makes. `Y` is hashed into both
@@ -424,14 +425,18 @@ mod vrf_impl {
 
         let h_point = encode_to_curve(&y_string, alpha).ok_or(Error::ComponentFailure)?;
         let h_string = h_point.compress().to_bytes();
-        let gamma = h_point * secret.x;
+        let gamma = &h_point * &secret.x;
 
-        let k = Zeroizing::new(nonce(&secret.prefix, &h_string));
+        let k = nonce(&secret.prefix, &h_string);
         let u_point = EdwardsPoint::mul_base(&k);
-        let v_point = h_point * *k;
+        let v_point = &h_point * &*k;
 
         let c = challenge([&y_point, &h_point, &gamma, &u_point, &v_point]);
-        let s = *k + challenge_scalar(&c) * secret.x;
+        // `c * x` is secret, and so is `s` until it is written out. Both are
+        // formed in place in one wiping buffer: `s = c`, `s *= x`, `s += k`.
+        let mut s = Zeroizing::new(challenge_scalar(&c));
+        *s *= &secret.x;
+        *s += &*k;
 
         pre_output_out.copy_from_slice(&gamma.compress().to_bytes());
         proof_out[..C_LEN].copy_from_slice(&c);
