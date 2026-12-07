@@ -211,6 +211,12 @@ fn a_message_longer_than_the_stack_buffer_round_trips() {
     let mut bad = sig.clone();
     bad[0] ^= 1;
     assert!(!verify::<HashEdMl44>(&pk, &msg, b"chain", &bad));
+    // Signing and verifying frame `M'` through the same code, so a frame that
+    // dropped the end of a long message would still round-trip. The last
+    // byte lies far past the stack buffer and must reach the signature.
+    let mut altered = msg.clone();
+    altered[msg.len() - 1] ^= 1;
+    assert!(!verify::<HashEdMl44>(&pk, &altered, b"chain", &sig));
 }
 
 /// Without `alloc`, `M'` lives in a 512-byte stack buffer. For the 26-byte
