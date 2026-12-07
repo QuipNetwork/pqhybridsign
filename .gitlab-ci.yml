@@ -8,7 +8,10 @@ include:
 # re-upload attempts with --skip-existing, but a crates.io version can only
 # ever be yanked, never replaced. `crates` therefore runs last, and `notes`
 # creates the release page only once every artifact is live.
-stages: [check, test, validate, smoke, release, pypi, crates, notes]
+#
+# `toolchain` comes first so that a pipeline which changes the CI image builds
+# it before any job pulls it.
+stages: [toolchain, check, test, validate, smoke, release, pypi, crates, notes]
 
 # This block controls whether a pipeline is created at all; it does not
 # decide which jobs run inside one. A job with no `rules:` (or `only:` /
@@ -56,6 +59,8 @@ workflow:
     - if: $CI_COMMIT_BRANCH
     - if: $CI_COMMIT_TAG
 
+# Only the tag-only publish jobs still run on this image and its setup. Every
+# other job extends `.toolchain` below.
 default:
   image: rust:1.97.1
   before_script:
@@ -66,6 +71,43 @@ default:
 # global default before_script (rustup component add) fails both jobs.
 variables:
   NODE_MAJOR: "24"
+  # The first 16 hex digits of the SHA-256 of .gitlab/ci-toolchain.Dockerfile.
+  # Change both together; build-toolchain-image fails when they disagree.
+  TOOLCHAIN_TAG: "b781f7168aa0aec7"
+
+# Builds the CI image when its Dockerfile changes, and on demand. The script
+# never overwrites a tag that exists, so a run whose tag is already in the
+# registry finishes in seconds. A merge request that changes the Dockerfile
+# builds the image in its own pipeline, before the jobs that pull it, so no
+# separate bootstrap step is needed. A scheduled pipeline always matches the
+# `changes:` rule, which rebuilds the image if a registry cleanup removed it.
+#
+# kaniko v1.29.2-debug, released 2026-11-22. The -debug image has the shell
+# the script needs. Nothing watches this pin for updates.
+build-toolchain-image:
+  stage: toolchain
+  tags: [docker, amd64]
+  image:
+    name: ghcr.io/osscontainertools/kaniko:v1.29.2-debug@sha256:b3cadc638a5b0a7e8ae7b3b76704821b2b5f191163222da401283541c8fa2d41
+    entrypoint: [""]
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_BRANCH
+      changes:
+        - .gitlab/ci-toolchain.Dockerfile
+        - .gitlab/build-toolchain-image.sh
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_BRANCH
+      when: manual
+      allow_failure: true
+  before_script: []
+  script:
+    - /busybox/sh .gitlab/build-toolchain-image.sh
+
+# The image the build and test jobs run on. It is built for amd64 only, so
+# the jobs carry the amd64 runner tag.
+.toolchain:
+  image: $CI_REGISTRY_IMAGE/ci-toolchain:$TOOLCHAIN_TAG
+  tags: [docker, amd64]
+  before_script: []
 
 .setup-node:
   script:
@@ -90,13 +132,13 @@ variables:
       fi
 
 fmt:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: check
   script:
     - cargo fmt --all -- --check
 
 clippy:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: check
   script:
     - cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -105,7 +147,7 @@ clippy:
     - cargo clippy --locked -p pqhybridsign --all-targets --features vrf -- -D warnings
 
 deps:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: check
   script:
     # All three component crates require rand_core ^0.6, and they must all
@@ -142,10 +184,9 @@ deps:
 # reviewed exemptions for first-party crates. See the incident notes for the
 # arrayref 0.3.10 attack this was built in response to.
 cooldown:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: check
   script:
-    - apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates
     - python3 scripts/check-dependency-cooldown.py
 
 # `pqhybridsign` is required to compile where there is no `std`, both
@@ -160,10 +201,9 @@ cooldown:
 # supplies `Vec`, so every missing `use alloc::vec::Vec` is invisible to
 # every other job in this file.
 no-std:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: check
   script:
-    - rustup target add thumbv7em-none-eabi
     - cargo build --locked -p pqhybridsign --no-default-features --target thumbv7em-none-eabi
     - cargo build --locked -p pqhybridsign --no-default-features --features alloc --target thumbv7em-none-eabi
     - cargo build --locked -p pqhybridsign --no-default-features --features mnemonic --target thumbv7em-none-eabi
@@ -176,7 +216,7 @@ no-std:
     - cargo test --locked -p pqhybridsign --no-default-features --features alloc
 
 wasm:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: check
   script:
     - cargo build --locked -p pqhybridsign --target wasm32-unknown-unknown --no-default-features
@@ -191,26 +231,26 @@ wasm:
 # job until this one. `wasm-bindgen-cli` must match the crate's own
 # `wasm-bindgen` dependency exactly -- a mismatch fails with a schema
 # version error -- so the version is read from Cargo.toml rather than
-# written here, where a dependency bump would not reach it.
+# written here, where a dependency bump would not reach it. The CI image
+# carries one version; the job installs another only when the two differ.
 wasm-test:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: test
   script:
-    - apt-get update
-    - apt-get install -y --no-install-recommends python3
-    - !reference [.setup-node, script]
-    - rustup target add wasm32-unknown-unknown
     - |
       set -euo pipefail
       want=$(cargo metadata --locked --format-version 1 --no-deps \
         | python3 -c 'import json,sys; p=[p for p in json.load(sys.stdin)["packages"] if p["name"]=="pqhybridsign-wasm"][0]; print([d for d in p["dependencies"] if d["name"]=="wasm-bindgen"][0]["req"].lstrip("^~=")) ')
-      echo "installing wasm-bindgen-cli $want"
-      cargo install wasm-bindgen-cli --version "$want" --locked
+      have=$(wasm-bindgen --version | cut -d' ' -f2)
+      if [ "$have" != "$want" ]; then
+        echo "the CI image has wasm-bindgen-cli $have; installing $want"
+        cargo install wasm-bindgen-cli --version "$want" --locked
+      fi
     - export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
     - cargo test --locked -p pqhybridsign-wasm --target wasm32-unknown-unknown --lib
 
 cross-profile:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: check
   script:
     # Exactly one profile-* feature compiles at a time, so no single build can
@@ -239,19 +279,12 @@ cross-profile:
       fi
 
 wasm-npm:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: test
   script:
-    # Node comes from nodesource, not apt: the npm package declares
-    # engines.node >= 20 and its wrapper builds with TypeScript 7, and
-    # bookworm's apt nodejs is 18.
-    - apt-get update
-    - !reference [.setup-node, script]
-    # `curl | sh` must fail if curl fails. Without pipefail the installer
-    # can run on a truncated script and exit 0.
+    # Node and wasm-pack come from the CI image.
     - |
       set -euo pipefail
-      curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
       cd crates/pqhybridsign-wasm
       ./scripts/check-types.sh
       ./scripts/build-npm.sh
@@ -262,20 +295,21 @@ wasm-npm:
       node tests/node/sign_and_verify.mjs
 
 deny:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: check
   script:
-    - cargo install cargo-deny --version 0.20.2
+    # cargo-deny comes from the CI image.
+    - cargo deny --version
     - cargo deny check
 
 doc:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: check
   script:
     - RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 
 msrv:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: check
   script:
     # `rust-toolchain.toml` pins `stable`, and a toolchain file overrides
@@ -292,7 +326,7 @@ msrv:
       cargo "+$msrv" check --workspace --all-targets
 
 test-debug:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: test
   tags: [docker, amd64]
   script:
@@ -302,7 +336,7 @@ test-debug:
     - cargo test --locked -p pqhybridsign --features vrf
 
 test-release:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: test
   tags: [docker, amd64]
   script:
@@ -320,7 +354,7 @@ test-release:
 # `profile-*` gates. Tiering put a lot of code behind those gates, and an
 # unused import or dead helper there compiles clean everywhere else.
 profile-matrix:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: test
   tags: [docker, amd64]
   script:
@@ -363,6 +397,7 @@ profile-matrix:
 # crates.io returns that day, which is the same unreviewed-fetch risk the
 # cooldown job exists to stop for Cargo.lock.
 mutants:
+  extends: .toolchain
   stage: test
   tags: [docker, amd64]
   timeout: 3h
@@ -382,7 +417,7 @@ mutants:
 # key against pinned fixture bytes, which covers the 2^18 hypertree root
 # derivation. Release is mandatory; debug is roughly 67 times slower.
 smoke-128s-q18:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: test
   script:
     - |
@@ -408,6 +443,7 @@ smoke-128s-q18:
 # .gitlab-ci.yml is in the path list so that a change to these jobs is
 # exercised by the merge request that makes it.
 .fixture-drift:
+  extends: .toolchain
   stage: test
   timeout: 30m
   rules:
@@ -506,7 +542,7 @@ regenerate-fixtures-wasm:
       fi
 
 c-abi:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: test
   script:
     # Builds the cdylib/staticlib, then compiles and links tests/c/main.c
@@ -515,7 +551,7 @@ c-abi:
     - crates/pqhybridsign-cffi/tests/c/run.sh
 
 python:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: test
   script:
     # Builds the pyo3 extension and runs the pytest suite, including the
@@ -523,8 +559,6 @@ python:
     # c-abi and wasm has wasm-npm. This is the matching Python gate.
     - |
       set -euo pipefail
-      apt-get update && apt-get install -y --no-install-recommends \
-        python3 python3-pip python3-venv python3-dev
       python3 -m venv /tmp/pqhs-py
       . /tmp/pqhs-py/bin/activate
       pip install 'maturin>=1.7,<2.0' pytest
@@ -574,7 +608,7 @@ python:
 # exact files the publish jobs upload, which is what lets the smoke jobs
 # test the real thing instead of a rebuild.
 release:validate:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: validate
   tags: [docker, amd64]
   # Extends `.everywhere` rather than declaring its own rules: a broken
@@ -611,13 +645,6 @@ release:validate:
     - job: python
   dependencies: []
   timeout: 60m
-  before_script:
-    - apt-get update
-    - apt-get install -y --no-install-recommends python3 python3-venv python3-dev jq
-    - !reference [.setup-node, script]
-    - |
-      set -euo pipefail
-      curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
   script:
     # The C library tarball carries the tag in its name on a tag pipeline,
     # and the short SHA otherwise, so a branch artifact is never mistaken
@@ -646,7 +673,7 @@ release:validate:
     expire_in: 1 week
 
 .smoke:
-  extends: .everywhere
+  extends: [.everywhere, .toolchain]
   stage: smoke
   needs:
     - job: dependency-gate
@@ -709,9 +736,6 @@ smoke:python:
 # tree.
 smoke:typescript:
   extends: .smoke
-  before_script:
-    - apt-get update
-    - !reference [.setup-node, script]
   script:
     - mkdir -p /opt/ts && cp -r examples/typescript/src examples/typescript/tsconfig.json examples/typescript/package.json /opt/ts/
     - cd /opt/ts
