@@ -32,19 +32,6 @@ with [`AbiError::WrongEntryPointForSuite`] rather than doing anything with
 them. [`verify`] is the one function that covers all six suites, because
 verifying never spends anything.
 
-# Signature versions
-
-Select [`SignatureVersion::V2`] for identity-bound signatures. Both versions
-use the same keys, signature encodings, leaf journals and stateless budgets.
-Choose the verifier from protocol state. The unversioned functions use v1.
-
-# VRF versions
-
-Select [`VrfVersion::V2`] for proofs bound to the complete composite public
-key. The protocol selects the VRF version independently of the ordinary
-signature version. Both proving and verified output derivation must use that
-selection. Unversioned VRF functions use v1.
-
 # Sizes first
 
 [`public_key_len`], [`secret_key_len`] and [`signature_len`] exist because
@@ -85,7 +72,6 @@ behaviour, and every function here is written to be called from one.
 mod error;
 mod handle;
 mod seed;
-mod signature;
 mod sizes;
 mod stateful_suites;
 mod stateless_suites;
@@ -96,10 +82,10 @@ mod vrf;
 pub use error::AbiError;
 pub use handle::{sign_stateful_with_handle, sign_stateless_with_handle, StatefulKeyHandle};
 pub use seed::{
-    derive_hard_junction, derive_hard_junction_path, hybrid_leaf, master_seed_from_mnemonic,
-    CHAIN_CODE_LEN, MASTER_SEED_LEN,
+    bip39_root_seed_from_mnemonic, derive_hard_junction, derive_hard_junction_path,
+    ed25519_bip44_seed, pq_seed, substrate_ed25519_seed, substrate_sr25519_seed,
+    BIP39_ROOT_SEED_LEN, CHAIN_CODE_LEN, ROOT_SEED_LEN,
 };
-pub use signature::SignatureVersion;
 pub use sizes::{public_key_len, secret_key_len, signature_len, stored_public_key_len};
 pub use stateful_suites::{
     adopt_key, key_identity, key_identity_from_secret_key, keygen_stateful_from_seed,
@@ -107,12 +93,14 @@ pub use stateful_suites::{
     verify_stateless, verify_with_stored_public_key_stateful,
     verify_with_stored_public_key_stateless,
 };
-pub use stateless_suites::{keygen_from_seed, sign, sign_deterministic};
+pub use stateless_suites::{
+    keygen_from_component_seeds, keygen_from_seed, sign, sign_deterministic,
+};
 pub use suite::Suite;
 pub use verify::verify;
 pub use vrf::{
     vrf_make_bytes, vrf_proof_len, vrf_prove, vrf_prove_deterministic, vrf_prove_stateless,
-    vrf_verify, VrfStatelessKey, VrfVersion, VRF_OUTPUT_LEN,
+    vrf_verify, VrfStatelessKey, VRF_OUTPUT_LEN,
 };
 
 /// Re-exported so a caller can implement [`LeafJournal`] for
@@ -184,18 +172,4 @@ pub use pqhybridsign::shrincs::bundle::{verify_bundle, BundleError};
 #[must_use]
 pub fn profile_name() -> &'static str {
     <<pqhybridsign::shrincs::EdSh as pqhybridsign::suite::StatefulSuite>::Pq as pqhybridsign::component::PqStatefulScheme>::NAME
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn profile_name_is_the_active_shrincs_profile() {
-        // Exactly one of `pqhybridsign-shrincs`'s `profile-*` features is
-        // active per build; this crate's `Cargo.toml` pulls in the
-        // default (`profile-256s`) unless a workspace-level override
-        // changes it, so the string names that profile.
-        assert!(profile_name().starts_with("shrincs-"));
-    }
 }

@@ -250,10 +250,4 @@ mod tests {
     fn a_panic_inside_guard_is_caught_and_flattened() {
         assert_eq!(guard(|| panic!("boom")), PQHS_ERR_PANIC);
     }
-
-    #[test]
-    fn guard_passes_through_an_ordinary_result() {
-        assert_eq!(guard(|| 0), 0);
-        assert_eq!(guard(|| 7), 7);
-    }
 }

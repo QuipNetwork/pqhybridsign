@@ -59,7 +59,6 @@ pub mod budget;
 pub mod component;
 pub mod composite;
 pub mod composite_delta;
-pub mod composite_v2;
 pub mod derive;
 pub mod encoding_delta;
 pub mod encoding_path;
@@ -68,8 +67,6 @@ pub mod message;
 #[cfg(feature = "mnemonic")]
 pub mod mnemonic;
 pub mod policy;
-#[cfg(feature = "quip-hd")]
-pub mod quip_hd;
 pub mod rotation;
 mod secret_sha512;
 mod seeded_rng;
@@ -82,9 +79,6 @@ pub mod suite;
 // schnorrkel's VRF code or the ed25519 ECVRF.
 #[cfg(feature = "vrf")]
 pub mod vrf;
-/// Explicit identity-bound v2 VRF entry points for lattice suites.
-#[cfg(feature = "vrf")]
-pub mod vrf_v2;
 
 // Lattice suites EdMl44 through SrFn512, over `ed25519-zebra`, `schnorrkel`,
 // `fips204`, and `fn-dsa`. Always compiled.

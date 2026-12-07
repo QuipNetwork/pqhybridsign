@@ -7,14 +7,18 @@
 //! SrSh spend a one-time leaf per signature, and a call shaped like an
 //! ordinary stateless sign must never be able to consume one.
 
-use pqhybridsign::{composite, composite_delta, suite::Suite as CoreSuite};
+use pqhybridsign::{
+    composite::{self, SigningKey},
+    composite_delta,
+    suite::{DeltaSuite, Suite as CoreSuite},
+};
 use pqhybridsign::{EdFn512, EdMl44, SrFn512, SrMl44};
 use rand_core::CryptoRngCore;
 
 use crate::error::AbiError;
 use crate::suite::Suite;
 
-/// Derive a keypair for `suite` from a 32-byte master seed.
+/// Derive a keypair for `suite` from a 32-byte root seed.
 ///
 /// `sk_out` and `pk_out` must be exactly [`crate::secret_key_len`] and
 /// [`crate::public_key_len`] bytes for `suite`.
@@ -49,6 +53,58 @@ pub fn keygen_from_seed(
     }
 }
 
+/// Derive a keypair for `suite` from separately derived component seeds:
+/// a 32-byte classical seed ([`crate::substrate_sr25519_seed`], [`crate::substrate_ed25519_seed`] or
+/// [`crate::ed25519_bip44_seed`]) and a 32-byte post-quantum seed
+/// ([`crate::pq_seed`]).
+///
+/// # Errors
+///
+/// [`AbiError::WrongEntryPointForSuite`] for EdSh or SrSh.
+/// [`AbiError::BadLength`] if a seed is not 32 bytes, or `sk_out`/`pk_out`
+/// are not exactly the suite's key lengths.
+pub fn keygen_from_component_seeds(
+    suite: Suite,
+    classical_seed: &[u8],
+    pq_seed: &[u8],
+    sk_out: &mut [u8],
+    pk_out: &mut [u8],
+) -> Result<(), AbiError> {
+    let classical: &[u8; 32] = classical_seed.try_into().map_err(|_| AbiError::BadLength)?;
+    match suite {
+        Suite::EdMl44 => {
+            composite::keypair_from_component_seeds::<EdMl44>(classical, pq_seed, sk_out, pk_out)
+        }
+        Suite::SrMl44 => {
+            composite::keypair_from_component_seeds::<SrMl44>(classical, pq_seed, sk_out, pk_out)
+        }
+        Suite::EdFn512 => composite_delta::keypair_from_component_seeds::<EdFn512>(
+            classical, pq_seed, sk_out, pk_out,
+        ),
+        Suite::SrFn512 => composite_delta::keypair_from_component_seeds::<SrFn512>(
+            classical, pq_seed, sk_out, pk_out,
+        ),
+        Suite::EdSh | Suite::SrSh => return Err(AbiError::WrongEntryPointForSuite),
+    }
+    .map_err(Into::into)
+}
+
+/// `sk` as a signing key for a fixed-length suite. Signing commits to the
+/// public key, so it is derived from `sk` here.
+pub(crate) fn fixed_key<S: CoreSuite>(sk: &[u8]) -> Result<SigningKey<'_, S>, AbiError> {
+    let mut public = vec![0; S::PUBLIC_KEY_LEN];
+    Ok(composite::signing_key_from_secret::<S>(sk, &mut public)?)
+}
+
+/// `sk` as a signing key for a delta-length suite, as for [`fixed_key`].
+pub(crate) fn delta_key<S: DeltaSuite>(sk: &[u8]) -> Result<SigningKey<'_, S>, AbiError> {
+    let mut public = vec![0; S::PUBLIC_KEY_LEN];
+    Ok(composite_delta::signing_key_from_secret::<S>(
+        sk,
+        &mut public,
+    )?)
+}
+
 /// Hedged signing for `suite`. Returns the number of bytes written into
 /// `sig_out`.
 ///
@@ -68,18 +124,20 @@ pub fn sign(
 ) -> Result<usize, AbiError> {
     match suite {
         Suite::EdMl44 => {
-            composite::sign::<EdMl44>(sk, msg, ctx, rng, sig_out)?;
+            composite::sign::<EdMl44>(&fixed_key::<EdMl44>(sk)?, msg, ctx, rng, sig_out)?;
             Ok(<EdMl44 as CoreSuite>::SIGNATURE_LEN)
         }
         Suite::SrMl44 => {
-            composite::sign::<SrMl44>(sk, msg, ctx, rng, sig_out)?;
+            composite::sign::<SrMl44>(&fixed_key::<SrMl44>(sk)?, msg, ctx, rng, sig_out)?;
             Ok(<SrMl44 as CoreSuite>::SIGNATURE_LEN)
         }
         Suite::EdFn512 => {
-            composite_delta::sign::<EdFn512>(sk, msg, ctx, rng, sig_out).map_err(Into::into)
+            composite_delta::sign::<EdFn512>(&delta_key::<EdFn512>(sk)?, msg, ctx, rng, sig_out)
+                .map_err(Into::into)
         }
         Suite::SrFn512 => {
-            composite_delta::sign::<SrFn512>(sk, msg, ctx, rng, sig_out).map_err(Into::into)
+            composite_delta::sign::<SrFn512>(&delta_key::<SrFn512>(sk)?, msg, ctx, rng, sig_out)
+                .map_err(Into::into)
         }
         Suite::EdSh | Suite::SrSh => Err(AbiError::WrongEntryPointForSuite),
     }
@@ -104,21 +162,41 @@ pub fn sign_deterministic(
 ) -> Result<usize, AbiError> {
     match suite {
         Suite::EdMl44 => {
-            composite::sign_deterministic::<EdMl44>(sk, msg, ctx, nonce, sig_out)?;
+            composite::sign_deterministic::<EdMl44>(
+                &fixed_key::<EdMl44>(sk)?,
+                msg,
+                ctx,
+                nonce,
+                sig_out,
+            )?;
             Ok(<EdMl44 as CoreSuite>::SIGNATURE_LEN)
         }
         Suite::SrMl44 => {
-            composite::sign_deterministic::<SrMl44>(sk, msg, ctx, nonce, sig_out)?;
+            composite::sign_deterministic::<SrMl44>(
+                &fixed_key::<SrMl44>(sk)?,
+                msg,
+                ctx,
+                nonce,
+                sig_out,
+            )?;
             Ok(<SrMl44 as CoreSuite>::SIGNATURE_LEN)
         }
-        Suite::EdFn512 => {
-            composite_delta::sign_deterministic::<EdFn512>(sk, msg, ctx, nonce, sig_out)
-                .map_err(Into::into)
-        }
-        Suite::SrFn512 => {
-            composite_delta::sign_deterministic::<SrFn512>(sk, msg, ctx, nonce, sig_out)
-                .map_err(Into::into)
-        }
+        Suite::EdFn512 => composite_delta::sign_deterministic::<EdFn512>(
+            &delta_key::<EdFn512>(sk)?,
+            msg,
+            ctx,
+            nonce,
+            sig_out,
+        )
+        .map_err(Into::into),
+        Suite::SrFn512 => composite_delta::sign_deterministic::<SrFn512>(
+            &delta_key::<SrFn512>(sk)?,
+            msg,
+            ctx,
+            nonce,
+            sig_out,
+        )
+        .map_err(Into::into),
         Suite::EdSh | Suite::SrSh => Err(AbiError::WrongEntryPointForSuite),
     }
 }

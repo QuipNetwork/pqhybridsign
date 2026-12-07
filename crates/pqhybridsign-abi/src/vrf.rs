@@ -35,9 +35,7 @@
 //! to bytes, so a binding must hold it. [`VrfStatelessKey`] is that
 //! holder, built the same way [`crate::StatefulKeyHandle`] is.
 
-mod version;
-pub use version::VrfVersion;
-
+use crate::stateless_suites::{delta_key, fixed_key};
 use pqhybridsign::budget::StatelessBudgetStore;
 use pqhybridsign::shrincs::{EdSh, SrSh};
 use pqhybridsign::stateful_composite::SecretKey;
@@ -46,7 +44,7 @@ use pqhybridsign::vrf::{self, ClassicalVrf, DedicatedVrfKey};
 use pqhybridsign::{EdFn512, EdMl44, SrFn512, SrMl44};
 
 use crate::error::AbiError;
-use crate::seed::MASTER_SEED_LEN;
+use crate::seed::ROOT_SEED_LEN;
 use crate::suite::Suite;
 
 /// Length in bytes of the output [`vrf_make_bytes`] writes.
@@ -150,7 +148,7 @@ fn prove_fixed<S: CoreSuite>(
 where
     S::Classical: ClassicalVrf,
 {
-    Ok(vrf::sign::<S>(sk, input, rng, proof_out)?)
+    Ok(vrf::sign::<S>(&fixed_key::<S>(sk)?, input, rng, proof_out)?)
 }
 
 fn prove_delta<S: DeltaSuite>(
@@ -162,7 +160,12 @@ fn prove_delta<S: DeltaSuite>(
 where
     S::Classical: ClassicalVrf,
 {
-    Ok(vrf::sign_delta::<S>(sk, input, rng, proof_out)?)
+    Ok(vrf::sign_delta::<S>(
+        &delta_key::<S>(sk)?,
+        input,
+        rng,
+        proof_out,
+    )?)
 }
 
 /// Evaluate the hybrid VRF with a reproducible classical proof.
@@ -199,7 +202,11 @@ fn prove_fixed_deterministic<S: CoreSuite>(
 where
     S::Classical: ClassicalVrf,
 {
-    Ok(vrf::sign_deterministic::<S>(sk, input, proof_out)?)
+    Ok(vrf::sign_deterministic::<S>(
+        &fixed_key::<S>(sk)?,
+        input,
+        proof_out,
+    )?)
 }
 
 fn prove_delta_deterministic<S: DeltaSuite>(
@@ -210,7 +217,11 @@ fn prove_delta_deterministic<S: DeltaSuite>(
 where
     S::Classical: ClassicalVrf,
 {
-    Ok(vrf::sign_delta_deterministic::<S>(sk, input, proof_out)?)
+    Ok(vrf::sign_delta_deterministic::<S>(
+        &delta_key::<S>(sk)?,
+        input,
+        proof_out,
+    )?)
 }
 
 /// Verify a hybrid VRF proof. Both halves must accept.
@@ -323,14 +334,14 @@ where
 /// type holds a **separate** key.
 ///
 /// [`VrfStatelessKey::derive`] is the way to get one: it derives from the
-/// master seed under a label disjoint from the identity key's, so the two
+/// root seed under a label disjoint from the identity key's, so the two
 /// never collide. [`VrfStatelessKey::adopt_unchecked`] takes a key the
 /// caller supplies and asserts, without checking, that it is not the
 /// identity key. The name says so because a reviewer reading that call is
 /// being told to verify the provenance.
 ///
 /// The key lives only in memory. There is no export: a dedicated VRF key
-/// is derived from the master seed when it is needed, not stored.
+/// is derived from the root seed when it is needed, not stored.
 pub struct VrfStatelessKey {
     inner: Inner,
 }
@@ -341,7 +352,7 @@ enum Inner {
 }
 
 impl VrfStatelessKey {
-    /// Derive a dedicated VRF key from `master`, writing its public key
+    /// Derive a dedicated VRF key from `root`, writing its public key
     /// into `pk_out`.
     ///
     /// `pk_out` must be exactly [`crate::public_key_len`] bytes for
@@ -356,15 +367,15 @@ impl VrfStatelessKey {
     /// [`AbiError::ComponentFailure`] if derivation fails.
     pub fn derive(
         suite: Suite,
-        master: &[u8; MASTER_SEED_LEN],
+        root: &[u8; ROOT_SEED_LEN],
         pk_out: &mut [u8],
     ) -> Result<Self, AbiError> {
         match suite {
             Suite::EdSh => Ok(Self {
-                inner: Inner::EdSh(derive_suite::<EdSh>(master, pk_out)?),
+                inner: Inner::EdSh(derive_suite::<EdSh>(root, pk_out)?),
             }),
             Suite::SrSh => Ok(Self {
-                inner: Inner::SrSh(derive_suite::<SrSh>(master, pk_out)?),
+                inner: Inner::SrSh(derive_suite::<SrSh>(root, pk_out)?),
             }),
             Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
                 Err(AbiError::WrongEntryPointForSuite)
@@ -380,7 +391,7 @@ impl VrfStatelessKey {
     ///
     /// `sk` is an exported stateful secret-key blob of
     /// [`crate::secret_key_len`] bytes for `suite`. Use [`Self::derive`]
-    /// wherever the key can be derived from a master seed.
+    /// wherever the key can be derived from a root seed.
     ///
     /// # Errors
     ///
@@ -417,13 +428,13 @@ impl VrfStatelessKey {
 }
 
 fn derive_suite<S: StatefulSuite>(
-    master: &[u8; MASTER_SEED_LEN],
+    root: &[u8; ROOT_SEED_LEN],
     pk_out: &mut [u8],
 ) -> Result<DedicatedVrfKey<S>, AbiError>
 where
     S::Classical: ClassicalVrf,
 {
-    let (key, pk) = vrf::derive_stateless_key::<S>(master)?;
+    let (key, pk) = vrf::derive_stateless_key::<S>(root)?;
     write_exact(pk_out, pk.as_ref())?;
     Ok(key)
 }
@@ -451,10 +462,6 @@ fn write_exact(out: &mut [u8], src: &[u8]) -> Result<(), AbiError> {
 /// point takes the dedicated key and the durable store the spend needs.
 ///
 /// Returns the number of bytes written into `proof_out`.
-///
-/// On error, discard `proof_out`: the classical pre-output and proof can be
-/// written before a budget read fails. In that case the post-quantum signer
-/// has not run and no complete hybrid proof is returned.
 ///
 /// # Errors
 ///
@@ -493,7 +500,7 @@ where
 mod tests {
     use super::*;
     use crate::{keygen_from_seed, public_key_len, secret_key_len, AbiError, Suite};
-    use pqhybridsign::{component::ClassicalScheme, vrf_v2};
+    use pqhybridsign::component::ClassicalScheme;
     use pqhybridsign_test_support::MemoryBudget;
     use rand_core::OsRng;
 
@@ -508,137 +515,6 @@ mod tests {
         let mut pk = vec![0u8; public_key_len(suite)];
         keygen_from_seed(suite, &[11u8; 32], &mut sk, &mut pk).unwrap();
         (sk, pk)
-    }
-
-    fn assert_invalid_proof(
-        version: VrfVersion,
-        suite: Suite,
-        pk: &[u8],
-        input: &[u8],
-        proof: &[u8],
-    ) {
-        assert!(!version.verify(suite, pk, input, proof));
-        let mut out = [0xa5; VRF_OUTPUT_LEN];
-        assert_eq!(
-            version.make_bytes(suite, pk, input, proof, OUT_CTX, &mut out),
-            Err(AbiError::InvalidProof)
-        );
-        assert_eq!(out, [0xa5; VRF_OUTPUT_LEN]);
-    }
-
-    fn check_versioned_proofs(suite: Suite, pk: &[u8], v1: &[u8], v2: &[u8]) {
-        assert!(vrf_verify(suite, pk, INPUT, v1));
-        assert!(!vrf_verify(suite, pk, INPUT, v2));
-        let mut legacy = [0; VRF_OUTPUT_LEN];
-        vrf_make_bytes(suite, pk, INPUT, v1, OUT_CTX, &mut legacy).unwrap();
-
-        for (version, valid, other) in [(VrfVersion::V1, v1, v2), (VrfVersion::V2, v2, v1)] {
-            assert!(version.verify(suite, pk, INPUT, valid));
-            let mut out = [0; VRF_OUTPUT_LEN];
-            version
-                .make_bytes(suite, pk, INPUT, valid, OUT_CTX, &mut out)
-                .unwrap();
-            match version {
-                VrfVersion::V1 => assert_eq!(out, legacy),
-                VrfVersion::V2 => assert_ne!(out, legacy),
-            }
-            assert_invalid_proof(version, suite, pk, INPUT, other);
-            assert_invalid_proof(version, suite, pk, OTHER, valid);
-        }
-    }
-
-    #[test]
-    fn versioned_lattice_proofs_select_the_requested_transcript() {
-        for suite in STATELESS {
-            let (sk, pk) = keypair(suite);
-            let mut v1 = vec![0; vrf_proof_len(suite).unwrap()];
-            let mut v2 = v1.clone();
-            let mut randomized = v1.clone();
-            let n1 = VrfVersion::V1
-                .prove_deterministic(suite, &sk, INPUT, &mut v1)
-                .unwrap();
-            let n2 = VrfVersion::V2
-                .prove_deterministic(suite, &sk, INPUT, &mut v2)
-                .unwrap();
-            check_versioned_proofs(suite, &pk, &v1[..n1], &v2[..n2]);
-            let mut other_pk = vec![0; public_key_len(suite)];
-            keygen_from_seed(
-                suite,
-                &[12; 32],
-                &mut vec![0; secret_key_len(suite)],
-                &mut other_pk,
-            )
-            .unwrap();
-            assert_invalid_proof(VrfVersion::V2, suite, &other_pk, INPUT, &v2[..n2]);
-
-            let n = VrfVersion::V2
-                .prove(suite, &sk, INPUT, &mut OsRng, &mut randomized)
-                .unwrap();
-            let mut output = [0; VRF_OUTPUT_LEN];
-            VrfVersion::V2
-                .make_bytes(suite, &pk, INPUT, &randomized[..n], OUT_CTX, &mut output)
-                .unwrap();
-            // The typed core API must accept the ABI proof and derive the same
-            // bytes, even when the prover uses different proof randomness.
-            let proof = &v2[..n2];
-            let expected: [u8; VRF_OUTPUT_LEN] = match suite {
-                Suite::EdMl44 => vrf_v2::make_bytes_fixed::<EdMl44, _>(&pk, INPUT, proof, OUT_CTX),
-                Suite::SrMl44 => vrf_v2::make_bytes_fixed::<SrMl44, _>(&pk, INPUT, proof, OUT_CTX),
-                Suite::EdFn512 => {
-                    vrf_v2::make_bytes_delta::<EdFn512, _>(&pk, INPUT, proof, OUT_CTX)
-                }
-                Suite::SrFn512 => {
-                    vrf_v2::make_bytes_delta::<SrFn512, _>(&pk, INPUT, proof, OUT_CTX)
-                }
-                Suite::EdSh | Suite::SrSh => unreachable!(),
-            }
-            .unwrap();
-            assert_eq!(output, expected);
-        }
-    }
-
-    #[test]
-    fn v2_lattice_provers_refuse_stateful_suites() {
-        for suite in [Suite::EdSh, Suite::SrSh] {
-            assert_eq!(
-                VrfVersion::V2.prove(suite, &[], INPUT, &mut OsRng, &mut []),
-                Err(AbiError::WrongEntryPointForSuite)
-            );
-            assert_eq!(
-                VrfVersion::V2.prove_deterministic(suite, &[], INPUT, &mut []),
-                Err(AbiError::WrongEntryPointForSuite)
-            );
-        }
-    }
-
-    #[test]
-    #[ignore = "derive_stateless_key runs keygen; 47s at 128s"]
-    fn versioned_stateless_proofs_share_the_dedicated_key_budget() {
-        use pqhybridsign::{component::PqStatefulScheme, shrincs::ShrincsScheme};
-        for suite in [Suite::EdSh, Suite::SrSh] {
-            let mut pk = vec![0; public_key_len(suite)];
-            let key = VrfStatelessKey::derive(suite, &[13; 32], &mut pk).unwrap();
-            let bundle = &pk[pk.len() - ShrincsScheme::VERIFY_KEY_LEN..];
-            let material = ShrincsScheme::stateless_key_material(bundle).unwrap();
-            let budget_key = crate::BudgetKey::from_material(material);
-            let mut budget = MemoryBudget::default();
-            let mut v1 = vec![0; vrf_proof_len(suite).unwrap()];
-            let mut v2 = v1.clone();
-            let n1 = VrfVersion::V1
-                .prove_stateless(&key, &mut budget, INPUT, &mut OsRng, &mut v1)
-                .unwrap();
-            assert_eq!(budget.consumed(&budget_key).unwrap(), Some(1));
-            let n2 = VrfVersion::V2
-                .prove_stateless(&key, &mut budget, INPUT, &mut OsRng, &mut v2)
-                .unwrap();
-            assert_eq!(budget.consumed(&budget_key).unwrap(), Some(2));
-            check_versioned_proofs(suite, &pk, &v1[..n1], &v2[..n2]);
-            let mut spent = MemoryBudget::exhausted();
-            assert_eq!(
-                VrfVersion::V2.prove_stateless(&key, &mut spent, INPUT, &mut OsRng, &mut v2),
-                Err(AbiError::StatelessBudgetExhausted)
-            );
-        }
     }
 
     #[test]
@@ -887,6 +763,55 @@ mod tests {
         }
     }
 
+    /// The typed core function that derives the output for one suite.
+    type CoreMakeBytes =
+        fn(&[u8], &[u8], &[u8], &[u8]) -> pqhybridsign::error::Result<[u8; VRF_OUTPUT_LEN]>;
+
+    // A suite routed to another suite's code can still prove and verify
+    // through this module alone. The typed core function for the suite does
+    // not follow a wrong route.
+    fn assert_the_core_output(suite: Suite, core: CoreMakeBytes, pk: &[u8], proof: &[u8]) {
+        let mut output = [0u8; VRF_OUTPUT_LEN];
+        vrf_make_bytes(suite, pk, INPUT, proof, OUT_CTX, &mut output).unwrap();
+        assert_eq!(
+            core(pk, INPUT, proof, OUT_CTX).unwrap(),
+            output,
+            "{suite:?}"
+        );
+    }
+
+    #[test]
+    fn a_lattice_suite_reaches_its_own_core_vrf() {
+        // One fixed-length suite and one delta-length suite.
+        let cases: [(Suite, CoreMakeBytes); 2] = [
+            (Suite::SrMl44, vrf::make_bytes::<SrMl44, _>),
+            (Suite::EdFn512, vrf::make_bytes_delta::<EdFn512, _>),
+        ];
+        for (suite, core) in cases {
+            let (sk, pk) = keypair(suite);
+            let mut proof = vec![0u8; vrf_proof_len(suite).unwrap()];
+            let n = vrf_prove_deterministic(suite, &sk, INPUT, &mut proof).unwrap();
+            assert_the_core_output(suite, core, &pk, &proof[..n]);
+        }
+    }
+
+    #[test]
+    #[ignore = "derive_stateless_key runs keygen; 47s at 128s"]
+    fn a_dedicated_key_reaches_its_own_core_vrf() {
+        let suite = Suite::SrSh;
+        let mut pk = vec![0u8; public_key_len(suite)];
+        let key = VrfStatelessKey::derive(suite, &[13u8; 32], &mut pk).unwrap();
+        let mut budget = MemoryBudget::default();
+        let mut proof = vec![0u8; vrf_proof_len(suite).unwrap()];
+        let n = vrf_prove_stateless(&key, &mut budget, INPUT, &mut OsRng, &mut proof).unwrap();
+        assert_the_core_output(
+            suite,
+            vrf::make_bytes_stateless::<SrSh, _>,
+            &pk,
+            &proof[..n],
+        );
+    }
+
     #[test]
     fn a_deterministic_proof_repeats_byte_for_byte() {
         for suite in STATELESS {
@@ -994,7 +919,7 @@ mod tests {
     #[ignore = "derive_stateless_key runs keygen; 47s at 128s"]
     fn the_stateless_vrf_key_is_not_the_identity_key() {
         // pqhs-1l6: the VRF must not draw on the rotation and recovery
-        // budget of the identity key. Two keys derived from one master seed
+        // budget of the identity key. Two keys derived from one root seed
         // under different labels must not collide.
         //
         // The two derivations below also differ in `max_stateful_signatures`
@@ -1009,17 +934,17 @@ mod tests {
         // seed is. Assert on the classical half instead, which
         // `max_stateful_signatures` cannot move: that assertion was
         // confirmed by running this test, with `derive_stateless_vrf_seed`
-        // changed to return `*master` unchanged, to fail under the change,
+        // changed to return `*root` unchanged, to fail under the change,
         // and to pass once the change was reverted.
         let suite = Suite::EdSh;
-        let master = [13u8; 32];
+        let root = [13u8; 32];
 
         let mut vrf_pk = vec![0u8; public_key_len(suite)];
-        let _key = VrfStatelessKey::derive(suite, &master, &mut vrf_pk).unwrap();
+        let _key = VrfStatelessKey::derive(suite, &root, &mut vrf_pk).unwrap();
 
         let mut id_sk = vec![0u8; secret_key_len(suite)];
         let mut id_pk = vec![0u8; public_key_len(suite)];
-        crate::keygen_stateful_from_seed(suite, &master, 4, &mut id_sk, &mut id_pk).unwrap();
+        crate::keygen_stateful_from_seed(suite, &root, 4, &mut id_sk, &mut id_pk).unwrap();
 
         // `<EdSh as StatefulSuite>::Classical::PUBLIC_KEY_LEN`, not a bare
         // number: this is the classical public key's length, which

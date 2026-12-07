@@ -8,7 +8,7 @@
 //! `tests/ed25519_strict.rs` and `tests/generate_vectors.rs` pull it in with
 //! `#[path = "support/mod.rs"] mod support;` so the strict verifier and the
 //! forgery construction have exactly one definition each.
-//!
+
 // Each consumer uses a different subset of the oracle and fixture helpers.
 #![cfg_attr(test, allow(dead_code))]
 
@@ -18,7 +18,8 @@ use curve25519_dalek::scalar::Scalar;
 use curve25519_dalek::traits::Identity;
 use sha2::{Digest, Sha512};
 
-/// Every small-order point plus non-canonical encodings admitted by ZIP-215.
+/// Every encoding of a small-order point that ZIP-215 decoding accepts: the 8
+/// canonical encodings and their 6 non-canonical aliases.
 pub fn weak_public_keys() -> Vec<[u8; 32]> {
     let mut keys: Vec<_> = EIGHT_TORSION
         .iter()
@@ -39,6 +40,7 @@ pub fn weak_public_keys() -> Vec<[u8; 32]> {
             keys.push(alias);
         }
     }
+    assert_eq!(keys.len(), 14);
     keys
 }
 

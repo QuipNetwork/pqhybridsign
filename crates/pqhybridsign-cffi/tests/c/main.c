@@ -49,26 +49,18 @@ struct byte_span {
 
 struct lattice_vector {
     uint8_t suite;
-    struct byte_span master_seed, msg, ctx, nonce, public_key, v1_signature, v2_signature;
+    struct byte_span root_seed, msg, ctx, nonce, public_key, signature;
 };
 
+/* `profile` is null for a lattice suite and names the SHRINCS profile of a
+ * dedicated-key vector. */
 struct vrf_vector {
     uint8_t suite;
     const char *profile;
-    struct byte_span master_seed, public_key, input, proof, output_context, output;
+    struct byte_span root_seed, public_key, input, proof, output_context, output;
 };
 
 #include "vectors.inc"
-
-static int check_vector_verify(const struct lattice_vector *v, uint8_t version,
-                               struct byte_span signature, bool expected) {
-    bool valid = !expected;
-    int rc = pqhs_verify_versioned(version, v->suite, v->public_key.data, v->public_key.len,
-                                   v->msg.data, v->msg.len, v->ctx.data, v->ctx.len,
-                                   signature.data, signature.len, &valid);
-    return expect_rc("vector verify", rc, PQHS_OK) +
-           expect_true("vector verification result", valid == expected);
-}
 
 static int check_lattice_vector(const struct lattice_vector *v) {
     size_t sk_len, pk_len, sig_capacity;
@@ -83,29 +75,30 @@ static int check_lattice_vector(const struct lattice_vector *v) {
         failures = expect_true("vector allocation", 0);
         goto done;
     }
-    int rc = pqhs_keygen_from_seed(v->suite, v->master_seed.data, v->master_seed.len,
+    int rc = pqhs_keygen_from_seed(v->suite, v->root_seed.data, v->root_seed.len,
                                    sk, sk_len, pk, pk_len);
     if ((failures = expect_rc("vector keygen", rc, PQHS_OK))) goto done;
     failures += expect_true("vector public key bytes", pk_len == v->public_key.len &&
                             memcmp(pk, v->public_key.data, pk_len) == 0);
 
     size_t written = 0;
-    rc = pqhs_sign_deterministic_versioned(PQHS_SIGNATURE_V2, v->suite, sk, sk_len,
-                                           v->msg.data, v->msg.len, v->ctx.data, v->ctx.len,
-                                           v->nonce.data, v->nonce.len, sig, sig_capacity, &written);
-    failures += expect_rc("vector v2 sign", rc, PQHS_OK);
-    failures += expect_true("vector v2 signature bytes", rc == PQHS_OK && written <= sig_capacity &&
-                            written == v->v2_signature.len &&
-                            memcmp(sig, v->v2_signature.data, written) == 0);
-    failures += check_vector_verify(v, PQHS_SIGNATURE_V2, v->v2_signature, true);
-    failures += check_vector_verify(v, PQHS_SIGNATURE_V1, v->v1_signature, true);
-    failures += check_vector_verify(v, PQHS_SIGNATURE_V1, v->v2_signature, false);
-    failures += check_vector_verify(v, PQHS_SIGNATURE_V2, v->v1_signature, false);
+    rc = pqhs_sign_deterministic(v->suite, sk, sk_len, v->msg.data, v->msg.len,
+                                 v->ctx.data, v->ctx.len, v->nonce.data, v->nonce.len,
+                                 sig, sig_capacity, &written);
+    failures += expect_rc("vector sign", rc, PQHS_OK);
+    failures += expect_true("vector signature bytes", rc == PQHS_OK && written <= sig_capacity &&
+                            written == v->signature.len &&
+                            memcmp(sig, v->signature.data, written) == 0);
+    bool valid = false;
+    rc = pqhs_verify(v->suite, v->public_key.data, v->public_key.len, v->msg.data, v->msg.len,
+                     v->ctx.data, v->ctx.len, v->signature.data, v->signature.len, &valid);
+    failures += expect_rc("vector verify", rc, PQHS_OK);
+    failures += expect_true("vector signature verified", valid);
 done:
     free(sk);
     free(pk);
     free(sig);
-    if (failures) fprintf(stderr, "FAIL: H%u interoperability vector\n", (unsigned)v->suite);
+    if (failures) fprintf(stderr, "FAIL: H%u golden vector\n", (unsigned)v->suite);
     return failures;
 }
 
@@ -160,22 +153,6 @@ static int check_ed_ml44(void) {
                       &still_valid);
     failures += expect_rc("ed_ml44 verify (tampered) call", rc, PQHS_OK);
     failures += expect_true("ed_ml44 tampered message rejected", !still_valid);
-
-    rc = pqhs_verify_versioned(PQHS_SIGNATURE_V2, 1, pk, pk_len, msg, sizeof(msg),
-                               ctx, sizeof(ctx), sig, sig_len, &valid);
-    failures += expect_rc("v2 verify call", rc, PQHS_OK);
-    failures += expect_true("v2 rejects a v1 signature", !valid);
-    rc = pqhs_sign_versioned(PQHS_SIGNATURE_V2, 1, sk, sk_len, msg, sizeof(msg),
-                             ctx, sizeof(ctx), sig, sig_max_len, &sig_len);
-    failures += expect_rc("v2 sign", rc, PQHS_OK);
-    rc = pqhs_verify_versioned(PQHS_SIGNATURE_V2, 1, pk, pk_len, msg, sizeof(msg),
-                               ctx, sizeof(ctx), sig, sig_len, &valid);
-    failures += expect_rc("v2 verify", rc, PQHS_OK);
-    failures += expect_true("v2 signature verified", valid);
-    rc = pqhs_verify_versioned(0, 1, pk, pk_len, msg, sizeof(msg), ctx, sizeof(ctx),
-                               sig, sig_len, &valid);
-    failures += expect_rc("unknown version", rc, PQHS_ERR_INVALID_SIGNATURE_VERSION);
-    failures += expect_true("unknown version clears the result", !valid);
 
 done:
     free(sk);
@@ -254,6 +231,8 @@ static uint64_t g_budget_count = 0;
 static int g_have_budget_entry = 0;
 /* When set, `budget_record` reports that nothing was stored. */
 static int g_budget_record_fails = 0;
+/* 1: `budget_consumed` reports a read failure. 2: it reports success
+ * without writing the count, which must not read as a fresh key. */
 static int g_budget_read_fails = 0;
 
 static void budget_reset(void) {
@@ -268,7 +247,8 @@ static int budget_consumed(void *ctx, const uint8_t *key, size_t key_len,
                            uint64_t *out_consumed) {
     (void)ctx;
     if (key == NULL || key_len != PQHS_BUDGET_KEY_LEN || out_consumed == NULL) return 1;
-    if (g_budget_read_fails) return 1;
+    if (g_budget_read_fails == 1) return 1;
+    if (g_budget_read_fails == 2) return 0;
     if (!g_have_budget_entry || memcmp(key, g_budget_key, key_len) != 0) {
         *out_consumed = 0;
         return 0;
@@ -851,12 +831,20 @@ static int check_stateful_error_cases(void) {
     failures += expect_rc("stateless path repeats", rc, PQHS_OK);
     failures += expect_true("stateless path charged a second unit", g_budget_count == 2);
 
-    g_budget_read_fails = 1;
-    rc = pqhs_sign_stateless(5, sk, sk_len, &budget, msg, sizeof(msg), NULL, 0, sig, sig_max_len,
-                             &sig_len);
-    failures += expect_rc("a failed budget read refuses the signature", rc,
-                          PQHS_ERR_BUDGET_STORE_FAILED);
-    failures += expect_true("a failed budget read does not reset the count", g_budget_count == 2);
+    /* A read the store cannot answer refuses the signature. Reading it as
+     * "never tracked" would hand out a full budget again. */
+    for (int mode = 1; mode <= 2; mode++) {
+        g_budget_read_fails = mode;
+        memset(sig, 0xa5, sig_max_len);
+        sig_len = 0;
+        rc = pqhs_sign_stateless(5, sk, sk_len, &budget, msg, sizeof(msg), NULL, 0, sig,
+                                 sig_max_len, &sig_len);
+        failures += expect_rc("a failed budget read refuses the signature", rc,
+                              PQHS_ERR_BUDGET_STORE_FAILED);
+        failures += expect_true("a failed budget read writes no signature",
+                                sig_len == 0 && sig[0] == 0xa5 && sig[sig_max_len - 1] == 0xa5);
+        failures += expect_true("a failed budget read keeps the count", g_budget_count == 2);
+    }
     g_budget_read_fails = 0;
 
     /* A store that cannot make the spend durable must refuse the signature
@@ -1020,32 +1008,82 @@ done:
 /* Malformed verify input                                              */
 /* ------------------------------------------------------------------ */
 
+/* Writes a public key for `suite` and a signature over `msg` that verifies
+ * under it. A stateless suite signs deterministically. A stateful suite
+ * signs on the stateful path, the only one pqhs_verify accepts for it.
+ * Returns the number of failures. */
+static int make_genuine_pair(uint8_t suite, const uint8_t *msg, size_t msg_len, uint8_t *pk,
+                             size_t pk_len, uint8_t *sig, size_t sig_cap, size_t *sig_len) {
+    size_t sk_len;
+    if (pqhs_secret_key_len(suite, &sk_len) != PQHS_OK) return fail("secret_key_len", 1);
+    uint8_t *sk = calloc(1, sk_len);
+    uint8_t *sk_out = calloc(1, sk_len);
+    int failures = 0;
+    if (!sk || !sk_out) {
+        fprintf(stderr, "FAIL: genuine-pair allocation\n");
+        failures = 1;
+        goto done;
+    }
+    uint8_t seed[32];
+    memset(seed, 0x77, sizeof(seed));
+
+    int rc;
+    if (suite <= 4) {
+        rc = pqhs_keygen_from_seed(suite, seed, sizeof(seed), sk, sk_len, pk, pk_len);
+        if (rc == PQHS_OK) {
+            rc = pqhs_sign_deterministic(suite, sk, sk_len, msg, msg_len, NULL, 0, NULL, 0, sig,
+                                          sig_cap, sig_len);
+        }
+    } else {
+        rc = pqhs_keygen_stateful_from_seed(suite, seed, sizeof(seed), 4, sk, sk_len, pk, pk_len);
+        if (rc == PQHS_OK) {
+            failures += journal_provision(suite, pk, pk_len);
+            PqhsLeafJournal journal = {
+                .ctx = NULL,
+                .commit = journal_commit,
+                .next_leaf = journal_next_leaf,
+                .bound_key = journal_bound_key,
+                .bind_key = journal_bind_key,
+            };
+            rc = pqhs_sign_stateful(suite, sk, sk_len, &journal, msg, msg_len, NULL, 0, sk_out,
+                                     sk_len, sig, sig_cap, sig_len);
+        }
+    }
+    if (rc != PQHS_OK) failures += fail("genuine-pair setup", rc);
+
+done:
+    free(sk);
+    free(sk_out);
+    return failures;
+}
+
 /* pqhs_verify promises never to error and never to crash on a malformed pk
  * or sig: it reports `false` and PQHS_OK, so that a caller cannot learn
- * which component or encoding rejected from the error code. Nothing
- * exercised that promise against a non-null pointer of the wrong length,
- * which is exactly the shape attacker-supplied bytes arrive in. */
+ * which component or encoding rejected from the error code. Each suite
+ * starts from its own pair that verifies, and each case replaces exactly
+ * one operand, so a verifier that ignores the signature fails the
+ * signature rows. */
 static int check_malformed_verify_input(void) {
-    size_t pk_len, sig_max_len;
-    if (pqhs_public_key_len(1, &pk_len) != PQHS_OK) return fail("ed_ml44 public_key_len", 1);
-    if (pqhs_signature_len(1, &sig_max_len) != PQHS_OK) return fail("ed_ml44 signature_len", 1);
-
     int failures = 0;
 
-    /* The scratch buffers must cover every length this function hands to
-     * pqhs_verify, including the largest signature any of the six suites
-     * can produce -- a length past the end of the allocation would be the
-     * test's own out-of-bounds read, not the library's. */
+    /* Every buffer handed to pqhs_verify comes from an allocation of
+     * `scratch_len` bytes, which covers the oversized case of the largest
+     * key or signature of any suite -- a length past the end of the
+     * allocation would be the test's own out-of-bounds read, not the
+     * library's. */
     size_t scratch_len = 4096;
     for (uint8_t suite = 1; suite <= 6; suite++) {
         size_t n = 0;
-        if (pqhs_public_key_len(suite, &n) == PQHS_OK && n + 1 > scratch_len) scratch_len = n + 1;
-        if (pqhs_signature_len(suite, &n) == PQHS_OK && n + 1 > scratch_len) scratch_len = n + 1;
+        if (pqhs_public_key_len(suite, &n) == PQHS_OK && 2 * n > scratch_len) scratch_len = 2 * n;
+        if (pqhs_signature_len(suite, &n) == PQHS_OK && 2 * n > scratch_len) scratch_len = 2 * n;
     }
 
     uint8_t *zeros = calloc(1, scratch_len);
     uint8_t *ones = calloc(1, scratch_len);
-    if (!zeros || !ones) {
+    uint8_t *pk = calloc(1, scratch_len);
+    uint8_t *sig = calloc(1, scratch_len);
+    uint8_t *work = calloc(1, scratch_len);
+    if (!zeros || !ones || !pk || !sig || !work) {
         fprintf(stderr, "FAIL: malformed-verify allocation\n");
         failures = 1;
         goto done;
@@ -1053,87 +1091,71 @@ static int check_malformed_verify_input(void) {
     memset(ones, 0xff, scratch_len);
 
     const uint8_t msg[] = "m";
-    /* Lengths that are wrong in every direction: empty, a single byte, one
-     * byte short of correct, one byte long, and far too long. */
-    const size_t lengths[] = {0, 1, 4, pk_len - 1, pk_len + 1, scratch_len};
-    const size_t length_count = sizeof(lengths) / sizeof(lengths[0]);
+    for (uint8_t suite = 1; suite <= 6; suite++) {
+        size_t pk_len, sig_max_len, sig_len = 0;
+        if (pqhs_public_key_len(suite, &pk_len) != PQHS_OK ||
+            pqhs_signature_len(suite, &sig_max_len) != PQHS_OK) {
+            failures += fail("malformed-verify sizes", 1);
+            continue;
+        }
+        memset(pk, 0, scratch_len);
+        memset(sig, 0, scratch_len);
+        int setup = make_genuine_pair(suite, msg, sizeof(msg), pk, pk_len, sig, sig_max_len,
+                                      &sig_len);
+        failures += setup;
+        if (setup) continue;
 
-    for (size_t suite = 1; suite <= 6; suite++) {
-        for (size_t i = 0; i < length_count; i++) {
-            for (int use_ones = 0; use_ones <= 1; use_ones++) {
-                const uint8_t *buf = use_ones ? ones : zeros;
-                char what[128];
+        char what[128];
+        bool valid = false;
+        int rc = pqhs_verify(suite, pk, pk_len, msg, sizeof(msg), NULL, 0, sig, sig_len, &valid);
+        snprintf(what, sizeof(what), "genuine pair (suite %u)", (unsigned)suite);
+        failures += expect_rc(what, rc, PQHS_OK);
+        failures += expect_true(what, valid);
 
-                /* A malformed public key against a right-shaped signature
-                 * buffer. */
-                bool valid = true;
-                int rc = pqhs_verify((uint8_t)suite, buf, lengths[i], msg, sizeof(msg), NULL, 0,
-                                      zeros, sig_max_len, &valid);
-                snprintf(what, sizeof(what), "malformed pk (suite %zu, len %zu, %s)", suite,
-                         lengths[i], use_ones ? "0xff" : "0x00");
-                failures += expect_rc(what, rc, PQHS_OK);
-                failures += expect_true(what, !valid);
+        for (int operand = 0; operand <= 1; operand++) {
+            const uint8_t *genuine = operand ? sig : pk;
+            size_t actual = operand ? sig_len : pk_len;
+            /* `work` holds the genuine operand followed by zeros, so the
+             * length cases below change only the length the call sees. */
+            memset(work, 0, scratch_len);
+            memcpy(work, genuine, actual);
 
-                /* A malformed signature against a right-shaped public key
-                 * buffer. */
+            struct {
+                const char *name;
+                const uint8_t *buf;
+                size_t len;
+            } cases[] = {
+                {"empty", work, 0},
+                {"one byte", work, 1},
+                {"one byte short", work, actual - 1},
+                {"one byte long", work, actual + 1},
+                {"oversized", work, scratch_len},
+                {"all 0x00", zeros, actual},
+                {"all 0xff", ones, actual},
+            };
+            for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
                 valid = true;
-                rc = pqhs_verify((uint8_t)suite, zeros, pk_len, msg, sizeof(msg), NULL, 0, buf,
-                                  lengths[i], &valid);
-                snprintf(what, sizeof(what), "malformed sig (suite %zu, len %zu, %s)", suite,
-                         lengths[i], use_ones ? "0xff" : "0x00");
+                if (operand) {
+                    rc = pqhs_verify(suite, pk, pk_len, msg, sizeof(msg), NULL, 0, cases[i].buf,
+                                      cases[i].len, &valid);
+                } else {
+                    rc = pqhs_verify(suite, cases[i].buf, cases[i].len, msg, sizeof(msg), NULL, 0,
+                                      sig, sig_len, &valid);
+                }
+                snprintf(what, sizeof(what), "malformed %s (suite %u, %s, len %zu)",
+                         operand ? "sig" : "pk", (unsigned)suite, cases[i].name, cases[i].len);
                 failures += expect_rc(what, rc, PQHS_OK);
                 failures += expect_true(what, !valid);
             }
         }
     }
 
-    /* A truncated but otherwise genuine signature must also fail closed. */
-    {
-        size_t sk_len;
-        if (pqhs_secret_key_len(1, &sk_len) != PQHS_OK) {
-            failures += fail("ed_ml44 secret_key_len", 1);
-            goto done;
-        }
-        uint8_t *sk = calloc(1, sk_len);
-        uint8_t *pk = calloc(1, pk_len);
-        uint8_t *sig = calloc(1, sig_max_len);
-        if (!sk || !pk || !sig) {
-            fprintf(stderr, "FAIL: truncated-signature allocation\n");
-            failures += 1;
-            free(sk);
-            free(pk);
-            free(sig);
-            goto done;
-        }
-        uint8_t seed[32];
-        memset(seed, 0x77, sizeof(seed));
-        size_t sig_len = 0;
-        int rc = pqhs_keygen_from_seed(1, seed, sizeof(seed), sk, sk_len, pk, pk_len);
-        if (rc == PQHS_OK) {
-            rc = pqhs_sign_deterministic(1, sk, sk_len, msg, sizeof(msg), NULL, 0, NULL, 0, sig,
-                                          sig_max_len, &sig_len);
-        }
-        if (rc != PQHS_OK) {
-            failures += fail("truncated-signature setup", rc);
-        } else {
-            bool valid = true;
-            rc = pqhs_verify(1, pk, pk_len, msg, sizeof(msg), NULL, 0, sig, sig_len - 1, &valid);
-            failures += expect_rc("truncated signature", rc, PQHS_OK);
-            failures += expect_true("truncated signature rejected", !valid);
-
-            valid = true;
-            rc = pqhs_verify(1, pk, pk_len - 1, msg, sizeof(msg), NULL, 0, sig, sig_len, &valid);
-            failures += expect_rc("truncated public key", rc, PQHS_OK);
-            failures += expect_true("truncated public key rejected", !valid);
-        }
-        free(sk);
-        free(pk);
-        free(sig);
-    }
-
 done:
     free(zeros);
     free(ones);
+    free(pk);
+    free(sig);
+    free(work);
     return failures;
 }
 
@@ -1178,19 +1200,16 @@ static int check_null_pointer_and_profile(void) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Mnemonic -> junction -> keypair -> VRF, end to end                  */
+/* Root seed -> junction -> keypair -> VRF, end to end                */
 /* ------------------------------------------------------------------ */
 
-/* A fixed recovery phrase becomes a master seed, a hard junction derives a
- * child seed from it, an SR-ML-44 keypair is generated from that child, and the
- * VRF is evaluated, verified, and turned into output bytes. SR-ML-44 rather than
+/* A hard junction derives a child of a fixed root seed, an SR-ML-44
+ * keypair is generated from that child, and the VRF is evaluated, verified,
+ * and turned into output bytes. SR-ML-44 rather than
  * ED-SH/SR-SH: this path needs no stateless budget store, so it exercises the
  * seed and VRF entry points without dragging in the budget vtable checked
  * elsewhere in this file. */
 static int check_seed_and_vrf(void) {
-    const char *phrase =
-        "abandon abandon abandon abandon abandon abandon abandon abandon "
-        "abandon abandon abandon about";
     const uint8_t input[] = "epoch-7/slot-42/randomness";
     const uint8_t out_ctx[] = "leadership-score";
 
@@ -1199,18 +1218,18 @@ static int check_seed_and_vrf(void) {
     uint8_t *pk = NULL;
     uint8_t *proof = NULL;
 
-    uint8_t master[PQHS_MASTER_SEED_LEN];
-    int rc = pqhs_master_seed_from_mnemonic(phrase, NULL, master, sizeof(master));
-    if (rc != PQHS_OK) return fail("master_seed_from_mnemonic", rc);
+    uint8_t root[PQHS_ROOT_SEED_LEN];
+    memset(root, 0x42, sizeof(root));
+    int rc;
 
     uint8_t chain_code[PQHS_CHAIN_CODE_LEN];
     memset(chain_code, 0x24, sizeof(chain_code));
-    uint8_t child[PQHS_MASTER_SEED_LEN];
-    rc = pqhs_derive_hard_junction(master, sizeof(master), chain_code, sizeof(chain_code), child,
+    uint8_t child[PQHS_ROOT_SEED_LEN];
+    rc = pqhs_derive_hard_junction(root, sizeof(root), chain_code, sizeof(chain_code), child,
                                     sizeof(child));
     if (rc != PQHS_OK) return fail("derive_hard_junction", rc);
     failures += expect_true("the child seed differs from its parent",
-                            memcmp(master, child, sizeof(master)) != 0);
+                            memcmp(root, child, sizeof(root)) != 0);
 
     size_t sk_len, pk_len, proof_len;
     if (pqhs_secret_key_len(3, &sk_len) != PQHS_OK) return fail("sr_ml44 secret_key_len", 1);
@@ -1263,176 +1282,182 @@ done:
     return failures;
 }
 
-/* Check a proof through both verifiers and both output derivation paths. */
-static int check_vrf_transcript(const struct vrf_vector *v, uint8_t version,
-                                struct byte_span proof, uint8_t out[PQHS_VRF_OUTPUT_LEN]) {
-    uint8_t suite = v->suite;
+/* The checked-in proof of a VRF vector verifies and gives the checked-in
+ * output. A proof with one byte changed is reported through `valid`, not
+ * through the return code, and derives nothing: the output buffer keeps the
+ * bytes it held. */
+static int check_vrf_vector_proof(const struct vrf_vector *v) {
     struct byte_span pk = v->public_key, input = v->input, context = v->output_context;
-    size_t capacity;
-    if (pqhs_vrf_proof_len(suite, &capacity) != PQHS_OK || proof.len == 0 || proof.len > capacity)
-        return expect_true("written VRF proof length is within the allocated buffer", 0);
-    uint8_t other = version == PQHS_VRF_V1 ? PQHS_VRF_V2 : PQHS_VRF_V1;
     bool valid = false;
-    int rc = pqhs_vrf_verify_versioned(version, suite, pk.data, pk.len, input.data, input.len,
-                                       proof.data, proof.len, &valid);
-    int failures = expect_rc("selected VRF verifier", rc, PQHS_OK);
-    failures += expect_true("selected VRF verifier accepts", valid);
+    int rc = pqhs_vrf_verify(v->suite, pk.data, pk.len, input.data, input.len,
+                             v->proof.data, v->proof.len, &valid);
+    int failures = expect_rc("vector VRF verify", rc, PQHS_OK);
+    failures += expect_true("vector VRF proof verified", valid);
+
+    uint8_t out[PQHS_VRF_OUTPUT_LEN] = {0};
+    rc = pqhs_vrf_make_bytes(v->suite, pk.data, pk.len, input.data, input.len,
+                             v->proof.data, v->proof.len, context.data, context.len,
+                             out, sizeof(out));
+    failures += expect_rc("vector VRF output", rc, PQHS_OK);
+    failures += expect_true("vector VRF output bytes", v->output.len == sizeof(out) &&
+                            memcmp(out, v->output.data, sizeof(out)) == 0);
+
+    uint8_t *tampered = malloc(v->proof.len);
+    if (!tampered) return failures + expect_true("vector VRF proof allocation", 0);
+    memcpy(tampered, v->proof.data, v->proof.len);
+    tampered[v->proof.len - 1] ^= 0x01;
     valid = true;
-    rc = pqhs_vrf_verify_versioned(other, suite, pk.data, pk.len, input.data, input.len,
-                                   proof.data, proof.len, &valid);
-    failures += expect_rc("other VRF verifier", rc, PQHS_OK);
-    failures += expect_true("other VRF verifier rejects", !valid);
-    valid = version != PQHS_VRF_V1;
-    rc = pqhs_vrf_verify(suite, pk.data, pk.len, input.data, input.len,
-                         proof.data, proof.len, &valid);
-    failures += expect_rc("legacy VRF verifier", rc, PQHS_OK);
-    failures += expect_true("legacy VRF verifier accepts only v1", valid == (version == PQHS_VRF_V1));
-    rc = pqhs_vrf_make_bytes_versioned(version, suite, pk.data, pk.len, input.data, input.len,
-                                       proof.data, proof.len, context.data, context.len,
-                                       out, PQHS_VRF_OUTPUT_LEN);
-    failures += expect_rc("selected VRF output", rc, PQHS_OK);
-    if (version == PQHS_VRF_V2 && rc == PQHS_OK) {
-        failures += expect_true("v2 output matches the published vector",
-                                v->output.len == PQHS_VRF_OUTPUT_LEN &&
-                                memcmp(out, v->output.data, v->output.len) == 0);
-    }
-    uint8_t rejected[PQHS_VRF_OUTPUT_LEN], sentinel[PQHS_VRF_OUTPUT_LEN];
+    rc = pqhs_vrf_verify(v->suite, pk.data, pk.len, input.data, input.len,
+                         tampered, v->proof.len, &valid);
+    failures += expect_rc("a tampered VRF proof is not a call error", rc, PQHS_OK);
+    failures += expect_true("a tampered VRF proof clears valid", !valid);
+    uint8_t sentinel[PQHS_VRF_OUTPUT_LEN];
     memset(sentinel, 0xa5, sizeof(sentinel));
-    memcpy(rejected, sentinel, sizeof(rejected));
-    rc = pqhs_vrf_make_bytes_versioned(other, suite, pk.data, pk.len, input.data, input.len,
-                                       proof.data, proof.len, context.data, context.len,
-                                       rejected, sizeof(rejected));
-    failures += expect_rc("other VRF output", rc, PQHS_ERR_INVALID_PROOF);
-    failures += expect_true("rejected proof wrote no bytes",
-                            memcmp(rejected, sentinel, sizeof(rejected)) == 0);
-    rc = pqhs_vrf_make_bytes(suite, pk.data, pk.len, input.data, input.len,
-                             proof.data, proof.len, context.data, context.len,
-                             rejected, sizeof(rejected));
-    if (version == PQHS_VRF_V1) {
-        failures += expect_rc("legacy VRF output", rc, PQHS_OK);
-        if (!failures) failures += expect_true("legacy output matches explicit v1",
-                                               memcmp(rejected, out, sizeof(rejected)) == 0);
-    } else {
-        failures += expect_rc("legacy output rejects v2", rc, PQHS_ERR_INVALID_PROOF);
-        failures += expect_true("legacy output preserved the buffer",
-                                memcmp(rejected, sentinel, sizeof(rejected)) == 0);
-    }
+    memcpy(out, sentinel, sizeof(out));
+    rc = pqhs_vrf_make_bytes(v->suite, pk.data, pk.len, input.data, input.len,
+                             tampered, v->proof.len, context.data, context.len,
+                             out, sizeof(out));
+    failures += expect_rc("a tampered VRF proof derives no output", rc, PQHS_ERR_INVALID_PROOF);
+    failures += expect_true("a refused VRF proof wrote no output bytes",
+                            memcmp(out, sentinel, sizeof(out)) == 0);
+    free(tampered);
     return failures;
 }
 
-static int check_versioned_vrf(const struct vrf_vector *v) {
+/* A lattice vector reproduces its proof byte for byte from the root seed. A
+ * dedicated-key vector cannot, because this API draws the prover's
+ * randomness itself, so a fresh proof must give the checked-in output. */
+static int check_vrf_vector(const struct vrf_vector *v) {
     uint8_t suite = v->suite;
-    struct byte_span seed = v->master_seed, input = v->input;
+    struct byte_span seed = v->root_seed, input = v->input, context = v->output_context;
     size_t pk_len, capacity, written = 0;
     if (pqhs_public_key_len(suite, &pk_len) != PQHS_OK ||
-        pqhs_vrf_proof_len(suite, &capacity) != PQHS_OK) return fail("VRF sizes", 1);
+        pqhs_vrf_proof_len(suite, &capacity) != PQHS_OK) {
+        return expect_true("vector VRF sizes", 0);
+    }
     uint8_t *pk = malloc(pk_len), *proof = malloc(capacity), *sk = NULL;
     PqhsVrfKey *key = NULL;
-    uint8_t legacy[PQHS_VRF_OUTPUT_LEN], bound[PQHS_VRF_OUTPUT_LEN];
     int rc, failures = 0;
-    if (!pk || !proof) { failures = fail("VRF buffer allocation", 1); goto done; }
+    if (!pk || !proof) {
+        failures = expect_true("vector VRF allocation", 0);
+        goto done;
+    }
 
-    if (suite <= 4) {
+    if (v->profile == NULL) {
         size_t sk_len;
-        rc = pqhs_secret_key_len(suite, &sk_len);
-        if (rc != PQHS_OK) { failures = fail("VRF secret key size", rc); goto done; }
-        sk = malloc(sk_len);
-        if (!sk) { failures = fail("VRF secret key allocation", 1); goto done; }
+        if (pqhs_secret_key_len(suite, &sk_len) != PQHS_OK || !(sk = malloc(sk_len))) {
+            failures = expect_true("vector VRF secret key allocation", 0);
+            goto done;
+        }
         rc = pqhs_keygen_from_seed(suite, seed.data, seed.len, sk, sk_len, pk, pk_len);
-        if (rc != PQHS_OK) { failures = fail("VRF keygen", rc); goto done; }
+        if ((failures = expect_rc("vector VRF keygen", rc, PQHS_OK))) goto done;
         rc = pqhs_vrf_prove_deterministic(suite, sk, sk_len, input.data, input.len,
                                           proof, capacity, &written);
-        if (rc != PQHS_OK) { failures = fail("legacy VRF prove", rc); goto done; }
-        failures += check_vrf_transcript(v, PQHS_VRF_V1, (struct byte_span){proof, written}, legacy);
-        rc = pqhs_vrf_prove_deterministic_versioned(PQHS_VRF_V2, suite, sk, sk_len, input.data, input.len,
-                                                    proof, capacity, &written);
-        if (rc != PQHS_OK) { failures += fail("deterministic v2 VRF prove", rc); goto done; }
-        failures += expect_true("deterministic proof matches the published vector",
-                                written <= capacity && written == v->proof.len &&
+        failures += expect_rc("vector VRF prove", rc, PQHS_OK);
+        failures += expect_true("vector VRF proof bytes", rc == PQHS_OK && written <= capacity &&
+                                written == v->proof.len &&
                                 memcmp(proof, v->proof.data, written) == 0);
-        failures += check_vrf_transcript(v, PQHS_VRF_V2, (struct byte_span){proof, written}, bound);
-        rc = pqhs_vrf_prove_versioned(PQHS_VRF_V2, suite, sk, sk_len, input.data, input.len,
-                                      proof, capacity, &written);
-        if (rc != PQHS_OK) { failures += fail("hedged v2 VRF prove", rc); goto done; }
-        uint8_t hedged[PQHS_VRF_OUTPUT_LEN];
-        failures += check_vrf_transcript(v, PQHS_VRF_V2, (struct byte_span){proof, written}, hedged);
-        if (!failures) failures += expect_true("proof randomness preserves the v2 output",
-                                               memcmp(bound, hedged, sizeof(bound)) == 0);
     } else {
         budget_reset();
         PqhsStatelessBudget budget = make_budget();
         rc = pqhs_vrf_key_derive(suite, seed.data, seed.len, pk, pk_len, &key);
-        if (rc != PQHS_OK) { failures = fail("dedicated VRF key", rc); goto done; }
-        rc = pqhs_vrf_prove_stateless(key, &budget, input.data, input.len, proof, capacity, &written);
-        if (rc != PQHS_OK) { failures = fail("legacy stateless VRF prove", rc); goto done; }
-        failures += check_vrf_transcript(v, PQHS_VRF_V1, (struct byte_span){proof, written}, legacy);
-        failures += expect_true("v1 spent one VRF budget unit", g_budget_count == 1);
-        written = SIZE_MAX;
-        rc = pqhs_vrf_prove_stateless_versioned(0, key, &budget, input.data, input.len, proof, capacity, &written);
-        failures += expect_rc("unknown stateless VRF version", rc, PQHS_ERR_INVALID_VRF_VERSION);
-        failures += expect_true("unknown version preserved VRF budget and count", g_budget_count == 1 && written == SIZE_MAX);
-        rc = pqhs_vrf_prove_stateless_versioned(PQHS_VRF_V2, key, &budget, input.data, input.len,
-                                                proof, capacity, &written);
-        if (rc != PQHS_OK) { failures += fail("v2 stateless VRF prove", rc); goto done; }
-        failures += expect_true("v2 spent the next VRF budget unit", g_budget_count == 2);
-        failures += check_vrf_transcript(v, PQHS_VRF_V2, (struct byte_span){proof, written}, bound);
+        if ((failures = expect_rc("vector VRF key derivation", rc, PQHS_OK))) goto done;
+        rc = pqhs_vrf_prove_stateless(key, &budget, input.data, input.len,
+                                      proof, capacity, &written);
+        if ((failures = expect_rc("vector VRF stateless prove", rc, PQHS_OK))) goto done;
+        failures += expect_true("the proof spent one budget unit", g_budget_count == 1);
+        failures += expect_true("the stateless proof has the exact length",
+                                written == capacity && written == v->proof.len);
+        uint8_t out[PQHS_VRF_OUTPUT_LEN] = {0};
+        rc = pqhs_vrf_make_bytes(suite, v->public_key.data, v->public_key.len,
+                                 input.data, input.len, proof, written,
+                                 context.data, context.len, out, sizeof(out));
+        failures += expect_rc("fresh VRF proof output", rc, PQHS_OK);
+        failures += expect_true("a fresh proof gives the vector output",
+                                v->output.len == sizeof(out) &&
+                                memcmp(out, v->output.data, sizeof(out)) == 0);
     }
-    if (!failures) failures += expect_true("v1 and v2 derive different outputs",
-                                           memcmp(legacy, bound, sizeof(bound)) != 0);
-    failures += expect_true("derived public key matches the published vector",
-                            pk_len == v->public_key.len && memcmp(pk, v->public_key.data, pk_len) == 0);
-    failures += check_vrf_transcript(v, PQHS_VRF_V2, v->proof, bound);
+    failures += expect_true("vector VRF public key bytes", pk_len == v->public_key.len &&
+                            memcmp(pk, v->public_key.data, pk_len) == 0);
+    failures += check_vrf_vector_proof(v);
 done:
     pqhs_vrf_key_free(key);
     free(sk);
     free(proof);
     free(pk);
-    if (failures) fprintf(stderr, "FAIL: H%u VRF version selection\n", (unsigned)suite);
+    if (failures) fprintf(stderr, "FAIL: H%u VRF vector\n", (unsigned)suite);
     return failures;
 }
 
-static int check_unknown_vrf_version(void) {
-    bool valid = true;
-    size_t written = SIZE_MAX;
-    uint8_t out[PQHS_VRF_OUTPUT_LEN] = {42};
-    const uint8_t sentinel[PQHS_VRF_OUTPUT_LEN] = {42};
-    int rc = pqhs_vrf_prove_versioned(0, 4, NULL, 0, NULL, 0, out, sizeof(out), &written);
-    int failures = expect_rc("unknown hedged VRF version", rc, PQHS_ERR_INVALID_VRF_VERSION);
-    rc = pqhs_vrf_prove_deterministic_versioned(0, 4, NULL, 0, NULL, 0, out, sizeof(out), &written);
-    failures += expect_rc("unknown deterministic VRF version", rc, PQHS_ERR_INVALID_VRF_VERSION);
-    rc = pqhs_vrf_verify_versioned(0, 4, NULL, 0, NULL, 0, NULL, 0, &valid);
-    failures += expect_rc("unknown VRF verifier", rc, PQHS_ERR_INVALID_VRF_VERSION);
-    failures += expect_true("unknown VRF verifier clears valid", !valid);
-    rc = pqhs_vrf_make_bytes_versioned(0, 4, NULL, 0, NULL, 0, NULL, 0, NULL, 0, out, sizeof(out));
-    failures += expect_rc("unknown output version", rc, PQHS_ERR_INVALID_VRF_VERSION);
-    failures += expect_true("unknown version preserves outputs", written == SIZE_MAX &&
-                            memcmp(out, sentinel, sizeof(out)) == 0);
-    return failures;
+/* Run the lattice vectors and the dedicated-key vector of the profile this
+ * library was built with. */
+static int check_vrf_vectors(void) {
+    const char *profile = pqhs_profile_name();
+    size_t matched = 0;
+    int failures = 0;
+    for (size_t i = 0; i < sizeof(vrf_vectors) / sizeof(vrf_vectors[0]); ++i) {
+        const struct vrf_vector *v = &vrf_vectors[i];
+        if (v->profile && (!profile || strcmp(v->profile, profile) != 0)) continue;
+        failures += check_vrf_vector(v);
+        ++matched;
+    }
+    return failures + expect_true("two lattice VRF vectors and one for the active profile",
+                                  matched == 3);
 }
 
-/* QUIP HD: pqhs_hybrid_leaf reaches the core KATs (crates/pqhybridsign
- * src/quip_hd.rs, cross-checked by scripts/quip-hd-leaf-crosscheck.py), the
- * leaf feeds pqhs_keygen_from_seed, and the refusals have their own codes. */
-static int check_hybrid_leaf(void) {
-    const char *phrase =
+/* Mnemonic seeds: each function reaches a core KAT, the component keygen
+ * gives the polkadot.js sr25519 account LEGAL//0, and each refusal maps to
+ * its own code. The core crate pins the derivations themselves. */
+static int check_mnemonic_seeds(void) {
+    const char *mnemonic =
         "legal winner thank year wave sausage worth useful legal winner thank yellow";
-    static const uint8_t want_sr_fn512[PQHS_MASTER_SEED_LEN] = {
-        0x6e, 0x11, 0x29, 0xfa, 0x46, 0xfc, 0xeb, 0xa2, 0x46, 0x07, 0xc5, 0xb0, 0x56, 0xe9, 0xa3, 0x27,
-        0xd9, 0x1b, 0x13, 0x90, 0x78, 0x3c, 0x40, 0x78, 0x6d, 0x86, 0xd4, 0x05, 0xb0, 0xed, 0x4d, 0xce,
+    static const uint8_t want_pq_sr_fn512[PQHS_ROOT_SEED_LEN] = {
+        0x74, 0x26, 0x31, 0xf4, 0xc9, 0xc3, 0x0d, 0xee, 0xaa, 0x96, 0x6c, 0x0e, 0x1a, 0x44, 0x9b, 0xe8,
+        0xb9, 0xc2, 0x46, 0x6b, 0xd8, 0x7f, 0x3b, 0x55, 0xd8, 0x07, 0x6d, 0x71, 0x3e, 0x32, 0xd9, 0xe4,
+    };
+    static const uint8_t want_bip44_1_7[PQHS_ROOT_SEED_LEN] = {
+        0x90, 0x69, 0x63, 0x25, 0x6a, 0x91, 0x39, 0x7f, 0x88, 0x46, 0xe3, 0x43, 0x7b, 0x39, 0xdb, 0x0d,
+        0xa5, 0xa5, 0xc7, 0xf5, 0x47, 0x21, 0x44, 0xff, 0xfe, 0x09, 0x4b, 0x3f, 0xb9, 0x27, 0xaa, 0x5c,
+    };
+    static const uint8_t want_ed_polkadot_0[PQHS_ROOT_SEED_LEN] = {
+        0x6b, 0xb6, 0xc8, 0x9c, 0x43, 0x24, 0x4b, 0x2f, 0x94, 0xe4, 0xb7, 0x70, 0xf8, 0xea, 0x1d, 0xf6,
+        0x17, 0x40, 0x53, 0x29, 0x3c, 0xb6, 0x99, 0xb1, 0xf8, 0xe6, 0xef, 0x9a, 0xeb, 0xf8, 0x5a, 0x51,
+    };
+    static const uint8_t want_sr_account_0[32] = {
+        0x26, 0x21, 0xd6, 0x1e, 0xb7, 0xdc, 0x57, 0x83, 0x66, 0xe2, 0x1f, 0x19, 0x7a, 0x34, 0x3b, 0x49,
+        0xdf, 0xeb, 0x4c, 0x0a, 0xad, 0xe4, 0x40, 0xc0, 0x14, 0xf6, 0x7e, 0xad, 0x72, 0xce, 0x64, 0x2c,
     };
     int failures = 0;
-    uint8_t leaf[PQHS_MASTER_SEED_LEN];
-    int rc = pqhs_hybrid_leaf(4, phrase, NULL, 0, 0, leaf, sizeof(leaf));
-    if (rc != PQHS_OK) return fail("hybrid_leaf SR-FN-512", rc);
-    failures += expect_true("the SR-FN-512 leaf matches the core KAT",
-                            memcmp(leaf, want_sr_fn512, sizeof(leaf)) == 0);
-
-    uint8_t again[PQHS_MASTER_SEED_LEN];
-    rc = pqhs_hybrid_leaf(4, phrase, "", 0, 0, again, sizeof(again));
-    failures += expect_rc("hybrid_leaf with an empty passphrase", rc, PQHS_OK);
+    uint8_t root[PQHS_BIP39_ROOT_SEED_LEN];
+    int rc = pqhs_bip39_root_seed_from_mnemonic(mnemonic, NULL, root, sizeof(root));
+    if (rc != PQHS_OK) return fail("bip39_root_seed_from_mnemonic", rc);
+    uint8_t again[PQHS_BIP39_ROOT_SEED_LEN];
+    rc = pqhs_bip39_root_seed_from_mnemonic(mnemonic, "", again, sizeof(again));
+    failures += expect_rc("root with an empty passphrase", rc, PQHS_OK);
     failures += expect_true("a null and an empty passphrase agree",
-                            memcmp(leaf, again, sizeof(leaf)) == 0);
+                            memcmp(root, again, sizeof(root)) == 0);
 
+    uint8_t pq[PQHS_ROOT_SEED_LEN];
+    rc = pqhs_pq_seed(4, root, sizeof(root), 0, 0, pq, sizeof(pq));
+    if (rc != PQHS_OK) return fail("pq_seed SR-FN-512", rc);
+    failures += expect_true("the SR-FN-512 PQ seed matches the core KAT",
+                            memcmp(pq, want_pq_sr_fn512, sizeof(pq)) == 0);
+
+    uint8_t bip44[PQHS_ROOT_SEED_LEN];
+    rc = pqhs_ed25519_bip44_seed(root, sizeof(root), 1, 7, bip44, sizeof(bip44));
+    failures += expect_rc("ed25519_bip44_seed", rc, PQHS_OK);
+    failures += expect_true("the BIP-44 seed matches the core KAT",
+                            memcmp(bip44, want_bip44_1_7, sizeof(bip44)) == 0);
+
+    uint8_t ed[PQHS_ROOT_SEED_LEN];
+    rc = pqhs_substrate_ed25519_seed(mnemonic, NULL, "//polkadot//0", ed, sizeof(ed));
+    failures += expect_rc("substrate_ed25519_seed", rc, PQHS_OK);
+    failures += expect_true("the ed25519 //polkadot//0 seed matches the core KAT",
+                            memcmp(ed, want_ed_polkadot_0, sizeof(ed)) == 0);
+
+    uint8_t classical[PQHS_ROOT_SEED_LEN];
+    rc = pqhs_substrate_sr25519_seed(mnemonic, NULL, "//0", classical, sizeof(classical));
+    if (rc != PQHS_OK) return fail("substrate_sr25519_seed", rc);
     size_t sk_len, pk_len;
     if (pqhs_secret_key_len(4, &sk_len) != PQHS_OK) return fail("sr_fn512 secret_key_len", 1);
     if (pqhs_public_key_len(4, &pk_len) != PQHS_OK) return fail("sr_fn512 public_key_len", 1);
@@ -1441,29 +1466,46 @@ static int check_hybrid_leaf(void) {
     if (!sk || !pk) {
         free(sk);
         free(pk);
-        return fail("hybrid_leaf keypair allocation", 1);
+        return fail("mnemonic keygen allocation", 1);
     }
-    rc = pqhs_keygen_from_seed(4, leaf, sizeof(leaf), sk, sk_len, pk, pk_len);
-    failures += expect_rc("the leaf feeds keygen_from_seed", rc, PQHS_OK);
+    rc = pqhs_keygen_from_component_seeds(4, classical, sizeof(classical), pq, sizeof(pq), sk,
+                                          sk_len, pk, pk_len);
+    failures += expect_rc("keygen_from_component_seeds", rc, PQHS_OK);
+    failures += expect_true("the classical half is the polkadot.js account LEGAL//0",
+                            memcmp(pk, want_sr_account_0, sizeof(want_sr_account_0)) == 0);
+    failures += expect_rc("a short classical seed",
+                          pqhs_keygen_from_component_seeds(4, classical, sizeof(classical) - 1, pq,
+                                                           sizeof(pq), sk, sk_len, pk, pk_len),
+                          PQHS_ERR_BAD_LENGTH);
     free(sk);
     free(pk);
 
     failures += expect_rc("ED-SH has no QUIP HD level",
-                          pqhs_hybrid_leaf(5, phrase, NULL, 0, 0, leaf, sizeof(leaf)),
+                          pqhs_pq_seed(5, root, sizeof(root), 0, 0, pq, sizeof(pq)),
                           PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE);
     failures += expect_rc("an unknown suite code",
-                          pqhs_hybrid_leaf(9, phrase, NULL, 0, 0, leaf, sizeof(leaf)),
+                          pqhs_pq_seed(9, root, sizeof(root), 0, 0, pq, sizeof(pq)),
                           PQHS_ERR_INVALID_SUITE);
     failures += expect_rc("an account of 2^31",
-                          pqhs_hybrid_leaf(4, phrase, NULL, 0x80000000u, 0, leaf, sizeof(leaf)),
+                          pqhs_ed25519_bip44_seed(root, sizeof(root), 0x80000000u, 0, pq, sizeof(pq)),
                           PQHS_ERR_HD_INDEX_OUT_OF_RANGE);
-    failures += expect_rc("an invalid phrase",
-                          pqhs_hybrid_leaf(4, "legal winner", NULL, 0, 0, leaf, sizeof(leaf)),
+    failures += expect_rc("an invalid mnemonic",
+                          pqhs_substrate_sr25519_seed("legal winner", NULL, NULL, pq, sizeof(pq)),
                           PQHS_ERR_INVALID_MNEMONIC);
-    failures += expect_rc("a short output buffer",
-                          pqhs_hybrid_leaf(4, phrase, NULL, 0, 0, leaf, sizeof(leaf) - 1),
+    failures += expect_rc("a soft junction",
+                          pqhs_substrate_sr25519_seed(mnemonic, NULL, "/0", pq, sizeof(pq)),
+                          PQHS_ERR_INVALID_DERIVATION_PATH);
+    failures += expect_rc("a short root",
+                          pqhs_pq_seed(4, root, sizeof(root) - 1, 0, 0, pq, sizeof(pq)),
                           PQHS_ERR_BAD_LENGTH);
-    failures += expect_rc("a null phrase", pqhs_hybrid_leaf(4, NULL, NULL, 0, 0, leaf, sizeof(leaf)),
+    failures += expect_rc("a short output buffer",
+                          pqhs_pq_seed(4, root, sizeof(root), 0, 0, pq, sizeof(pq) - 1),
+                          PQHS_ERR_BAD_LENGTH);
+    failures += expect_rc("a null mnemonic",
+                          pqhs_bip39_root_seed_from_mnemonic(NULL, NULL, root, sizeof(root)),
+                          PQHS_ERR_NULL_POINTER);
+    failures += expect_rc("a null output",
+                          pqhs_pq_seed(4, root, sizeof(root), 0, 0, NULL, sizeof(pq)),
                           PQHS_ERR_NULL_POINTER);
     return failures;
 }
@@ -1482,17 +1524,8 @@ int main(void) {
     failures += check_malformed_verify_input();
     failures += check_null_pointer_and_profile();
     failures += check_seed_and_vrf();
-    const char *profile = pqhs_profile_name();
-    size_t matched = 0;
-    for (size_t i = 0; i < sizeof(vrf_vectors) / sizeof(vrf_vectors[0]); ++i) {
-        const struct vrf_vector *v = &vrf_vectors[i];
-        if (v->profile && (!profile || strcmp(v->profile, profile) != 0)) continue;
-        failures += check_versioned_vrf(v);
-        ++matched;
-    }
-    failures += expect_true("one VRF vector per suite for the active profile", matched == 6);
-    failures += check_unknown_vrf_version();
-    failures += check_hybrid_leaf();
+    failures += check_vrf_vectors();
+    failures += check_mnemonic_seeds();
 
     if (failures == 0) {
         printf("OK: all C ABI checks passed\n");

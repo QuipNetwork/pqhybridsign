@@ -115,7 +115,7 @@
 //!   deployment authoring one block a minute spends that identity key's
 //!   entire rotation reserve in about two years and is then unable to
 //!   authorize a rotation at all. [`derive_stateless_key`] derives that
-//!   dedicated key from a master seed, opt-in and independent of the
+//!   dedicated key from a root seed, opt-in and independent of the
 //!   suite's ordinary keygen path; see its documentation and each
 //!   function's "MUST be a dedicated key" section for what independence
 //!   means here and why a second [`crate::budget::StatelessBudgetStore`]
@@ -126,16 +126,19 @@
 //!
 //! # A failed evaluation may leave bytes in the buffer
 //!
-//! Every evaluation entry point writes the pre-output and classical proof
-//! before producing the post-quantum binding. An error may therefore leave
-//! partial output in `proof_out`; **discard the buffer on `Err`**. For EdSh
-//! and SrSh, a failed budget read occurs after the classical output is written
-//! but before the post-quantum signer runs. No complete hybrid proof is
-//! returned on that error.
+//! Every evaluation entry point writes the pre-output and the classical proof
+//! before the post-quantum binding exists, so an error raised after that point
+//! leaves those bytes in `proof_out` with no binding after them. **Discard the
+//! buffer on `Err`.** Nothing secret is exposed by it -- a pre-output and its
+//! proof are public, and no post-quantum signature was produced. For EdSh
+//! and SrSh in particular, a budget read or spend that did not succeed means no
+//! SHRINCS signature was released, which is the property that matters there.
 
 use crate::component::{ClassicalScheme, PqScheme};
+use crate::composite::SigningKey;
 use crate::encoding_delta;
 use crate::error::{Error, Result};
+use crate::message::{public_key_commitment, KEY_COMMITMENT_LEN};
 use crate::suite::{DeltaSuite, Suite};
 use sha2::{Digest, Sha256};
 use subtle::Choice;
@@ -171,8 +174,59 @@ pub const BINDING_MESSAGE_LEN: usize = 32;
 /// a variable-length input with anything else can be re-cut. The exact layout
 /// this crate signs is pinned in [`binding_message`] and by the
 /// `the_binding_message_layout_is_pinned` known-answer test. The trailing null
-/// byte follows the suite-label convention.
+/// byte follows the suite-label convention. This is a fixed domain string;
+/// the `v1` in it is part of the bytes, not a version selector.
 const BINDING_DOMAIN: &[u8] = b"pqhybridsign/hybrid-vrf/v1\0";
+
+/// Domain of the classical VRF and of the binding message.
+///
+/// Every suite evaluates its classical VRF under this one label. Suites are
+/// still separated, because the suite label is committed into the classical
+/// VRF input by [`bound_input`]. This is a fixed domain string; the `v2` in it
+/// is part of the bytes, not a version selector.
+pub const VRF_DOMAIN: &[u8] = b"pqhybridsign/hybrid-vrf/v2\0";
+
+// A fixed domain string. The `v2` in it is part of the bytes, not a version
+// selector.
+const INPUT_DOMAIN: &[u8] = b"pqhybridsign/hybrid-vrf-input/v2\0";
+
+/// The classical VRF input: the caller's `input` bound to a complete
+/// composite public key.
+///
+/// ```text
+/// SHA-256(INPUT_DOMAIN || u64_be(len(label)) || label || C
+///                      || u64_be(len(input)) || input)
+/// ```
+///
+/// `label` is the suite label, including its trailing null byte, and
+/// `key_commitment` is [`crate::message::public_key_commitment`] of the
+/// complete public key under that label. Because the classical input commits
+/// to the post-quantum public key as well, a proof made under one composite
+/// key cannot be presented with another key's post-quantum half, and the
+/// output changes when either half of the key changes. A protocol must fix
+/// the complete composite key before its VRF input becomes predictable:
+/// choosing among post-quantum keys would otherwise mean choosing among
+/// outputs.
+#[must_use]
+pub fn bound_input(
+    label: &[u8],
+    key_commitment: &[u8; KEY_COMMITMENT_LEN],
+    input: &[u8],
+) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(INPUT_DOMAIN);
+    hash.update((label.len() as u64).to_be_bytes());
+    hash.update(label);
+    hash.update(key_commitment);
+    hash.update((input.len() as u64).to_be_bytes());
+    hash.update(input);
+    hash.finalize().into()
+}
+
+/// [`bound_input`] for a public key that has not been committed to yet.
+fn bound_input_for_key(label: &[u8], public_key: &[u8], input: &[u8]) -> [u8; 32] {
+    bound_input(label, &public_key_commitment(label, public_key), input)
+}
 
 /// A classical component that provides a verifiable random function.
 ///
@@ -181,11 +235,13 @@ const BINDING_DOMAIN: &[u8] = b"pqhybridsign/hybrid-vrf/v1\0";
 /// and folding these five items into [`ClassicalScheme`] would put a feature
 /// gate inside the trait every suite already depends on.
 ///
-/// The `label` argument is the suite label, and it separates suites that share
-/// one classical key: on sr25519 it is the schnorrkel signing context, exactly
-/// as [`ClassicalScheme::sign`] uses it, and on ed25519 it is length-prefixed
-/// ahead of `input` to form the RFC 9381 `alpha_string`. Either way two suites
-/// over one classical key reach different pre-outputs on one input.
+/// The `label` argument is the VRF domain, [`VRF_DOMAIN`] for every hybrid
+/// VRF in this module: on sr25519 it is the schnorrkel signing context,
+/// exactly as [`ClassicalScheme::sign`] uses it, and on ed25519 it is
+/// length-prefixed ahead of `input` to form the RFC 9381 `alpha_string`. Two
+/// suites over one classical key still reach different pre-outputs on one
+/// input, because `input` is the [`bound_input`] that commits to the suite
+/// label.
 pub trait ClassicalVrf: ClassicalScheme {
     /// Length in bytes of this component's classical VRF proof, the value
     /// written into `proof_out` by [`Self::vrf_evaluate`].
@@ -286,9 +342,10 @@ pub trait ClassicalVrf: ClassicalScheme {
 /// that depended on the pointer width of the machine that produced it would
 /// not verify across hosts.
 ///
-/// The label is included even though specification section 15 omits it. Suite
-/// separation is already carried by key derivation, so this is a second layer
-/// rather than the only one, and it costs a fixed 34 bytes of hashing.
+/// Every hybrid VRF here passes [`VRF_DOMAIN`] as `label` and the
+/// [`bound_input`] as `input`. The label is included even though
+/// specification section 15 omits it, as a second separation layer next to
+/// key derivation.
 #[must_use]
 pub fn binding_message(label: &[u8], input: &[u8], pre_output: &[u8]) -> [u8; BINDING_MESSAGE_LEN] {
     let mut hasher = Sha256::new();
@@ -409,10 +466,10 @@ where
 /// # Errors
 ///
 /// [`Error::OutputBufferTooSmall`] if `proof_out` is shorter than
-/// [`proof_len`], [`Error::BadLength`] if `sk` is not the suite's secret-key
-/// length, [`Error::ComponentFailure`] if either component rejects its key.
+/// [`proof_len`], [`Error::ComponentFailure`] if either component rejects
+/// its key.
 pub fn sign<S: Suite>(
-    sk: &[u8],
+    key: &SigningKey<'_, S>,
     input: &[u8],
     rng: &mut impl rand_core::CryptoRngCore,
     proof_out: &mut [u8],
@@ -420,9 +477,10 @@ pub fn sign<S: Suite>(
 where
     S::Classical: ClassicalVrf,
 {
+    let input = &bound_input(S::LABEL, key.commitment(), input);
     let binding_len = <S::Pq as PqScheme>::SIGNATURE_LEN;
     let (sk_classical, sk_pq) = split_sk(
-        sk,
+        key.secret(),
         S::SECRET_KEY_LEN,
         <S::Classical as ClassicalScheme>::SECRET_KEY_LEN,
     )?;
@@ -430,13 +488,13 @@ where
 
     <S::Classical as ClassicalVrf>::vrf_evaluate(
         sk_classical,
-        S::LABEL,
+        VRF_DOMAIN,
         input,
         rng,
         pre_output,
         classical,
     )?;
-    let message = binding_message(S::LABEL, input, pre_output);
+    let message = binding_message(VRF_DOMAIN, input, pre_output);
     // The binding is signed deterministically so a re-evaluation reproduces
     // the whole proof byte for byte. This is not what makes the construction
     // non-grindable; the exclusion of `binding` from `make_bytes` is. The
@@ -451,13 +509,18 @@ where
 /// # Errors
 ///
 /// The same as [`sign`].
-pub fn sign_deterministic<S: Suite>(sk: &[u8], input: &[u8], proof_out: &mut [u8]) -> Result<usize>
+pub fn sign_deterministic<S: Suite>(
+    key: &SigningKey<'_, S>,
+    input: &[u8],
+    proof_out: &mut [u8],
+) -> Result<usize>
 where
     S::Classical: ClassicalVrf,
 {
+    let input = &bound_input(S::LABEL, key.commitment(), input);
     let binding_len = <S::Pq as PqScheme>::SIGNATURE_LEN;
     let (sk_classical, sk_pq) = split_sk(
-        sk,
+        key.secret(),
         S::SECRET_KEY_LEN,
         <S::Classical as ClassicalScheme>::SECRET_KEY_LEN,
     )?;
@@ -465,17 +528,20 @@ where
 
     <S::Classical as ClassicalVrf>::vrf_evaluate_deterministic(
         sk_classical,
-        S::LABEL,
+        VRF_DOMAIN,
         input,
         pre_output,
         classical,
     )?;
-    let message = binding_message(S::LABEL, input, pre_output);
+    let message = binding_message(VRF_DOMAIN, input, pre_output);
     <S::Pq as PqScheme>::sign_deterministic(sk_pq, &message, &[], binding)?;
     Ok(header_len::<S::Classical>() + binding_len)
 }
 
 /// Verify a hybrid VRF proof. Both halves must accept.
+///
+/// The classical input commits to the complete `pk`, so a proof verifies only
+/// under the composite key that produced it.
 ///
 /// The two results combine with a bitwise `Choice` conjunction, never `&&`,
 /// mirroring [`crate::composite::verify`]: no short circuit, so neither the
@@ -488,6 +554,15 @@ where
     if pk.len() != S::PUBLIC_KEY_LEN {
         return false;
     }
+    verify_bound::<S>(pk, &bound_input_for_key(S::LABEL, pk, input), proof)
+}
+
+/// [`verify`] over an input already bound to `pk`, whose length the caller
+/// has checked.
+fn verify_bound<S: Suite>(pk: &[u8], input: &[u8], proof: &[u8]) -> bool
+where
+    S::Classical: ClassicalVrf,
+{
     let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
     let Ok((pre_output, classical, binding)) =
         split_proof::<S::Classical>(proof, <S::Pq as PqScheme>::SIGNATURE_LEN)
@@ -497,12 +572,12 @@ where
 
     let classical_ok = <S::Classical as ClassicalVrf>::vrf_verify(
         &pk[..c_pk],
-        S::LABEL,
+        VRF_DOMAIN,
         input,
         pre_output,
         classical,
     );
-    let message = binding_message(S::LABEL, input, pre_output);
+    let message = binding_message(VRF_DOMAIN, input, pre_output);
     let binding_ok = <S::Pq as PqScheme>::verify(&pk[c_pk..], &message, binding);
     // The only conversion to `bool`, at the API boundary.
     bool::from(classical_ok & binding_ok)
@@ -534,10 +609,11 @@ where
 {
     check_len(pk, S::PUBLIC_KEY_LEN)?;
     check_len(proof, proof_len::<S>())?;
-    if !verify::<S>(pk, input, proof) {
+    let input = &bound_input_for_key(S::LABEL, pk, input);
+    if !verify_bound::<S>(pk, input, proof) {
         return Err(Error::InvalidProof);
     }
-    derive_output::<S::Classical, B>(S::LABEL, pk, input, proof, context)
+    derive_output::<S::Classical, B>(VRF_DOMAIN, pk, input, proof, context)
 }
 
 // ---------------------------------------------------------------------------
@@ -568,7 +644,7 @@ where
 /// post-quantum binding's length falls outside
 /// `S::MIN_PQ_SIG_LEN..=S::MIN_PQ_SIG_LEN + 255`.
 pub fn sign_delta<S: DeltaSuite>(
-    sk: &[u8],
+    key: &SigningKey<'_, S>,
     input: &[u8],
     rng: &mut impl rand_core::CryptoRngCore,
     proof_out: &mut [u8],
@@ -576,8 +652,9 @@ pub fn sign_delta<S: DeltaSuite>(
 where
     S::Classical: ClassicalVrf,
 {
+    let input = &bound_input(S::LABEL, key.commitment(), input);
     let (sk_classical, sk_pq) = split_sk(
-        sk,
+        key.secret(),
         S::SECRET_KEY_LEN,
         <S::Classical as ClassicalScheme>::SECRET_KEY_LEN,
     )?;
@@ -585,7 +662,7 @@ where
 
     <S::Classical as ClassicalVrf>::vrf_evaluate(
         sk_classical,
-        S::LABEL,
+        VRF_DOMAIN,
         input,
         rng,
         slots.pre_output,
@@ -601,15 +678,16 @@ where
 ///
 /// The same as [`sign_delta`].
 pub fn sign_delta_deterministic<S: DeltaSuite>(
-    sk: &[u8],
+    key: &SigningKey<'_, S>,
     input: &[u8],
     proof_out: &mut [u8],
 ) -> Result<usize>
 where
     S::Classical: ClassicalVrf,
 {
+    let input = &bound_input(S::LABEL, key.commitment(), input);
     let (sk_classical, sk_pq) = split_sk(
-        sk,
+        key.secret(),
         S::SECRET_KEY_LEN,
         <S::Classical as ClassicalScheme>::SECRET_KEY_LEN,
     )?;
@@ -617,7 +695,7 @@ where
 
     <S::Classical as ClassicalVrf>::vrf_evaluate_deterministic(
         sk_classical,
-        S::LABEL,
+        VRF_DOMAIN,
         input,
         slots.pre_output,
         slots.classical,
@@ -671,19 +749,33 @@ fn delta_bind<S: DeltaSuite>(
 where
     S::Classical: ClassicalVrf,
 {
-    let message = binding_message(S::LABEL, input, pre_output);
+    let message = binding_message(VRF_DOMAIN, input, pre_output);
     <S::Pq as PqScheme>::sign_deterministic(sk_pq, &message, &[], binding)?;
     delta_slot[0] = encoding_delta::encode_delta_byte(binding.len(), S::MIN_PQ_SIG_LEN)?;
     Ok(header_len::<S::Classical>() + encoding_delta::DELTA_LEN + binding.len())
 }
 
 /// Verify a hybrid VRF proof under a delta-length suite.
+///
+/// The classical input commits to the complete `pk`, as in [`verify`].
 #[must_use]
 pub fn verify_delta<S: DeltaSuite>(pk: &[u8], input: &[u8], proof: &[u8]) -> bool
 where
     S::Classical: ClassicalVrf,
 {
-    if pk.len() != S::PUBLIC_KEY_LEN || proof.len() < PRE_OUTPUT_LEN {
+    if pk.len() != S::PUBLIC_KEY_LEN {
+        return false;
+    }
+    verify_delta_bound::<S>(pk, &bound_input_for_key(S::LABEL, pk, input), proof)
+}
+
+/// [`verify_delta`] over an input already bound to `pk`, whose length the
+/// caller has checked.
+fn verify_delta_bound<S: DeltaSuite>(pk: &[u8], input: &[u8], proof: &[u8]) -> bool
+where
+    S::Classical: ClassicalVrf,
+{
+    if proof.len() < PRE_OUTPUT_LEN {
         return false;
     }
     let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
@@ -695,12 +787,12 @@ where
 
     let classical_ok = <S::Classical as ClassicalVrf>::vrf_verify(
         &pk[..c_pk],
-        S::LABEL,
+        VRF_DOMAIN,
         input,
         pre_output,
         classical,
     );
-    let message = binding_message(S::LABEL, input, pre_output);
+    let message = binding_message(VRF_DOMAIN, input, pre_output);
     let binding_ok = <S::Pq as PqScheme>::verify(&pk[c_pk..], &message, binding);
     bool::from(classical_ok & binding_ok)
 }
@@ -775,10 +867,11 @@ where
     // `false`, and a caller who sized the buffer wrong should hear which
     // length was wrong rather than that the proof is bad.
     decode_delta_body::<S>(&proof[PRE_OUTPUT_LEN..])?;
-    if !verify_delta::<S>(pk, input, proof) {
+    let input = &bound_input_for_key(S::LABEL, pk, input);
+    if !verify_delta_bound::<S>(pk, input, proof) {
         return Err(Error::InvalidProof);
     }
-    derive_output::<S::Classical, B>(S::LABEL, pk, input, proof, context)
+    derive_output::<S::Classical, B>(VRF_DOMAIN, pk, input, proof, context)
 }
 
 // ---------------------------------------------------------------------------
@@ -788,14 +881,13 @@ where
 #[cfg(feature = "alloc")]
 mod stateless {
     use super::{
-        binding_message, check_len, derive_output, header_len, split_proof, split_proof_out,
-        ClassicalVrf, Error, Result,
+        binding_message, bound_input_for_key, check_len, derive_output, header_len, split_proof,
+        split_proof_out, ClassicalVrf, Error, Result, VRF_DOMAIN,
     };
     use crate::budget::{spend_stateless_budget, StatelessBudgetStore};
     use crate::component::{ClassicalScheme, PqStatefulScheme};
     use crate::stateful_composite::{self, SecretKey};
     use crate::suite::StatefulSuite;
-    use zeroize::Zeroize;
 
     /// Length in bytes of a hybrid VRF proof for a stateful suite.
     ///
@@ -844,19 +936,11 @@ mod stateless {
         /// finds every place that claim is made.
         ///
         /// Use [`derive_stateless_key`] instead wherever the key can be
-        /// derived from a master seed. It carries the same guarantee without
+        /// derived from a root seed. It carries the same guarantee without
         /// the assertion, because it derives the material under a separate
         /// label.
         pub fn adopt_unchecked(sk: SecretKey<S>) -> Self {
             Self(sk)
-        }
-
-        pub(crate) fn validated_public_key_v2(&self) -> Result<stateful_composite::PublicKey<S>>
-        where
-            S::Classical: crate::component::PublicKeyFromSecret,
-            S::Pq: crate::component::StatefulVerifyKeyFromSecret,
-        {
-            self.0.validated_public_key_v2()
         }
 
         /// The post-quantum verify key cached inside the wrapped key.
@@ -917,7 +1001,7 @@ mod stateless {
     /// same key -- two counters over one FORS-C key permit more few-time
     /// signatures than the key's own bound allows, which is a worse
     /// violation than the one this avoids. [`derive_stateless_key`] derives
-    /// one such key from a master seed under its own HKDF info label;
+    /// one such key from a root seed under its own HKDF info label;
     /// equally valid is any other independently produced
     /// [`SecretKey`](stateful_composite::SecretKey) this suite's
     /// rotation/recovery identity key had no part in deriving, adopted
@@ -935,9 +1019,11 @@ mod stateless {
     /// released before its spend is durable is a signature a restart can
     /// reissue.
     ///
-    /// A budget read failure can leave the classical pre-output and proof in
-    /// `proof_out`. The post-quantum signer has not run, and no complete
-    /// hybrid proof is returned. Discard `proof_out` on any error.
+    /// Before any of that, both public halves are derived from the wrapped
+    /// secret and checked against its cached post-quantum verify key, and the
+    /// classical input is bound to that complete public key with
+    /// [`super::bound_input`]. A key whose cached verify key does not match
+    /// its secret is refused before any budget is spent.
     ///
     /// # Errors
     ///
@@ -956,33 +1042,21 @@ mod stateless {
     where
         S::Classical: ClassicalVrf,
     {
-        sign_with_label::<S>(sk, budget, S::LABEL, input, rng, proof_out)
-    }
-
-    pub(crate) fn sign_with_label<S: StatefulSuite>(
-        sk: &DedicatedVrfKey<S>,
-        budget: &mut impl StatelessBudgetStore,
-        label: &'static [u8],
-        input: &[u8],
-        rng: &mut impl rand_core::CryptoRngCore,
-        proof_out: &mut [u8],
-    ) -> Result<usize>
-    where
-        S::Classical: ClassicalVrf,
-    {
+        let public = sk.0.validated_public_key()?;
+        let input = &bound_input_for_key(S::LABEL, public.as_ref(), input);
         let binding_len = <S::Pq as PqStatefulScheme>::STATELESS_SIG_LEN;
         let (pre_output, classical, binding) =
             split_proof_out::<S::Classical>(proof_out, binding_len)?;
 
         <S::Classical as ClassicalVrf>::vrf_evaluate(
             sk.0.classical_bytes(),
-            label,
+            VRF_DOMAIN,
             input,
             rng,
             pre_output,
             classical,
         )?;
-        let message = binding_message(label, input, pre_output);
+        let message = binding_message(VRF_DOMAIN, input, pre_output);
         if !<S::Pq as PqStatefulScheme>::precheck(&message) {
             return Err(Error::ComponentFailure);
         }
@@ -1016,26 +1090,27 @@ mod stateless {
     /// [`derive_stateless_key`] returns, or the public half of whatever other
     /// independently produced key backed the proof -- never the
     /// rotation/recovery identity key's own verify-form public key.
+    ///
+    /// The classical input commits to the complete verify-form `pk`, so the
+    /// caller must have authenticated all of it, for example with
+    /// [`stateful_composite::PublicKey::from_stored_commitment_and_bundle`].
     #[must_use]
     pub fn verify_stateless<S: StatefulSuite>(pk: &[u8], input: &[u8], proof: &[u8]) -> bool
-    where
-        S::Classical: ClassicalVrf,
-    {
-        verify_with_label::<S>(pk, S::LABEL, input, proof)
-    }
-
-    pub(crate) fn verify_with_label<S: StatefulSuite>(
-        pk: &[u8],
-        label: &'static [u8],
-        input: &[u8],
-        proof: &[u8],
-    ) -> bool
     where
         S::Classical: ClassicalVrf,
     {
         if pk.len() != S::VERIFY_PUBLIC_KEY_LEN {
             return false;
         }
+        verify_stateless_bound::<S>(pk, &bound_input_for_key(S::LABEL, pk, input), proof)
+    }
+
+    /// [`verify_stateless`] over an input already bound to `pk`, whose length
+    /// the caller has checked.
+    fn verify_stateless_bound<S: StatefulSuite>(pk: &[u8], input: &[u8], proof: &[u8]) -> bool
+    where
+        S::Classical: ClassicalVrf,
+    {
         let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
         let Ok((pre_output, classical, binding)) =
             split_proof::<S::Classical>(proof, <S::Pq as PqStatefulScheme>::STATELESS_SIG_LEN)
@@ -1045,12 +1120,12 @@ mod stateless {
 
         let classical_ok = <S::Classical as ClassicalVrf>::vrf_verify(
             &pk[..c_pk],
-            label,
+            VRF_DOMAIN,
             input,
             pre_output,
             classical,
         );
-        let message = binding_message(label, input, pre_output);
+        let message = binding_message(VRF_DOMAIN, input, pre_output);
         let binding_ok =
             <S::Pq as PqStatefulScheme>::verify_stateless(&pk[c_pk..], &message, binding);
         bool::from(classical_ok & binding_ok)
@@ -1076,25 +1151,13 @@ mod stateless {
     where
         S::Classical: ClassicalVrf,
     {
-        make_bytes_with_label::<S, B>(pk, S::LABEL, input, proof, context)
-    }
-
-    pub(crate) fn make_bytes_with_label<S: StatefulSuite, B: Default + AsMut<[u8]>>(
-        pk: &[u8],
-        label: &'static [u8],
-        input: &[u8],
-        proof: &[u8],
-        context: &[u8],
-    ) -> Result<B>
-    where
-        S::Classical: ClassicalVrf,
-    {
         check_len(pk, S::VERIFY_PUBLIC_KEY_LEN)?;
         check_len(proof, proof_len_stateless::<S>())?;
-        if !verify_with_label::<S>(pk, label, input, proof) {
+        let input = &bound_input_for_key(S::LABEL, pk, input);
+        if !verify_stateless_bound::<S>(pk, input, proof) {
             return Err(Error::InvalidProof);
         }
-        derive_output::<S::Classical, B>(label, pk, input, proof, context)
+        derive_output::<S::Classical, B>(VRF_DOMAIN, pk, input, proof, context)
     }
 
     /// Derive a stateless-only key dedicated to this suite's hybrid VRF
@@ -1111,12 +1174,12 @@ mod stateless {
     /// authorizations need, which specification section 21 forbids. This
     /// function derives a key with none of that identity key's material in
     /// common. The separation happens one level above the component seeds,
-    /// not at them: `master` is first expanded under `vrf-stateless/<label>`
-    /// into an intermediate master seed, and that intermediate seed then
+    /// not at them: `root` is first expanded under `vrf-stateless/<label>`
+    /// into an intermediate root seed, and that intermediate seed then
     /// goes through the ordinary [`crate::stateful_composite::keygen`], which
     /// applies the usual `classical/<label>` and `pq/<label>` expansions to
     /// it. Both keys therefore use the same two component-info strings; what
-    /// differs is the master seed underneath them, which is what makes the
+    /// differs is the root seed underneath them, which is what makes the
     /// classical secret and the SHRINCS commitment independent of the
     /// identity key's.
     ///
@@ -1130,7 +1193,7 @@ mod stateless {
     /// key's [`crate::stateful_composite::SecretKey::export`] blob. Only a
     /// caller that invokes this function pays for the second key, and a
     /// caller that already manages a dedicated stateless key some other way
-    /// -- its own second master seed, an HSM-backed key, anything disjoint
+    /// -- its own second root seed, an HSM-backed key, anything disjoint
     /// from the identity key's material -- does not need this helper at all:
     /// any independently produced [`SecretKey<S>`] is equally valid as `sk`
     /// in [`sign_stateless`], once adopted through
@@ -1166,15 +1229,14 @@ mod stateless {
     /// Whatever [`crate::derive::derive_stateless_vrf_seed`] or
     /// [`crate::stateful_composite::keygen`] report.
     pub fn derive_stateless_key<S: StatefulSuite>(
-        master: &[u8; 32],
+        root: &[u8; 32],
     ) -> Result<(DedicatedVrfKey<S>, stateful_composite::PublicKey<S>)>
     where
         S::Classical: ClassicalVrf,
     {
-        let mut seed = crate::derive::derive_stateless_vrf_seed(master, S::LABEL)?;
-        let result = stateful_composite::keygen::<S>(&seed, 1);
-        seed.zeroize();
-        result.map(|(sk, pk)| (DedicatedVrfKey(sk), pk))
+        let seed = crate::derive::derive_stateless_vrf_seed(root, S::LABEL)?;
+        let (sk, pk) = stateful_composite::keygen::<S>(&seed, 1)?;
+        Ok((DedicatedVrfKey(sk), pk))
     }
 }
 
@@ -1184,9 +1246,6 @@ pub use stateless::{
     verify_stateless, DedicatedVrfKey,
 };
 
-#[cfg(feature = "alloc")]
-pub(crate) use stateless::{make_bytes_with_label, sign_with_label, verify_with_label};
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1195,6 +1254,18 @@ mod tests {
     use crate::composite_delta;
     use crate::{EdFn512, EdMl44, SrFn512, SrMl44};
     use rand_core::OsRng;
+
+    /// `sk` as a [`SigningKey`] for a fixed-length suite.
+    fn fixed_key<S: Suite>(sk: &[u8]) -> SigningKey<'_, S> {
+        let mut scratch = std::vec![0u8; S::PUBLIC_KEY_LEN];
+        composite::signing_key_from_secret::<S>(sk, &mut scratch).expect("signing key")
+    }
+
+    /// `sk` as a [`SigningKey`] for a delta-length suite.
+    fn delta_key<S: DeltaSuite>(sk: &[u8]) -> SigningKey<'_, S> {
+        let mut scratch = std::vec![0u8; S::PUBLIC_KEY_LEN];
+        composite_delta::signing_key_from_secret::<S>(sk, &mut scratch).expect("signing key")
+    }
 
     const INPUT: &[u8] = b"epoch-7/slot-42/randomness";
     const OTHER_INPUT: &[u8] = b"epoch-7/slot-43/randomness";
@@ -1223,7 +1294,8 @@ mod tests {
 
     fn sr_ml44_proof(sk: &[u8]) -> [u8; SR_ML44_PROOF_LEN] {
         let mut proof = [0u8; SR_ML44_PROOF_LEN];
-        let written = sign_deterministic::<SrMl44>(sk, INPUT, &mut proof).expect("evaluate");
+        let written = sign_deterministic::<SrMl44>(&fixed_key::<SrMl44>(sk), INPUT, &mut proof)
+            .expect("evaluate");
         assert_eq!(written, SR_ML44_PROOF_LEN);
         proof
     }
@@ -1331,11 +1403,6 @@ mod tests {
     }
 
     #[test]
-    fn proof_len_matches_what_evaluation_writes() {
-        assert_eq!(proof_len::<SrMl44>(), SR_ML44_PROOF_LEN);
-    }
-
-    #[test]
     fn a_proof_does_not_verify_over_another_input() {
         let (sk, pk) = sr_ml44_keypair(2);
         let proof = sr_ml44_proof(&sk);
@@ -1364,8 +1431,8 @@ mod tests {
         let (sk, pk) = sr_ml44_keypair(6);
         let mut first = [0u8; SR_ML44_PROOF_LEN];
         let mut second = [0u8; SR_ML44_PROOF_LEN];
-        sign::<SrMl44>(&sk, INPUT, &mut OsRng, &mut first).expect("first");
-        sign::<SrMl44>(&sk, INPUT, &mut OsRng, &mut second).expect("second");
+        sign::<SrMl44>(&fixed_key::<SrMl44>(&sk), INPUT, &mut OsRng, &mut first).expect("first");
+        sign::<SrMl44>(&fixed_key::<SrMl44>(&sk), INPUT, &mut OsRng, &mut second).expect("second");
 
         assert!(verify::<SrMl44>(&pk, INPUT, &first));
         assert!(verify::<SrMl44>(&pk, INPUT, &second));
@@ -1397,7 +1464,11 @@ mod tests {
         let honest = sr_ml44_proof(&sk);
         assert!(verify::<SrMl44>(&pk, INPUT, &honest));
 
-        let message = binding_message(SrMl44::LABEL, INPUT, &honest[..PRE_OUTPUT_LEN]);
+        let message = binding_message(
+            VRF_DOMAIN,
+            &bound_input_for_key(SrMl44::LABEL, &pk, INPUT),
+            &honest[..PRE_OUTPUT_LEN],
+        );
         let mut ground = honest;
         <<SrMl44 as Suite>::Pq as PqScheme>::sign(
             &sk[SR_ML44_CLASSICAL_SK_LEN..],
@@ -1427,7 +1498,8 @@ mod tests {
     fn different_inputs_give_different_outputs() {
         let (sk, pk) = sr_ml44_keypair(8);
         let mut other = [0u8; SR_ML44_PROOF_LEN];
-        sign_deterministic::<SrMl44>(&sk, OTHER_INPUT, &mut other).expect("evaluate");
+        sign_deterministic::<SrMl44>(&fixed_key::<SrMl44>(&sk), OTHER_INPUT, &mut other)
+            .expect("evaluate");
         let first = sr_ml44_output(&pk, &sr_ml44_proof(&sk));
         let second = make_bytes::<SrMl44, [u8; 32]>(&pk, OTHER_INPUT, &other, OUT_CTX)
             .expect("derive bytes");
@@ -1476,12 +1548,15 @@ mod tests {
     fn an_output_buffer_that_is_too_small_is_rejected() {
         let (sk, _) = sr_ml44_keypair(13);
         let mut proof = [0u8; SR_ML44_PROOF_LEN - 1];
-        assert!(sign_deterministic::<SrMl44>(&sk, INPUT, &mut proof).is_err());
+        assert!(
+            sign_deterministic::<SrMl44>(&fixed_key::<SrMl44>(&sk), INPUT, &mut proof).is_err()
+        );
     }
 
     /// Two suites over one classical key must not evaluate to one pre-output.
-    /// The suite label is the schnorrkel signing context, which is what
-    /// separates them.
+    /// Both evaluate under [`VRF_DOMAIN`], and the suite label committed into
+    /// the [`bound_input`] is what separates them, even for one key
+    /// commitment.
     #[test]
     fn the_suite_label_separates_pre_outputs() {
         let sk = [7u8; SR_ML44_CLASSICAL_SK_LEN];
@@ -1490,9 +1565,12 @@ mod tests {
             [0u8; <Sr25519 as ClassicalVrf>::PROOF_LEN],
             [0u8; <Sr25519 as ClassicalVrf>::PROOF_LEN],
         );
-        Sr25519::vrf_evaluate_deterministic(&sk, SrMl44::LABEL, INPUT, &mut left, &mut lp)
+        let commitment = [9u8; KEY_COMMITMENT_LEN];
+        let ml44_input = bound_input(SrMl44::LABEL, &commitment, INPUT);
+        let fn512_input = bound_input(SrFn512::LABEL, &commitment, INPUT);
+        Sr25519::vrf_evaluate_deterministic(&sk, VRF_DOMAIN, &ml44_input, &mut left, &mut lp)
             .expect("sr_ml44");
-        Sr25519::vrf_evaluate_deterministic(&sk, SrFn512::LABEL, INPUT, &mut right, &mut rp)
+        Sr25519::vrf_evaluate_deterministic(&sk, VRF_DOMAIN, &fn512_input, &mut right, &mut rp)
             .expect("sr_fn512");
         assert_ne!(left, right);
     }
@@ -1510,6 +1588,55 @@ mod tests {
         assert_eq!(
             hex::encode(binding_message(SrMl44::LABEL, b"ab", &pre)),
             "3b2197d33db8c621f38f0c85a6c345d14d6235770337d6a45d8ae08491aa179d"
+        );
+    }
+
+    /// A known answer computed independently of this code. It pins the input
+    /// domain string, the field order and the length widths.
+    #[test]
+    fn the_bound_input_layout_is_pinned() {
+        assert_eq!(
+            hex::encode(bound_input(
+                EdMl44::LABEL,
+                &[0x5a; KEY_COMMITMENT_LEN],
+                b"known answer input"
+            )),
+            "3438dd5a2bbf3a662ed40c1d848695f23a15e9c88b4bbe75563ce368eca0c26b"
+        );
+    }
+
+    /// A whole evaluation as deployed verifiers compute it: the key-bound
+    /// input, the classical evaluation and the binding, each under the fixed
+    /// domain strings. Every part of an EdMl44 deterministic proof is
+    /// reproducible, so the bytes are consensus data and must not move.
+    #[test]
+    fn a_deterministic_lattice_proof_and_its_output_are_pinned() {
+        const KAT_INPUT: &[u8] = b"known answer input";
+        let mut sk = [0u8; EdMl44::SECRET_KEY_LEN];
+        let mut pk = [0u8; EdMl44::PUBLIC_KEY_LEN];
+        composite::keypair_from_seed::<EdMl44>(&[0x17; 32], &mut sk, &mut pk).expect("keygen");
+        let mut proof = [0u8; ED_HEADER + <<EdMl44 as Suite>::Pq as PqScheme>::SIGNATURE_LEN];
+        sign_deterministic::<EdMl44>(&fixed_key::<EdMl44>(&sk), KAT_INPUT, &mut proof)
+            .expect("evaluate");
+
+        assert_eq!(
+            hex::encode(&proof[..ED_HEADER]),
+            "95f02707e35426e7a6fc498dd85832616b943b066efd52484d10a2847717585a\
+             dbaf78904c61be6b4d4be09218096b77f082d50659c052bd6298fece7b9012be\
+             16a68c0b485fb1a20921f75ee99beb0e",
+            "the pre-output and the classical proof"
+        );
+        assert_eq!(
+            hex::encode(Sha256::digest(proof)),
+            "4507acf4acc10c083aa80d3502d4ecc7aaf0d724a6df4843316d86a2d8c92c53",
+            "the SHA-256 digest of the complete 2500-byte proof"
+        );
+        let output: [u8; 32] =
+            make_bytes::<EdMl44, [u8; 32]>(&pk, KAT_INPUT, &proof, b"known answer context")
+                .expect("bytes");
+        assert_eq!(
+            hex::encode(output),
+            "81dd2b49c6a726a7af36d7ce9eb4603ceac68f7bb420b4dfad7afd513598fba6"
         );
     }
 
@@ -1534,7 +1661,8 @@ mod tests {
         let mut proof =
             [0u8; SR_HEADER + 1 + <<SrFn512 as DeltaSuite>::Pq as PqScheme>::SIGNATURE_LEN];
         let written =
-            sign_delta_deterministic::<SrFn512>(&sk, INPUT, &mut proof).expect("evaluate");
+            sign_delta_deterministic::<SrFn512>(&delta_key::<SrFn512>(&sk), INPUT, &mut proof)
+                .expect("evaluate");
         assert_eq!(written, max_proof_len_delta::<SrFn512>());
         assert!(verify_delta::<SrFn512>(&pk, INPUT, &proof[..written]));
         assert!(!verify_delta::<SrFn512>(
@@ -1544,7 +1672,8 @@ mod tests {
         ));
 
         let hedged_written =
-            sign_delta::<SrFn512>(&sk, INPUT, &mut OsRng, &mut proof).expect("hedged");
+            sign_delta::<SrFn512>(&delta_key::<SrFn512>(&sk), INPUT, &mut OsRng, &mut proof)
+                .expect("hedged");
         assert!(verify_delta::<SrFn512>(
             &pk,
             INPUT,
@@ -1565,10 +1694,15 @@ mod tests {
         let len = max_proof_len_delta::<SrFn512>();
         let mut honest =
             [0u8; SR_HEADER + 1 + <<SrFn512 as DeltaSuite>::Pq as PqScheme>::SIGNATURE_LEN];
-        sign_delta_deterministic::<SrFn512>(&sk, INPUT, &mut honest).expect("evaluate");
+        sign_delta_deterministic::<SrFn512>(&delta_key::<SrFn512>(&sk), INPUT, &mut honest)
+            .expect("evaluate");
 
         let classical_sk = <<SrFn512 as DeltaSuite>::Classical as ClassicalScheme>::SECRET_KEY_LEN;
-        let message = binding_message(SrFn512::LABEL, INPUT, &honest[..PRE_OUTPUT_LEN]);
+        let message = binding_message(
+            VRF_DOMAIN,
+            &bound_input_for_key(SrFn512::LABEL, &pk, INPUT),
+            &honest[..PRE_OUTPUT_LEN],
+        );
         let mut ground = honest;
         <<SrFn512 as DeltaSuite>::Pq as PqScheme>::sign(
             &sk[classical_sk..],
@@ -1601,7 +1735,8 @@ mod tests {
         let mut proof =
             [0u8; SR_HEADER + 1 + <<SrFn512 as DeltaSuite>::Pq as PqScheme>::SIGNATURE_LEN];
         let written =
-            sign_delta_deterministic::<SrFn512>(&sk, INPUT, &mut proof).expect("evaluate");
+            sign_delta_deterministic::<SrFn512>(&delta_key::<SrFn512>(&sk), INPUT, &mut proof)
+                .expect("evaluate");
 
         proof[written - 1] ^= 0x01;
         assert_eq!(
@@ -1648,7 +1783,8 @@ mod tests {
         let mut original =
             [0u8; SR_HEADER + 1 + <<SrFn512 as DeltaSuite>::Pq as PqScheme>::SIGNATURE_LEN];
         let written =
-            sign_delta_deterministic::<SrFn512>(&sk, INPUT, &mut original).expect("evaluate");
+            sign_delta_deterministic::<SrFn512>(&delta_key::<SrFn512>(&sk), INPUT, &mut original)
+                .expect("evaluate");
         assert!(
             make_bytes_delta::<SrFn512, [u8; 32]>(&pk, INPUT, &original[..written], OUT_CTX)
                 .is_ok()
@@ -1677,7 +1813,8 @@ mod tests {
         let mut proof =
             [0u8; SR_HEADER + 1 + <<SrFn512 as DeltaSuite>::Pq as PqScheme>::SIGNATURE_LEN];
         let written =
-            sign_delta_deterministic::<SrFn512>(&sk, INPUT, &mut proof).expect("evaluate");
+            sign_delta_deterministic::<SrFn512>(&delta_key::<SrFn512>(&sk), INPUT, &mut proof)
+                .expect("evaluate");
         assert_eq!(
             make_bytes_delta::<SrFn512, [u8; 32]>(&other_pk, INPUT, &proof[..written], OUT_CTX),
             Err(Error::InvalidProof)
@@ -1697,7 +1834,8 @@ mod tests {
         let mut proof =
             [0u8; SR_HEADER + 1 + <<SrFn512 as DeltaSuite>::Pq as PqScheme>::SIGNATURE_LEN];
         let written =
-            sign_delta_deterministic::<SrFn512>(&sk, INPUT, &mut proof).expect("evaluate");
+            sign_delta_deterministic::<SrFn512>(&delta_key::<SrFn512>(&sk), INPUT, &mut proof)
+                .expect("evaluate");
         let classical_pk = <<SrFn512 as DeltaSuite>::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
         let mut swapped = pk;
         swapped[..classical_pk].copy_from_slice(&other_pk[..classical_pk]);
@@ -1710,17 +1848,17 @@ mod tests {
 
     #[test]
     fn the_classical_public_key_is_all_make_bytes_reads() {
-        // A verifier that holds only the classical half can still derive the
-        // output, which is the structural statement that the post-quantum
-        // binding contributes no entropy.
+        // Given the bound input, a verifier that holds only the classical half
+        // and the pre-output can derive the output, which is the structural
+        // statement that the post-quantum binding contributes no entropy.
         let (sk, pk) = sr_ml44_keypair(16);
         let proof = sr_ml44_proof(&sk);
         let from_composite = sr_ml44_output(&pk, &proof);
         let from_classical: [u8; 32] =
             <<SrMl44 as Suite>::Classical as ClassicalVrf>::vrf_make_bytes(
                 &pk[..SR_ML44_CLASSICAL_PK_LEN],
-                SrMl44::LABEL,
-                INPUT,
+                VRF_DOMAIN,
+                &bound_input_for_key(SrMl44::LABEL, &pk, INPUT),
                 &proof[..PRE_OUTPUT_LEN],
                 OUT_CTX,
             )
@@ -1751,7 +1889,8 @@ mod tests {
 
     fn ed_ml44_proof(sk: &[u8]) -> [u8; ED_ML44_PROOF_LEN] {
         let mut proof = [0u8; ED_ML44_PROOF_LEN];
-        let written = sign_deterministic::<EdMl44>(sk, INPUT, &mut proof).expect("evaluate");
+        let written = sign_deterministic::<EdMl44>(&fixed_key::<EdMl44>(sk), INPUT, &mut proof)
+            .expect("evaluate");
         assert_eq!(written, ED_ML44_PROOF_LEN);
         proof
     }
@@ -1788,8 +1927,8 @@ mod tests {
         let (sk, pk) = ed_ml44_keypair(21);
         let mut first = [0u8; ED_ML44_PROOF_LEN];
         let mut second = [0u8; ED_ML44_PROOF_LEN];
-        sign::<EdMl44>(&sk, INPUT, &mut OsRng, &mut first).expect("first");
-        sign::<EdMl44>(&sk, INPUT, &mut OsRng, &mut second).expect("second");
+        sign::<EdMl44>(&fixed_key::<EdMl44>(&sk), INPUT, &mut OsRng, &mut first).expect("first");
+        sign::<EdMl44>(&fixed_key::<EdMl44>(&sk), INPUT, &mut OsRng, &mut second).expect("second");
 
         assert!(verify::<EdMl44>(&pk, INPUT, &first));
         assert!(verify::<EdMl44>(&pk, INPUT, &second));
@@ -1810,7 +1949,11 @@ mod tests {
         let honest = ed_ml44_proof(&sk);
         assert!(verify::<EdMl44>(&pk, INPUT, &honest));
 
-        let message = binding_message(EdMl44::LABEL, INPUT, &honest[..PRE_OUTPUT_LEN]);
+        let message = binding_message(
+            VRF_DOMAIN,
+            &bound_input_for_key(EdMl44::LABEL, &pk, INPUT),
+            &honest[..PRE_OUTPUT_LEN],
+        );
         let mut ground = honest;
         <<EdMl44 as Suite>::Pq as PqScheme>::sign(
             &sk[ED_ML44_CLASSICAL_SK_LEN..],
@@ -1836,9 +1979,8 @@ mod tests {
         );
     }
 
-    /// Two suites over one ed25519 key must not evaluate to one pre-output.
-    /// The suite label is length-prefixed into `alpha_string`, which is what
-    /// separates them; the sr25519 half of this is
+    /// Two suites over one ed25519 key must not evaluate to one pre-output,
+    /// for the same reason as on sr25519; the sr25519 half of this is
     /// `the_suite_label_separates_pre_outputs`.
     #[test]
     fn the_suite_label_separates_ed25519_pre_outputs() {
@@ -1848,9 +1990,12 @@ mod tests {
             [0u8; <Ed25519 as ClassicalVrf>::PROOF_LEN],
             [0u8; <Ed25519 as ClassicalVrf>::PROOF_LEN],
         );
-        Ed25519::vrf_evaluate_deterministic(&sk, EdMl44::LABEL, INPUT, &mut left, &mut lp)
+        let commitment = [9u8; KEY_COMMITMENT_LEN];
+        let ml44_input = bound_input(EdMl44::LABEL, &commitment, INPUT);
+        let fn512_input = bound_input(EdFn512::LABEL, &commitment, INPUT);
+        Ed25519::vrf_evaluate_deterministic(&sk, VRF_DOMAIN, &ml44_input, &mut left, &mut lp)
             .expect("ed_ml44");
-        Ed25519::vrf_evaluate_deterministic(&sk, EdFn512::LABEL, INPUT, &mut right, &mut rp)
+        Ed25519::vrf_evaluate_deterministic(&sk, VRF_DOMAIN, &fn512_input, &mut right, &mut rp)
             .expect("ed_fn512");
         assert_ne!(left, right);
     }
@@ -1869,7 +2014,8 @@ mod tests {
         let mut proof =
             [0u8; ED_HEADER + 1 + <<EdFn512 as DeltaSuite>::Pq as PqScheme>::SIGNATURE_LEN];
         let written =
-            sign_delta_deterministic::<EdFn512>(&sk, INPUT, &mut proof).expect("evaluate");
+            sign_delta_deterministic::<EdFn512>(&delta_key::<EdFn512>(&sk), INPUT, &mut proof)
+                .expect("evaluate");
         assert_eq!(written, max_proof_len_delta::<EdFn512>());
         assert!(verify_delta::<EdFn512>(&pk, INPUT, &proof[..written]));
         assert!(!verify_delta::<EdFn512>(
@@ -1882,7 +2028,9 @@ mod tests {
             "a truncated binding must not be accepted"
         );
 
-        let hedged = sign_delta::<EdFn512>(&sk, INPUT, &mut OsRng, &mut proof).expect("hedged");
+        let hedged =
+            sign_delta::<EdFn512>(&delta_key::<EdFn512>(&sk), INPUT, &mut OsRng, &mut proof)
+                .expect("hedged");
         assert!(verify_delta::<EdFn512>(&pk, INPUT, &proof[..hedged]));
     }
 
@@ -1899,10 +2047,15 @@ mod tests {
         let len = max_proof_len_delta::<EdFn512>();
         let mut honest =
             [0u8; ED_HEADER + 1 + <<EdFn512 as DeltaSuite>::Pq as PqScheme>::SIGNATURE_LEN];
-        sign_delta_deterministic::<EdFn512>(&sk, INPUT, &mut honest).expect("evaluate");
+        sign_delta_deterministic::<EdFn512>(&delta_key::<EdFn512>(&sk), INPUT, &mut honest)
+            .expect("evaluate");
 
         let classical_sk = <<EdFn512 as DeltaSuite>::Classical as ClassicalScheme>::SECRET_KEY_LEN;
-        let message = binding_message(EdFn512::LABEL, INPUT, &honest[..PRE_OUTPUT_LEN]);
+        let message = binding_message(
+            VRF_DOMAIN,
+            &bound_input_for_key(EdFn512::LABEL, &pk, INPUT),
+            &honest[..PRE_OUTPUT_LEN],
+        );
         let mut ground = honest;
         <<EdFn512 as DeltaSuite>::Pq as PqScheme>::sign(
             &sk[classical_sk..],
@@ -1933,8 +2086,8 @@ mod tests {
         let from_classical: [u8; 32] =
             <<EdMl44 as Suite>::Classical as ClassicalVrf>::vrf_make_bytes(
                 &pk[..<<EdMl44 as Suite>::Classical as ClassicalScheme>::PUBLIC_KEY_LEN],
-                EdMl44::LABEL,
-                INPUT,
+                VRF_DOMAIN,
+                &bound_input_for_key(EdMl44::LABEL, &pk, INPUT),
                 &proof[..PRE_OUTPUT_LEN],
                 OUT_CTX,
             )
@@ -2117,6 +2270,26 @@ mod stateful_tests {
         );
     }
 
+    /// `sign_stateless` checks the key for itself and does not rely on
+    /// import, and it does so before it writes or charges anything.
+    #[test]
+    fn a_key_whose_cached_verify_key_is_not_its_own_is_refused_before_any_spend() {
+        let (mut sk, _) = keygen::<SrSh>(&[21u8; 32], 8).expect("keygen");
+        let mut not_its_own = sk.pq_verify_key().to_vec();
+        not_its_own[0] ^= 1;
+        sk.set_cached_verify_key(&not_its_own);
+        let sk = DedicatedVrfKey::adopt_unchecked(sk);
+
+        let mut budget = MemoryBudget::default();
+        let mut proof = vec![0x55u8; proof_len_stateless::<SrSh>()];
+        assert_eq!(
+            sign_stateless::<SrSh>(&sk, &mut budget, INPUT, &mut OsRng, &mut proof),
+            Err(Error::ComponentFailure)
+        );
+        assert_eq!(budget.total(), 0);
+        assert!(proof.iter().all(|byte| *byte == 0x55));
+    }
+
     /// The uniqueness check for SrSh. A stateless SHRINCS signature is not
     /// unique either: its FORS-C counter search is a search over valid
     /// signatures. So the same rule has to hold here.
@@ -2286,9 +2459,9 @@ mod stateful_tests {
     // recovery reserve of the same suite's identity key.
     // -----------------------------------------------------------------------
 
-    /// A key derived from one master seed under `vrf-stateless/` must share
+    /// A key derived from one root seed under `vrf-stateless/` must share
     /// no stateless material with the ordinary keygen path's key over the
-    /// same master seed, even though both start from identical bytes.
+    /// same root seed, even though both start from identical bytes.
     #[test]
     fn a_dedicated_stateless_key_shares_no_material_with_the_identity_key() {
         let (identity_sk, _) = sr_sh_key(8);
@@ -2314,9 +2487,9 @@ mod stateful_tests {
         assert_ne!(dedicated_pk.pq_verify_key(), identity_sk.pq_verify_key());
     }
 
-    /// Deriving the same suite's dedicated key from the same master seed
+    /// Deriving the same suite's dedicated key from the same root seed
     /// twice must reach the same material: an operator restoring a validator
-    /// from its master seed needs the dedicated key back, not a fresh one
+    /// from its root seed needs the dedicated key back, not a fresh one
     /// with a fresh, unmetered budget.
     #[test]
     fn deriving_the_same_dedicated_stateless_key_twice_gives_the_same_material() {

@@ -19,6 +19,9 @@
 //! edge cases (buffer sizing, trailing bytes, truncation) against a
 //! cheaper stub component; this file only needs to show the real
 //! composition works end to end.
+#[path = "signing_key/mod.rs"]
+mod signing_key;
+
 use pqhybridsign::composite_delta::{keypair_from_seed, sign, sign_deterministic, verify};
 use pqhybridsign::suite::DeltaSuite;
 use pqhybridsign::{EdFn512, EdMl44, SrFn512};
@@ -31,31 +34,39 @@ fn keys<S: DeltaSuite>(seed: u8) -> (Vec<u8>, Vec<u8>) {
     (sk, pk)
 }
 
-#[test]
-fn ed_fn512_round_trips() {
-    let (sk, pk) = keys::<EdFn512>(1);
-    let mut sig = vec![0u8; EdFn512::MAX_SIGNATURE_LEN];
-    let written =
-        sign_deterministic::<EdFn512>(&sk, b"hello", b"chain", b"nonce", &mut sig).expect("sign");
+fn round_trips<S: DeltaSuite>(seed: u8) {
+    let (sk, pk) = keys::<S>(seed);
+    let mut sig = vec![0u8; S::MAX_SIGNATURE_LEN];
+    let written = sign_deterministic::<S>(
+        &signing_key::delta::<S>(&sk),
+        b"hello",
+        b"chain",
+        b"nonce",
+        &mut sig,
+    )
+    .expect("sign");
     sig.truncate(written);
-    assert!(verify::<EdFn512>(&pk, b"hello", b"chain", &sig));
+    assert!(verify::<S>(&pk, b"hello", b"chain", &sig));
 }
 
 #[test]
-fn sr_fn512_round_trips() {
-    let (sk, pk) = keys::<SrFn512>(2);
-    let mut sig = vec![0u8; SrFn512::MAX_SIGNATURE_LEN];
-    let written =
-        sign_deterministic::<SrFn512>(&sk, b"hello", b"chain", b"nonce", &mut sig).expect("sign");
-    sig.truncate(written);
-    assert!(verify::<SrFn512>(&pk, b"hello", b"chain", &sig));
+fn both_falcon_suites_round_trip() {
+    round_trips::<EdFn512>(1);
+    round_trips::<SrFn512>(2);
 }
 
 #[test]
 fn ed_fn512_hedged_signing_verifies() {
     let (sk, pk) = keys::<EdFn512>(3);
     let mut sig = vec![0u8; EdFn512::MAX_SIGNATURE_LEN];
-    let written = sign::<EdFn512>(&sk, b"hello", b"", &mut OsRng, &mut sig).expect("sign");
+    let written = sign::<EdFn512>(
+        &signing_key::delta::<EdFn512>(&sk),
+        b"hello",
+        b"",
+        &mut OsRng,
+        &mut sig,
+    )
+    .expect("sign");
     sig.truncate(written);
     assert!(verify::<EdFn512>(&pk, b"hello", b"", &sig));
 }
@@ -64,7 +75,14 @@ fn ed_fn512_hedged_signing_verifies() {
 fn ed_fn512_wire_layout_matches_the_specification() {
     let (sk, _pk) = keys::<EdFn512>(4);
     let mut sig = vec![0u8; EdFn512::MAX_SIGNATURE_LEN];
-    let written = sign_deterministic::<EdFn512>(&sk, b"m", b"", b"n", &mut sig).expect("sign");
+    let written = sign_deterministic::<EdFn512>(
+        &signing_key::delta::<EdFn512>(&sk),
+        b"m",
+        b"",
+        b"n",
+        &mut sig,
+    )
+    .expect("sign");
     sig.truncate(written);
     // `fn-dsa` 0.4.0's FN-DSA-512 signature is always exactly 666 bytes
     // (`pqhybridsign::pq::Falcon512::SIGNATURE_LEN`), so the wire form is
@@ -82,12 +100,26 @@ fn ed_fn512_wire_layout_matches_the_specification() {
 fn a_signature_does_not_verify_under_a_different_suite() {
     let (sk2, pk2) = keys::<EdFn512>(5);
     let mut sig2 = vec![0u8; EdFn512::MAX_SIGNATURE_LEN];
-    let written = sign_deterministic::<EdFn512>(&sk2, b"m", b"", b"n", &mut sig2).expect("sign");
+    let written = sign_deterministic::<EdFn512>(
+        &signing_key::delta::<EdFn512>(&sk2),
+        b"m",
+        b"",
+        b"n",
+        &mut sig2,
+    )
+    .expect("sign");
     sig2.truncate(written);
 
     let (sk4, pk4) = keys::<SrFn512>(5);
     let mut sig4 = vec![0u8; SrFn512::MAX_SIGNATURE_LEN];
-    let written = sign_deterministic::<SrFn512>(&sk4, b"m", b"", b"n", &mut sig4).expect("sign");
+    let written = sign_deterministic::<SrFn512>(
+        &signing_key::delta::<SrFn512>(&sk4),
+        b"m",
+        b"",
+        b"n",
+        &mut sig4,
+    )
+    .expect("sign");
     sig4.truncate(written);
 
     assert!(
@@ -113,26 +145,28 @@ fn a_signature_does_not_verify_under_a_different_suite() {
 }
 
 #[test]
-fn a_flipped_byte_in_the_post_quantum_half_fails() {
+fn a_flipped_byte_in_either_half_fails() {
     let (sk, pk) = keys::<EdFn512>(6);
     let mut sig = vec![0u8; EdFn512::MAX_SIGNATURE_LEN];
-    let written = sign_deterministic::<EdFn512>(&sk, b"m", b"", b"n", &mut sig).expect("sign");
+    let written = sign_deterministic::<EdFn512>(
+        &signing_key::delta::<EdFn512>(&sk),
+        b"m",
+        b"",
+        b"n",
+        &mut sig,
+    )
+    .expect("sign");
     sig.truncate(written);
+    assert!(verify::<EdFn512>(&pk, b"m", b"", &sig));
 
-    let mut bad = sig.clone();
-    let last = bad.len() - 1;
-    bad[last] ^= 1;
-    assert!(!verify::<EdFn512>(&pk, b"m", b"", &bad));
-}
-
-#[test]
-fn a_flipped_byte_in_the_classical_half_fails() {
-    let (sk, pk) = keys::<EdFn512>(7);
-    let mut sig = vec![0u8; EdFn512::MAX_SIGNATURE_LEN];
-    let written = sign_deterministic::<EdFn512>(&sk, b"m", b"", b"n", &mut sig).expect("sign");
-    sig.truncate(written);
-
-    let mut bad = sig.clone();
-    bad[0] ^= 1;
-    assert!(!verify::<EdFn512>(&pk, b"m", b"", &bad));
+    // The first byte is in the classical half, the last in the
+    // post-quantum half.
+    for (half, at) in [("classical", 0), ("post-quantum", sig.len() - 1)] {
+        let mut bad = sig.clone();
+        bad[at] ^= 1;
+        assert!(
+            !verify::<EdFn512>(&pk, b"m", b"", &bad),
+            "a flipped byte in the {half} half must fail"
+        );
+    }
 }

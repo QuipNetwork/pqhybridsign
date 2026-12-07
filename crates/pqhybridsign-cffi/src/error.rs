@@ -97,31 +97,34 @@ pub const PQHS_ERR_JOURNAL_KEY_MISMATCH: c_int = 18;
 /// material. Mirrors `AbiError::StatelessBudgetExhausted`.
 pub const PQHS_ERR_STATELESS_BUDGET_EXHAUSTED: c_int = 19;
 /// ED-SH/SR-SH only: the caller's [`crate::PqhsStatelessBudget`] reported that it
-/// could not read the count or durably record the spend, so no stateless signature was
-/// released. The stateless counterpart of `PQHS_ERR_JOURNAL_FAILED`, and
+/// could not read the count or durably record the spend, so no stateless
+/// signature was released. The stateless counterpart of `PQHS_ERR_JOURNAL_FAILED`, and
 /// transient on the same terms: nothing was recorded, so the same unit of
 /// budget is still available once the storage fault is repaired. Mirrors
 /// `AbiError::BudgetStoreFailed`.
 pub const PQHS_ERR_BUDGET_STORE_FAILED: c_int = 20;
-/// A phrase passed to [`crate::pqhs_master_seed_from_mnemonic`] was not a
-/// valid English BIP39 mnemonic: a wrong word count, an unknown word, a bad
-/// checksum, or bytes that are not valid UTF-8. The four are not
-/// distinguished, because telling an attacker which part of a guessed
-/// phrase was wrong narrows the search. Mirrors `AbiError::InvalidMnemonic`.
+/// A mnemonic passed to [`crate::pqhs_bip39_root_seed_from_mnemonic`],
+/// [`crate::pqhs_substrate_sr25519_seed`] or
+/// [`crate::pqhs_substrate_ed25519_seed`] was not a valid English BIP39
+/// mnemonic: a wrong word count, an unknown word, a bad checksum, or bytes
+/// that are not valid UTF-8. The four are not distinguished, because telling
+/// an attacker which part of a guessed mnemonic was wrong narrows the search.
+/// Mirrors `AbiError::InvalidMnemonic`.
 pub const PQHS_ERR_INVALID_MNEMONIC: c_int = 21;
 /// A hybrid VRF proof did not verify under the public key and input it was
 /// presented with, so [`crate::pqhs_vrf_make_bytes`] derived nothing. One
 /// code for both halves: which of the classical proof or the post-quantum
 /// binding failed is not reported. Mirrors `AbiError::InvalidProof`.
 pub const PQHS_ERR_INVALID_PROOF: c_int = 22;
-/// A QUIP HD account or index passed to [`crate::pqhs_hybrid_leaf`] was
-/// `2^31` or more: every level is hardened, so a level names the child
-/// before the `2^31` offset. Mirrors `AbiError::HdIndexOutOfRange`.
+/// A QUIP HD or BIP-44 account or index passed to [`crate::pqhs_pq_seed`]
+/// or [`crate::pqhs_ed25519_bip44_seed`] was `2^31` or more: every level is
+/// hardened, so a level names the child before the `2^31` offset. Mirrors
+/// `AbiError::HdIndexOutOfRange`.
 pub const PQHS_ERR_HD_INDEX_OUT_OF_RANGE: c_int = 23;
-/// A QUIP HD seed was shorter than 16 bytes. No entry point of this library
-/// returns it today; the code mirrors `AbiError::HdSeedTooShort` so every
-/// ABI code has a constant.
-pub const PQHS_ERR_HD_SEED_TOO_SHORT: c_int = 24;
+/// A Substrate derivation path passed to [`crate::pqhs_substrate_sr25519_seed`]
+/// or [`crate::pqhs_substrate_ed25519_seed`] was not hard junctions only.
+/// Mirrors `AbiError::InvalidDerivationPath`.
+pub const PQHS_ERR_INVALID_DERIVATION_PATH: c_int = 24;
 
 /// A required pointer argument was null while its paired length was
 /// nonzero. This crate's own code: [`pqhybridsign_abi`] never receives a
@@ -143,10 +146,6 @@ pub const PQHS_ERR_PANIC: c_int = 101;
 /// [`crate::pqhs_sign_stateful`], where passing the same buffer twice is
 /// the most natural way to write an in-place key update in C.
 pub const PQHS_ERR_ALIASED_BUFFERS: c_int = 102;
-/// The signature transcript selector is unknown.
-pub const PQHS_ERR_INVALID_SIGNATURE_VERSION: c_int = 103;
-/// The VRF transcript selector is unknown.
-pub const PQHS_ERR_INVALID_VRF_VERSION: c_int = 104;
 
 /// The stable code [`crate::pqhs_error_message`] and every other function in
 /// this crate return for `error`.
@@ -191,15 +190,13 @@ pub extern "C" fn pqhs_error_message(code: c_int) -> *const c_char {
         }
         PQHS_ERR_INVALID_MNEMONIC => c"not a valid English BIP39 mnemonic phrase",
         PQHS_ERR_INVALID_PROOF => c"hybrid VRF proof did not verify; no output derived",
-        PQHS_ERR_HD_INDEX_OUT_OF_RANGE => c"a QUIP HD account or index is not below 2^31",
-        PQHS_ERR_HD_SEED_TOO_SHORT => c"a QUIP HD seed must be at least 16 bytes",
+        PQHS_ERR_HD_INDEX_OUT_OF_RANGE => c"an HD account or index is not below 2^31",
+        PQHS_ERR_INVALID_DERIVATION_PATH => c"not a hard-only Substrate derivation path",
         PQHS_ERR_JOURNAL_KEY_MISMATCH => {
             c"this leaf journal does not belong to this key; reopen the key's own journal"
         }
         PQHS_ERR_NULL_POINTER => c"a required pointer argument was null",
         PQHS_ERR_PANIC => c"an internal panic was caught at the C boundary",
-        PQHS_ERR_INVALID_SIGNATURE_VERSION => c"unknown signature version",
-        PQHS_ERR_INVALID_VRF_VERSION => c"unknown VRF version",
         PQHS_ERR_ALIASED_BUFFERS => {
             c"two buffer arguments that must not alias pointed at overlapping memory"
         }
@@ -256,7 +253,10 @@ mod tests {
             (AbiError::InvalidMnemonic, PQHS_ERR_INVALID_MNEMONIC),
             (AbiError::InvalidProof, PQHS_ERR_INVALID_PROOF),
             (AbiError::HdIndexOutOfRange, PQHS_ERR_HD_INDEX_OUT_OF_RANGE),
-            (AbiError::HdSeedTooShort, PQHS_ERR_HD_SEED_TOO_SHORT),
+            (
+                AbiError::InvalidDerivationPath,
+                PQHS_ERR_INVALID_DERIVATION_PATH,
+            ),
         ];
         for (err, code) in cases {
             assert_eq!(code_of(err), code, "{err}");
@@ -275,8 +275,6 @@ mod tests {
             PQHS_ERR_NULL_POINTER,
             PQHS_ERR_PANIC,
             PQHS_ERR_ALIASED_BUFFERS,
-            PQHS_ERR_INVALID_SIGNATURE_VERSION,
-            PQHS_ERR_INVALID_VRF_VERSION,
         ] {
             let msg = unsafe { std::ffi::CStr::from_ptr(pqhs_error_message(code)) }
                 .to_str()
@@ -286,8 +284,6 @@ mod tests {
         assert_eq!(PQHS_ERR_NULL_POINTER, 100);
         assert_eq!(PQHS_ERR_PANIC, 101);
         assert_eq!(PQHS_ERR_ALIASED_BUFFERS, 102);
-        assert_eq!(PQHS_ERR_INVALID_SIGNATURE_VERSION, 103);
-        assert_eq!(PQHS_ERR_INVALID_VRF_VERSION, 104);
     }
 
     #[test]
