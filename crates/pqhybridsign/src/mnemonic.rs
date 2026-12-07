@@ -15,7 +15,7 @@
 //!   and polkadot.js `hdLedger` derive it.
 //!
 //! Pass one classical seed and the post-quantum seed to the suite's
-//! `keypair_from_component_seeds`. DESIGN.md, "Phrase derivation", has the
+//! `keypair_from_component_seeds`. DESIGN.md, "Mnemonic derivation", has the
 //! input rules and the provisional algorithm levels.
 
 use crate::error::{Error, Result};

@@ -83,14 +83,14 @@ impl SecretSha512 {
 /// as a chain code or a PBKDF2 password, would stay in memory after use.
 /// Here both keyed states, the padded key block and the inner digest are
 /// wiped once used.
-#[cfg(feature = "phrase")]
+#[cfg(feature = "mnemonic")]
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub(crate) struct SecretHmacSha512 {
     inner: SecretSha512,
     outer: SecretSha512,
 }
 
-#[cfg(feature = "phrase")]
+#[cfg(feature = "mnemonic")]
 impl SecretHmacSha512 {
     pub(crate) fn new(key: &[u8]) -> Self {
         let mut block = [0u8; 128];
@@ -137,7 +137,7 @@ impl SecretHmacSha512 {
 /// given in parts so a caller can salt with `"mnemonic" || passphrase`
 /// without first copying the passphrase into a joined buffer. Every HMAC
 /// state and every intermediate `U` block is wiped.
-#[cfg(feature = "phrase")]
+#[cfg(feature = "mnemonic")]
 pub(crate) fn pbkdf2_hmac_sha512(password: &[u8], salt: &[&[u8]], rounds: u32, out: &mut [u8; 64]) {
     let keyed = SecretHmacSha512::new(password);
     let mut u = [0u8; 64];
@@ -205,7 +205,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "phrase")]
+    #[cfg(feature = "mnemonic")]
     fn hmac(key: &[u8], data: &[u8]) -> [u8; 64] {
         let mut mac = SecretHmacSha512::new(key);
         mac.update(data);
@@ -218,7 +218,7 @@ mod tests {
 
     /// RFC 4231 test cases 1, 2 and 6. Case 6 has a 131-byte key, so it
     /// covers the hashed-key path.
-    #[cfg(feature = "phrase")]
+    #[cfg(feature = "mnemonic")]
     #[test]
     fn hmac_matches_rfc_4231() {
         assert_eq!(
@@ -243,7 +243,7 @@ mod tests {
 
     /// Agrees with the `hmac` crate at every key length around the block
     /// size and for messages that cross a block boundary.
-    #[cfg(feature = "phrase")]
+    #[cfg(feature = "mnemonic")]
     #[test]
     fn hmac_matches_the_hmac_crate() {
         use alloc::vec::Vec;

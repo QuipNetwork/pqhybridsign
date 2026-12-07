@@ -21,7 +21,7 @@ The library provides these constructions:
 - The `vrf` feature provides schnorrkel's `sr25519` VRF and the `RFC 9381` `ECVRF-EDWARDS25519-SHA512-TAI`.
   Each construction verifies a post-quantum binding.
   Output bytes derive only from the classical pre-output.
-- The `phrase` feature derives the classical seed as polkadot.js and `subkey` do, or at the BIP-44 path Ledger and Talisman use, and the post-quantum seed by QUIP HD v1.
+- The `mnemonic` feature derives the classical seed as polkadot.js and `subkey` do, or at the BIP-44 path Ledger and Talisman use, and the post-quantum seed by QUIP HD v1.
   Hard junctions derive a child master seed.
   `HKDF` derives separate component seeds for each suite.
   The library does not support soft junctions.
@@ -140,7 +140,7 @@ Experimental and example code appears with an explicit note.
 | Experimental core schemes | `BLS12-381` | `substrate/primitives/core/src/bls.rs:79` | Provide signatures, key derivation, and possession proofs. | Not covered | The SDK scheme includes a Chaum-Pedersen proof. |
 | Experimental core schemes | `ecdsa_bls377` | `substrate/primitives/core/src/paired_crypto.rs:33` | Provide paired signatures and derived keys. | Not covered | Both paired schemes are classical. |
 | Experimental core schemes | `ecdsa_bls381` | `substrate/primitives/core/src/paired_crypto.rs:149` | Provide paired signatures and derived keys. | Not covered | The library ships neither component. |
-| Mnemonic seed recovery | `BIP39` entropy derivation | `substrate/primitives/core/src/crypto.rs:873`, `substrate/primitives/core/src/crypto.rs:881` | Recover key seeds from an English mnemonic. | Covered | `phrase::substrate_seed` matches the seed derivation and seeds only the classical half. The post-quantum half comes from QUIP HD v1. |
+| Mnemonic seed recovery | `BIP39` entropy derivation | `substrate/primitives/core/src/crypto.rs:873`, `substrate/primitives/core/src/crypto.rs:881` | Recover key seeds from an English mnemonic. | Covered | `mnemonic::substrate_seed` matches the seed derivation and seeds only the classical half. The post-quantum half comes from QUIP HD v1. |
 | Hard key paths | `ed25519` hard junctions | `substrate/primitives/core/src/ed25519.rs:66`, `substrate/primitives/core/src/ed25519.rs:98` | Derive child keys from a seed and chain code. | Partial | Hybrid hard junctions exist. Upstream uses `Ed25519HDKD` and Blake2, while the library derives a master seed with `HKDF`. |
 | Hard key paths | `sr25519` hard junctions | `substrate/primitives/core/src/sr25519.rs:199`, `substrate/primitives/core/src/sr25519.rs:251` | Derive child keys from a secret and chain code. | Partial | The library re-derives both hybrid components. It does not reproduce the native `sr25519` derivation operation. |
 | Hard key paths | `ECDSA` over `secp256k1` | `substrate/primitives/core/src/ecdsa.rs:217`, `substrate/primitives/core/src/ecdsa.rs:378` | Derive child `ECDSA` keys. | Not covered | Native derivation uses `Secp256k1HDKD` and Blake2. The library has no `ECDSA` component. |

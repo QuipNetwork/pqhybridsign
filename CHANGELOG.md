@@ -4,37 +4,37 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## 0.2.0 (unreleased)
 
-Adds phrase derivation, behind a new `phrase` feature that is on by default.
-A recovery phrase derives the classical and the post-quantum half of a key
-on separate paths. The classical half can then be an existing Polkadot,
-Ledger or Talisman account, and it does not expose the post-quantum half.
+Reworks the `mnemonic` feature, which is now on by default. A recovery
+phrase derives the classical and the post-quantum half of a key on separate
+paths. The classical half can then be an existing Polkadot, Ledger or
+Talisman account, and it does not expose the post-quantum half.
 Every key from a raw master seed, signature, verification result and wire
 format is unchanged. The version is 0.2.0 because public functions are
 removed, and every version field is 0.2.0.
 
 ### Removed
 
-- The `mnemonic` feature and `mnemonic::master_seed_from_mnemonic`, with
+- `mnemonic::master_seed_from_mnemonic`, with
   `pqhybridsign_abi::master_seed_from_mnemonic`, C
   `pqhs_master_seed_from_mnemonic`, Python `master_seed_from_mnemonic` and
   JavaScript `masterSeedFromMnemonic`. Its output was the Substrate secret
   seed, which is also the classical key of an ordinary Substrate account
   made from the same phrase. Used as a hybrid master seed, that classical
   key gave every hybrid key, post-quantum half included. The same seed is
-  now `phrase::substrate_seed`, and it seeds only the classical half.
+  now `mnemonic::substrate_seed`, and it seeds only the classical half.
 
 ### Added
 
-- `phrase::pq_seed` and `HybridSuite`: the post-quantum seed of a stateless
+- `mnemonic::pq_seed` and `HybridSuite`: the post-quantum seed of a stateless
   suite's key from a BIP-39 phrase, by QUIP HD v1 as the QUIP EVM SDK's
   `hd.ts` derives it. The algorithm levels are provisional.
-- `phrase::substrate_seed`: the classical seed of polkadot.js and `subkey`.
-- `phrase::ed25519_bip44_seed`: the ed25519 seed at the BIP-44 path
+- `mnemonic::substrate_seed`: the classical seed of polkadot.js and `subkey`.
+- `mnemonic::ed25519_bip44_seed`: the ed25519 seed at the BIP-44 path
   `m/44'/354'/account'/0'/index'` of the BIP-39 seed, as Ledger, Talisman
   and polkadot.js `hdLedger` derive it.
 - `composite::keypair_from_component_seeds` and
   `composite_delta::keypair_from_component_seeds`: a keypair from separate
-  classical and post-quantum seeds. See DESIGN.md, "Phrase derivation".
+  classical and post-quantum seeds. See DESIGN.md, "Mnemonic derivation".
 - `Error::HdIndexOutOfRange`, behind the feature.
 - Bindings: `pq_seed`, `substrate_seed`, `ed25519_bip44_seed`,
   `keygen_from_component_seeds` and `AbiError::HdIndexOutOfRange` (23) in
@@ -45,7 +45,7 @@ removed, and every version field is 0.2.0.
 
 ### Dependencies
 
-- The default `phrase` feature adds `bip39`, `unicode-normalization`
+- The default `mnemonic` feature adds `bip39`, `unicode-normalization`
   0.1.26 and `tinyvec` 1.13.3 to every default build, and makes `hmac` a
   direct dependency. A build that never handles a recovery phrase can turn
   default features off.

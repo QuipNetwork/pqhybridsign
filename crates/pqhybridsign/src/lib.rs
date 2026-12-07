@@ -64,8 +64,8 @@ pub mod encoding_delta;
 pub mod encoding_path;
 pub mod error;
 pub mod message;
-#[cfg(feature = "phrase")]
-pub mod phrase;
+#[cfg(feature = "mnemonic")]
+pub mod mnemonic;
 pub mod policy;
 pub mod rotation;
 mod secret_sha512;

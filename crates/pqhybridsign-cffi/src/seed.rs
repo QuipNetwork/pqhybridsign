@@ -122,7 +122,7 @@ fn status(result: Result<(), AbiError>) -> c_int {
 }
 
 /// The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
-/// QUIP HD v1 (DESIGN.md, "Phrase derivation"). Pass it with a classical
+/// QUIP HD v1 (DESIGN.md, "Mnemonic derivation"). Pass it with a classical
 /// seed from `pqhs_substrate_seed` or `pqhs_ed25519_bip44_seed` to
 /// `pqhs_keygen_from_component_seeds` with the same `suite`. A null
 /// `passphrase` is the empty string. `out` holds secret material. Wipe it

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Master seed derivation: recovery phrases and hard junctions.
 
-use pqhybridsign::phrase::{self, HybridSuite};
+use pqhybridsign::mnemonic::{self, HybridSuite};
 use zeroize::Zeroize;
 
 use crate::error::AbiError;
@@ -78,7 +78,7 @@ pub fn derive_hard_junction_path(
 }
 
 /// The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
-/// QUIP HD v1 (`pqhybridsign::phrase::pq_seed`; `None` is an empty
+/// QUIP HD v1 (`pqhybridsign::mnemonic::pq_seed`; `None` is an empty
 /// passphrase). Pass it with a classical seed from [`substrate_seed`] or
 /// [`ed25519_bip44_seed`] to [`crate::keygen_from_component_seeds`] with the same
 /// `suite`. `out` holds secret material. Wipe it when finished.
@@ -104,13 +104,13 @@ pub fn pq_seed(
         Suite::SrFn512 => HybridSuite::SrFn512,
         Suite::EdSh | Suite::SrSh => return Err(AbiError::WrongEntryPointForSuite),
     };
-    let seed = phrase::pq_seed(hybrid, phrase, passphrase.unwrap_or(""), account, index)?;
+    let seed = mnemonic::pq_seed(hybrid, phrase, passphrase.unwrap_or(""), account, index)?;
     out.copy_from_slice(&*seed);
     Ok(())
 }
 
 /// The classical seed that polkadot.js and `subkey` derive from a BIP-39
-/// recovery phrase (`pqhybridsign::phrase::substrate_seed`; `None` is an
+/// recovery phrase (`pqhybridsign::mnemonic::substrate_seed`; `None` is an
 /// empty password). It gives the same sr25519 or ed25519 account as those
 /// wallets. `out` holds secret material. Wipe it when finished.
 ///
@@ -123,13 +123,13 @@ pub fn substrate_seed(
     password: Option<&str>,
     out: &mut [u8; MASTER_SEED_LEN],
 ) -> Result<(), AbiError> {
-    let seed = phrase::substrate_seed(phrase, password.unwrap_or(""))?;
+    let seed = mnemonic::substrate_seed(phrase, password.unwrap_or(""))?;
     out.copy_from_slice(&*seed);
     Ok(())
 }
 
 /// The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of
-/// the BIP-39 seed (`pqhybridsign::phrase::ed25519_bip44_seed`; `None` is an empty
+/// the BIP-39 seed (`pqhybridsign::mnemonic::ed25519_bip44_seed`; `None` is an empty
 /// passphrase). It gives the same ed25519 account as Ledger and Talisman. `out` holds secret material. Wipe it when finished.
 ///
 /// # Errors
@@ -144,7 +144,7 @@ pub fn ed25519_bip44_seed(
     index: u32,
     out: &mut [u8; MASTER_SEED_LEN],
 ) -> Result<(), AbiError> {
-    let seed = phrase::ed25519_bip44_seed(phrase, passphrase.unwrap_or(""), account, index)?;
+    let seed = mnemonic::ed25519_bip44_seed(phrase, passphrase.unwrap_or(""), account, index)?;
     out.copy_from_slice(&*seed);
     Ok(())
 }

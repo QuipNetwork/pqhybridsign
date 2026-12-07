@@ -89,13 +89,13 @@ pub enum Error {
     /// Nothing was recorded, so the same unit of budget is still available
     /// once the storage fault is repaired.
     BudgetStoreFailed,
-    /// A phrase passed to a `phrase` function was not a valid English
+    /// A phrase passed to a `mnemonic` function was not a valid English
     /// BIP39 mnemonic: wrong word count, an unknown word, or a bad checksum.
-    #[cfg(feature = "phrase")]
+    #[cfg(feature = "mnemonic")]
     InvalidMnemonic,
     /// A QUIP HD or BIP-44 path level was `2^31` or more. Every level is
     /// hardened, so a level names the child before the `2^31` offset is added.
-    #[cfg(feature = "phrase")]
+    #[cfg(feature = "mnemonic")]
     HdIndexOutOfRange {
         /// The level that was rejected.
         index: u32,
@@ -153,9 +153,9 @@ impl fmt::Display for Error {
                 f,
                 "stateless budget store could not durably record; nothing consumed"
             ),
-            #[cfg(feature = "phrase")]
+            #[cfg(feature = "mnemonic")]
             Self::InvalidMnemonic => write!(f, "not a valid English BIP39 mnemonic phrase"),
-            #[cfg(feature = "phrase")]
+            #[cfg(feature = "mnemonic")]
             Self::HdIndexOutOfRange { index } => {
                 write!(f, "QUIP HD level {index} is not below 2^31")
             }

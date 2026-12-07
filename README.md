@@ -287,10 +287,10 @@ not per-slot leader election.
 
 ### Phrase and junction derivation
 
-Behind the default `phrase` feature, an English BIP-39 phrase derives each half
-of a key on its own path. `phrase::pq_seed` gives the post-quantum seed by QUIP
-HD v1. `phrase::substrate_seed` (polkadot.js and `subkey`) or
-`phrase::ed25519_bip44_seed` (BIP-44, as Ledger and Talisman) gives the classical seed, so
+Behind the default `mnemonic` feature, an English BIP-39 phrase derives each half
+of a key on its own path. `mnemonic::pq_seed` gives the post-quantum seed by QUIP
+HD v1. `mnemonic::substrate_seed` (polkadot.js and `subkey`) or
+`mnemonic::ed25519_bip44_seed` (BIP-44, as Ledger and Talisman) gives the classical seed, so
 the classical half is the same account those wallets hold.
 `keypair_from_component_seeds` takes one of each. DESIGN.md gives the
 derivations.

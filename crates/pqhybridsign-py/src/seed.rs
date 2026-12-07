@@ -24,7 +24,7 @@ fn seed_bytes(
 }
 
 /// The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
-/// QUIP HD v1 (DESIGN.md, "Phrase derivation"). Pass it with a classical
+/// QUIP HD v1 (DESIGN.md, "Mnemonic derivation"). Pass it with a classical
 /// seed from `substrate_seed` or `ed25519_bip44_seed` to
 /// `keygen_from_component_seeds` with the same suite.
 ///

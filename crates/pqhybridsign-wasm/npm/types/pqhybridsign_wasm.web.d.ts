@@ -403,7 +403,7 @@ export function keygenStatefulFromSeed(suite: string, seed: Uint8Array, max_stat
 
 /**
  * The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
- * QUIP HD v1 (DESIGN.md, "Phrase derivation"). Pass it with a classical
+ * QUIP HD v1 (DESIGN.md, "Mnemonic derivation"). Pass it with a classical
  * seed from `substrateSeed` or `ed25519Bip44Seed` to `keygenFromComponentSeeds`
  * with the same suite. `account` and `index` default to 0. They are
  * JavaScript numbers, because a wasm-bindgen `u32` would silently wrap a

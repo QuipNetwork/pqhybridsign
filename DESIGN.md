@@ -813,14 +813,14 @@ the profile and `maxSignatures`. `maxSignatures` is not seed derived, so all
 four values need a record. Never restore a signer by generating the key again
 from the seed. That resets the leaf counter to 1.
 
-### Phrase derivation (the `phrase` feature)
+### Mnemonic derivation (the `mnemonic` feature)
 
 A recovery phrase derives each half of a hybrid key on its own path from the
 root. The phrase path has no shared hybrid master seed and no section 9 HKDF
 split. A classical key can be the same account an existing wallet holds,
 and exposing it reveals neither the root nor the post-quantum seed. Exposing
 the post-quantum seed reveals neither the root nor the classical seed. Raw
-32-byte master seeds keep the section 9 split. The `phrase` feature is on by
+32-byte master seeds keep the section 9 split. The `mnemonic` feature is on by
 default.
 
 The post-quantum seed is QUIP HD v1 from the QUIP EVM SDK (ethereum-sdk

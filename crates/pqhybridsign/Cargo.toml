@@ -25,7 +25,7 @@ fn-dsa.workspace = true
 # or downloads it or `sha3`.
 hashsigs-rs = { workspace = true, optional = true }
 sha3 = { version = "0.10", default-features = false, optional = true }
-# BIP-39 phrase checking for `phrase`. `default-features = false` keeps
+# BIP-39 phrase checking for `mnemonic`. `default-features = false` keeps
 # English only and leaves NFKD to this crate. `zeroize` makes `Mnemonic` wipe
 # on drop, because the parsed value holds the word indices.
 bip39 = { version = "2.2", default-features = false, optional = true, features = [
@@ -84,16 +84,16 @@ curve25519-dalek = { version = "4.1", default-features = false, features = [
 ] }
 
 [features]
-default = ["std", "stateful", "phrase"]
+default = ["std", "stateful", "mnemonic"]
 std = ["alloc", "schnorrkel/std", "ed25519-zebra/std"]
 alloc = []
-# Component seeds from a recovery phrase (`phrase`): QUIP HD v1 for the
+# Component seeds from a recovery phrase (`mnemonic`): QUIP HD v1 for the
 # post-quantum half, and the polkadot.js and BIP-44 derivations for the
 # classical half. On by default. Standard BIP-39 needs NFKD of the phrase and
 # the passphrase, so this feature pulls in `bip39` and
 # `unicode-normalization`. Verifier and `no_std` builds that never see a
 # phrase turn default features off.
-phrase = ["alloc", "dep:bip39", "dep:unicode-normalization", "dep:hmac", "zeroize/alloc"]
+mnemonic = ["alloc", "dep:bip39", "dep:unicode-normalization", "dep:hmac", "zeroize/alloc"]
 # ED-SH/SR-SH stateful hash-based suites, on by default. This is the friendly
 # on-switch: it selects the 256s profile. To use another profile, disable
 # default features and name it (each profile turns the suites on by itself).
