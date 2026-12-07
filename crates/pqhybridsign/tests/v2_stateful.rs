@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! QPA-05 stateful and stateless path version separation and accounting.
+//! Stateful and stateless path version separation and accounting.
 #![cfg(feature = "profile-256s")]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 

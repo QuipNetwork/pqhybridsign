@@ -30,12 +30,6 @@ const ok = await verify("ED-ML-44", publicKey, msg, ctx, sig);
 // ok === true
 ```
 
-For identity-bound signatures, call `signVersioned("v2", suite, secretKey, msg, ctx)`
-and `verifyVersioned("v2", suite, publicKey, msg, ctx, sig)`. Deterministic
-signing, both SHRINCS signing paths, key handles and stored-key verifiers also
-expose `Versioned` methods. Unversioned calls select v1. The enclosing protocol
-selects the verifier because the signature bytes carry no version tag.
-
 `Suite` names ED-ML-44 through SR-FN-512 are stateless: `keygenFromSeed`,
 `sign` and `signDeterministic` sign and verify with them, and reject ED-SH
 and SR-SH. ED-SH and SR-SH are stateful: each signature spends a one-time

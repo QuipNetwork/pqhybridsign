@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! QPA-05 regression: the legacy v1 transcript does not bind the key pair.
+//! The v1 transcript does not bind the key pair, and v2 does.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use pqhybridsign::{
@@ -10,7 +10,7 @@ use pqhybridsign::{
 };
 
 const MESSAGE: &[u8] = b"the same message";
-const CONTEXT: &[u8] = b"qpa-05 regression";
+const CONTEXT: &[u8] = b"key binding";
 
 fn fixed_v1_accepts_spliced_identity<S: Suite>() {
     let mut sk_a = vec![0; S::SECRET_KEY_LEN];

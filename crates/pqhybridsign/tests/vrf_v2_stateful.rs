@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! QPA-05 stateful-suite VRF identity binding and budget accounting.
+//! Stateful-suite VRF identity binding and budget accounting.
 #![cfg(all(feature = "vrf", feature = "profile-256s"))]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -18,7 +18,7 @@ use pqhybridsign::{
 };
 use pqhybridsign_test_support::MemoryBudget;
 
-const INPUT: &[u8] = b"qpa-05 stateful VRF";
+const INPUT: &[u8] = b"stateful VRF key binding";
 const CONTEXT: &[u8] = b"output";
 
 #[derive(Default)]

@@ -1205,7 +1205,7 @@ def test_v2_lattice_vector(suite):
 @pytest.mark.parametrize("suite", STATELESS_SUITES)
 def test_lattice_signature_version(suite):
     sk, pk = phs.keygen_from_seed(suite, bytes(range(32)))
-    msg, ctx = b"qpa-05", b"binding"
+    msg, ctx = b"key binding", b"binding"
     legacy = phs.sign_deterministic(suite, sk, msg, ctx, b"nonce")
     assert not phs.verify(suite, pk, msg, ctx, legacy, version="v2")
     for sig in (
@@ -1222,7 +1222,7 @@ def test_lattice_signature_version(suite):
 def test_stateful_signature_version(suite):
     journal, budget = MemoryJournal(), MemoryBudget()
     key, pk = phs.keygen_stateful_from_seed(suite, bytes(range(32)), 4, journal, budget)
-    msg, ctx = b"qpa-05", b"binding"
+    msg, ctx = b"key binding", b"binding"
     with pytest.raises(ValueError, match="version"):
         key.sign_stateful(msg, ctx, version="v3")
     assert not journal.committed

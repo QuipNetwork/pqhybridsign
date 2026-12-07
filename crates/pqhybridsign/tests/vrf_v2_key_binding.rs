@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! QPA-05: v2 lattice VRF proofs bind both public-key halves.
+//! V2 lattice VRF proofs bind both public-key halves.
 #![cfg(feature = "vrf")]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -12,7 +12,7 @@ use pqhybridsign::{
     vrf_v2, EdFn512, EdMl44, SrFn512, SrMl44,
 };
 
-const INPUT: &[u8] = b"qpa-05 VRF input";
+const INPUT: &[u8] = b"key binding VRF input";
 const OUTPUT_CONTEXT: &[u8] = b"vrf output";
 
 fn fixed<S: Suite>()

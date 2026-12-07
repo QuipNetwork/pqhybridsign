@@ -246,6 +246,22 @@ For EdSh and SrSh the classical component signs `M'`. The SHRINCS component sign
 a canonical action hash built from `M'`, where `payload_hash = keccak256(M')`.
 Section 7.1 of the specification defines that mapping.
 
+`M'` does not name the public key, so a classical signature from one key and
+a post-quantum signature from another verify together under a composite key
+that neither signer made. Version 2 binds the full composite public key `PK`:
+
+```
+C     = SHA-256("pqhybridsign/composite-public-key/v2\0" ||
+                u64be(len(Label)) || Label || u64be(len(PK)) || PK)
+M'_v2 = Prefix(0x02) || Label || C || len(ctx) || ctx || M
+```
+
+For EdSh and SrSh, `PK` is the verify form, with the full 164-byte SHRINCS
+bundle. The v2 signer derives both public halves from the secret key and
+refuses a mismatch with `PK` before it spends a leaf or budget. The signature
+bytes carry no version, so the protocol selects v1 or v2, and a v2 check never
+retries v1. The v2 VRF and rotation transcripts bind the same `C`.
+
 ## Encodings
 
 Three encoding shapes exist. Each shape gets its own module and its own

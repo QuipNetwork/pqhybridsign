@@ -27,7 +27,8 @@ impl crate::component::PublicKeyFromSecret for Sr25519 {
     fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
         check_len(secret, 64)?;
         check_len(out, 32)?;
-        let key = Zeroizing::new(SecretKey::from_bytes(secret).map_err(|_| Error::ComponentFailure)?);
+        let key =
+            Zeroizing::new(SecretKey::from_bytes(secret).map_err(|_| Error::ComponentFailure)?);
         out.copy_from_slice(&key.to_public().to_bytes());
         Ok(())
     }

@@ -73,6 +73,21 @@ removed, and every version field is 0.2.0.
   `bip39RootSeedFromMnemonic`, `pqSeed`, `ed25519Bip44Seed`,
   `substrateSr25519Seed`, `substrateEd25519Seed` and
   `keygenFromComponentSeeds`.
+- Version 2 signatures, which also bind the full composite public key. See
+  DESIGN.md, "Message binding". Version 1 stays the default.
+  `composite_v2` signs and verifies the lattice suites, and
+  `SecretKey::sign_stateful_v2` and `sign_stateless_v2`, with
+  `verify_stateful_v2` and `verify_stateless_v2`, cover EdSh and SrSh.
+  `vrf_v2` and `rotation::sign_rotation_v2` and `verify_rotation_v2` bind the
+  same key commitment. `message::public_key_commitment_v2` and
+  `write_m_prime_v2` build the transcript.
+- Bindings: `SignatureVersion` in the ABI. C has `pqhs_sign_versioned` and a
+  `_versioned` form of every other sign and verify function, with
+  `PQHS_SIGNATURE_V1`, `PQHS_SIGNATURE_V2` and
+  `PQHS_ERR_INVALID_SIGNATURE_VERSION` (103). Python sign and verify
+  functions take `version="v1"` or `"v2"`. JavaScript has `signVersioned`,
+  `verifyVersioned` and a `Versioned` form of the other sign and verify
+  functions.
 
 ### Dependencies
 
