@@ -196,7 +196,7 @@ use pqhybridsign_abi::{
 use rand_core::OsRng;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 /// Parse a suite name into the ABI's [`pqhybridsign_abi::Suite`],
 /// restricted to the four stateless suites this binding exposes.
@@ -447,21 +447,15 @@ pub struct KeyPair {
 /// suites, or if `seed` is not exactly 32 bytes.
 #[wasm_bindgen(js_name = keygenFromSeed)]
 pub fn keygen_from_seed(suite: &str, seed: Vec<u8>) -> Result<KeyPair, JsValue> {
+    let seed = Zeroizing::new(seed);
     let suite = stateless_suite(suite).map_err(js_error)?;
-    let mut seed = seed;
-    let mut sk = vec![0u8; pqhybridsign_abi::secret_key_len(suite)];
+    let mut sk = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(suite)]);
     let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
-
-    let result = pqhybridsign_abi::keygen_from_seed(suite, &seed, &mut sk, &mut pk);
-    seed.zeroize();
-
-    let pair = result.map(|()| KeyPair {
+    pqhybridsign_abi::keygen_from_seed(suite, &seed, &mut sk, &mut pk).map_err(js_error)?;
+    Ok(KeyPair {
         secret_key: Uint8Array::from(sk.as_slice()),
         public_key: Uint8Array::from(pk.as_slice()),
-    });
-    sk.zeroize();
-
-    pair.map_err(js_error)
+    })
 }
 
 /// Derive a keypair for `suite` from separately derived component seeds:
@@ -479,30 +473,17 @@ pub fn keygen_from_component_seeds(
     classical_seed: Vec<u8>,
     pq_seed: Vec<u8>,
 ) -> Result<KeyPair, JsValue> {
-    let (mut classical, mut pq) = (classical_seed, pq_seed);
-    let suite = match stateless_suite(suite) {
-        Ok(s) => s,
-        Err(e) => {
-            classical.zeroize();
-            pq.zeroize();
-            return Err(js_error(e));
-        }
-    };
-    let mut sk = vec![0u8; pqhybridsign_abi::secret_key_len(suite)];
+    let classical = Zeroizing::new(classical_seed);
+    let pq = Zeroizing::new(pq_seed);
+    let suite = stateless_suite(suite).map_err(js_error)?;
+    let mut sk = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(suite)]);
     let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
-
-    let result =
-        pqhybridsign_abi::keygen_from_component_seeds(suite, &classical, &pq, &mut sk, &mut pk);
-    classical.zeroize();
-    pq.zeroize();
-
-    let pair = result.map(|()| KeyPair {
+    pqhybridsign_abi::keygen_from_component_seeds(suite, &classical, &pq, &mut sk, &mut pk)
+        .map_err(js_error)?;
+    Ok(KeyPair {
         secret_key: Uint8Array::from(sk.as_slice()),
         public_key: Uint8Array::from(pk.as_slice()),
-    });
-    sk.zeroize();
-
-    pair.map_err(js_error)
+    })
 }
 
 /// Hedged (randomized) signing for `suite`. Returns the signature.
@@ -519,12 +500,11 @@ pub fn sign(
     msg: &[u8],
     ctx: &[u8],
 ) -> Result<Uint8Array, JsValue> {
+    let secret_key = Zeroizing::new(secret_key);
     let suite = stateless_suite(suite).map_err(js_error)?;
-    let mut secret_key = secret_key;
     let mut sig = vec![0u8; pqhybridsign_abi::signature_len(suite)];
 
     let result = pqhybridsign_abi::sign(suite, &secret_key, msg, ctx, &mut OsRng, &mut sig);
-    secret_key.zeroize();
 
     let n = result.map_err(js_error)?;
     Ok(Uint8Array::from(&sig[..n]))
@@ -546,13 +526,12 @@ pub fn sign_deterministic(
     ctx: &[u8],
     nonce: &[u8],
 ) -> Result<Uint8Array, JsValue> {
+    let secret_key = Zeroizing::new(secret_key);
     let suite = stateless_suite(suite).map_err(js_error)?;
-    let mut secret_key = secret_key;
     let mut sig = vec![0u8; pqhybridsign_abi::signature_len(suite)];
 
     let result =
         pqhybridsign_abi::sign_deterministic(suite, &secret_key, msg, ctx, nonce, &mut sig);
-    secret_key.zeroize();
 
     let n = result.map_err(js_error)?;
     Ok(Uint8Array::from(&sig[..n]))
@@ -1103,27 +1082,22 @@ pub fn keygen_stateful_from_seed(
     seed: Vec<u8>,
     max_stateful_signatures: u32,
 ) -> Result<KeyPair, JsValue> {
+    let seed = Zeroizing::new(seed);
     let suite = stateful_suite(suite).map_err(js_error)?;
-    let mut seed = seed;
-    let mut sk = vec![0u8; pqhybridsign_abi::secret_key_len(suite)];
+    let mut sk = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(suite)]);
     let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
-
-    let result = pqhybridsign_abi::keygen_stateful_from_seed(
+    pqhybridsign_abi::keygen_stateful_from_seed(
         suite,
         &seed,
         max_stateful_signatures,
         &mut sk,
         &mut pk,
-    );
-    seed.zeroize();
-
-    let pair = result.map(|()| KeyPair {
+    )
+    .map_err(js_error)?;
+    Ok(KeyPair {
         secret_key: Uint8Array::from(sk.as_slice()),
         public_key: Uint8Array::from(pk.as_slice()),
-    });
-    sk.zeroize();
-
-    pair.map_err(js_error)
+    })
 }
 
 /// The 32-byte identity of the key `public_key` describes, for a stateful
@@ -1163,10 +1137,9 @@ pub fn key_identity_from_secret_key(
     suite: &str,
     secret_key: Vec<u8>,
 ) -> Result<Uint8Array, JsValue> {
+    let secret_key = Zeroizing::new(secret_key);
     let suite = stateful_suite(suite).map_err(js_error)?;
-    let mut secret_key = secret_key;
     let identity = pqhybridsign_abi::key_identity_from_secret_key(suite, &secret_key);
-    secret_key.zeroize();
     let identity = identity.map_err(js_error)?;
     Ok(Uint8Array::from(&identity.as_bytes()[..]))
 }
@@ -1254,9 +1227,9 @@ pub fn sign_stateful(
     msg: &[u8],
     ctx: &[u8],
 ) -> Result<SignStatefulResult, JsValue> {
+    let secret_key = Zeroizing::new(secret_key);
     let suite = stateful_suite(suite).map_err(js_error)?;
-    let mut secret_key = secret_key;
-    let mut sk_out = vec![0u8; pqhybridsign_abi::secret_key_len(suite)];
+    let mut sk_out = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(suite)]);
     let mut sig = vec![0u8; pqhybridsign_abi::signature_len(suite)];
     let mut journal = JsJournal::new(journal);
 
@@ -1269,25 +1242,19 @@ pub fn sign_stateful(
         &mut sk_out,
         &mut sig,
     );
-    secret_key.zeroize();
 
     // A JavaScript exception a journal method threw wins over the abi's flat
     // code, exactly as in the Python binding: the abi reports `JournalFailed`
     // where the caller's own error is more specific.
     if let Some(err) = journal.take_error() {
-        sk_out.zeroize();
         return Err(err);
     }
 
-    let outcome = match result {
-        Ok(n) => Ok(SignStatefulResult {
-            signature: Uint8Array::from(&sig[..n]),
-            next_secret_key: Uint8Array::from(sk_out.as_slice()),
-        }),
-        Err(e) => Err(js_error(e)),
-    };
-    sk_out.zeroize();
-    outcome
+    let n = result.map_err(js_error)?;
+    Ok(SignStatefulResult {
+        signature: Uint8Array::from(&sig[..n]),
+        next_secret_key: Uint8Array::from(sk_out.as_slice()),
+    })
 }
 
 /// Sign `msg` under `ctx` for a stateful `suite` without spending a leaf,
@@ -1319,14 +1286,13 @@ pub fn sign_stateless(
     msg: &[u8],
     ctx: &[u8],
 ) -> Result<Uint8Array, JsValue> {
+    let secret_key = Zeroizing::new(secret_key);
     let suite = stateful_suite(suite).map_err(js_error)?;
-    let mut secret_key = secret_key;
     let mut sig = vec![0u8; pqhybridsign_abi::signature_len(suite)];
     let mut budget = JsBudget::new(budget);
 
     let result =
         pqhybridsign_abi::sign_stateless(suite, &secret_key, &mut budget, msg, ctx, &mut sig);
-    secret_key.zeroize();
 
     if let Some(err) = budget.take_error() {
         return Err(err);
@@ -1393,10 +1359,9 @@ impl StatefulKey {
     /// `secret_key` is not `secretKeyLen(suite)` bytes, or if the blob
     /// does not import.
     pub fn open(suite: &str, secret_key: Vec<u8>) -> Result<Self, JsValue> {
+        let secret_key = Zeroizing::new(secret_key);
         let suite = stateful_suite(suite).map_err(js_error)?;
-        let mut secret_key = secret_key;
         let result = StatefulKeyHandle::open(suite, &secret_key).map(|inner| Self { inner });
-        secret_key.zeroize();
         result.map_err(js_error)
     }
 
@@ -1420,19 +1385,12 @@ impl StatefulKey {
     ///
     /// A JavaScript `Error` if the key does not export.
     pub fn export(&self) -> Result<Uint8Array, JsValue> {
-        let mut sk_out = vec![0u8; pqhybridsign_abi::secret_key_len(self.inner.suite())];
-        let result = self.inner.export(&mut sk_out);
-        match result {
-            Ok(n) => {
-                let out = Uint8Array::from(&sk_out[..n]);
-                sk_out.zeroize();
-                Ok(out)
-            }
-            Err(e) => {
-                sk_out.zeroize();
-                Err(js_error(e))
-            }
-        }
+        let mut sk_out = Zeroizing::new(vec![
+            0u8;
+            pqhybridsign_abi::secret_key_len(self.inner.suite())
+        ]);
+        let n = self.inner.export(&mut sk_out).map_err(js_error)?;
+        Ok(Uint8Array::from(&sk_out[..n]))
     }
 
     /// Sign `msg` under `ctx`, spending one leaf recorded through
@@ -1513,14 +1471,13 @@ impl StatefulKey {
 
 // ---- Master seed derivation: recovery phrases and hard junctions ----
 
-/// Wrap an `N`-byte seed in a `Uint8Array`, then wipe the Rust copy.
+/// Wrap an `N`-byte seed in a `Uint8Array`. The Rust copy is wiped on drop.
 fn seed_array<const N: usize>(
     derive: impl FnOnce(&mut [u8; N]) -> Result<(), pqhybridsign_abi::AbiError>,
 ) -> Result<Uint8Array, JsValue> {
-    let mut out = [0u8; N];
-    let value = derive(&mut out).map(|()| Uint8Array::from(&out[..]));
-    out.zeroize();
-    value.map_err(js_error)
+    let mut out = Zeroizing::new([0u8; N]);
+    derive(&mut out).map_err(js_error)?;
+    Ok(Uint8Array::from(&out[..]))
 }
 
 /// The 64-byte BIP-39 root seed of a recovery phrase. It is not a key: pass
@@ -1554,21 +1511,15 @@ pub fn bip39_root_seed_from_mnemonic(
     })
 }
 
-/// Copy a 64-byte root seed, then wipe the argument.
-fn root_seed(
-    mut root: Vec<u8>,
-) -> Result<Zeroizing<[u8; pqhybridsign_abi::ROOT_SEED_LEN]>, JsValue> {
+/// Copy a 64-byte root seed. The argument is wiped on drop.
+fn root_seed(root: Vec<u8>) -> Result<Zeroizing<[u8; pqhybridsign_abi::ROOT_SEED_LEN]>, JsValue> {
+    let root = Zeroizing::new(root);
     let mut out = Zeroizing::new([0u8; pqhybridsign_abi::ROOT_SEED_LEN]);
-    let ok = root.len() == out.len();
-    if ok {
-        out.copy_from_slice(&root);
+    if root.len() != out.len() {
+        return Err(js_error(pqhybridsign_abi::AbiError::BadLength));
     }
-    root.zeroize();
-    if ok {
-        Ok(out)
-    } else {
-        Err(js_error(pqhybridsign_abi::AbiError::BadLength))
-    }
+    out.copy_from_slice(&root);
+    Ok(out)
 }
 
 /// The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and
@@ -1710,14 +1661,12 @@ pub fn derive_hard_junction(
     parent_master: &[u8],
     chain_code: &[u8],
 ) -> Result<Uint8Array, JsValue> {
-    let parent: [u8; pqhybridsign_abi::MASTER_SEED_LEN] =
-        fixed_bytes(parent_master, "parentMaster")?;
+    let parent: Zeroizing<[u8; pqhybridsign_abi::MASTER_SEED_LEN]> =
+        Zeroizing::new(fixed_bytes(parent_master, "parentMaster")?);
     let code: [u8; pqhybridsign_abi::CHAIN_CODE_LEN] = fixed_bytes(chain_code, "chainCode")?;
-    let mut out = [0u8; pqhybridsign_abi::MASTER_SEED_LEN];
-    let result = pqhybridsign_abi::derive_hard_junction(&parent, &code, &mut out);
-    let out_value = result.map(|()| Uint8Array::from(&out[..]));
-    out.zeroize();
-    out_value.map_err(js_error)
+    seed_array::<{ pqhybridsign_abi::MASTER_SEED_LEN }>(|out| {
+        pqhybridsign_abi::derive_hard_junction(&parent, &code, out)
+    })
 }
 
 /// Read one 32-byte chain code out of `chainCodes[index]`, for
@@ -1765,17 +1714,15 @@ pub fn derive_hard_junction_path(
     parent_master: &[u8],
     chain_codes: Array,
 ) -> Result<Uint8Array, JsValue> {
-    let parent: [u8; pqhybridsign_abi::MASTER_SEED_LEN] =
-        fixed_bytes(parent_master, "parentMaster")?;
+    let parent: Zeroizing<[u8; pqhybridsign_abi::MASTER_SEED_LEN]> =
+        Zeroizing::new(fixed_bytes(parent_master, "parentMaster")?);
     let mut codes = Vec::with_capacity(chain_codes.length() as usize);
     for (index, value) in chain_codes.iter().enumerate() {
         codes.push(chain_code_at(&value, index)?);
     }
-    let mut out = [0u8; pqhybridsign_abi::MASTER_SEED_LEN];
-    let result = pqhybridsign_abi::derive_hard_junction_path(&parent, &codes, &mut out);
-    let out_value = result.map(|()| Uint8Array::from(&out[..]));
-    out.zeroize();
-    out_value.map_err(js_error)
+    seed_array::<{ pqhybridsign_abi::MASTER_SEED_LEN }>(|out| {
+        pqhybridsign_abi::derive_hard_junction_path(&parent, &codes, out)
+    })
 }
 
 // ---- The hybrid verifiable random function ----
@@ -1818,12 +1765,11 @@ pub fn vrf_proof_len(suite: &str) -> Result<u32, JsValue> {
 /// length, or if either component rejects its key.
 #[wasm_bindgen(js_name = vrfProve)]
 pub fn vrf_prove(suite: &str, secret_key: Vec<u8>, input: &[u8]) -> Result<Uint8Array, JsValue> {
+    let secret_key = Zeroizing::new(secret_key);
     let suite = vrf_stateless_suite(suite).map_err(js_error)?;
-    let mut secret_key = secret_key;
     let mut proof = vec![0u8; pqhybridsign_abi::vrf_proof_len(suite).map_err(js_error)?];
 
     let result = pqhybridsign_abi::vrf_prove(suite, &secret_key, input, &mut OsRng, &mut proof);
-    secret_key.zeroize();
 
     let n = result.map_err(js_error)?;
     Ok(Uint8Array::from(&proof[..n]))
@@ -1842,12 +1788,11 @@ pub fn vrf_prove_deterministic(
     secret_key: Vec<u8>,
     input: &[u8],
 ) -> Result<Uint8Array, JsValue> {
+    let secret_key = Zeroizing::new(secret_key);
     let suite = vrf_stateless_suite(suite).map_err(js_error)?;
-    let mut secret_key = secret_key;
     let mut proof = vec![0u8; pqhybridsign_abi::vrf_proof_len(suite).map_err(js_error)?];
 
     let result = pqhybridsign_abi::vrf_prove_deterministic(suite, &secret_key, input, &mut proof);
-    secret_key.zeroize();
 
     let n = result.map_err(js_error)?;
     Ok(Uint8Array::from(&proof[..n]))
@@ -1985,13 +1930,11 @@ impl VrfKey {
 #[wasm_bindgen(js_name = deriveVrfStatelessKey)]
 pub fn derive_vrf_stateless_key(suite: &str, master: &[u8]) -> Result<JsValue, JsValue> {
     let suite = stateful_suite(suite).map_err(js_error)?;
-    let mut master: [u8; pqhybridsign_abi::MASTER_SEED_LEN] = fixed_bytes(master, "master")?;
+    let master: Zeroizing<[u8; pqhybridsign_abi::MASTER_SEED_LEN]> =
+        Zeroizing::new(fixed_bytes(master, "master")?);
     let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
-
-    let result = pqhybridsign_abi::VrfStatelessKey::derive(suite, &master, &mut pk);
-    master.zeroize();
-
-    let inner = result.map_err(js_error)?;
+    let inner =
+        pqhybridsign_abi::VrfStatelessKey::derive(suite, &master, &mut pk).map_err(js_error)?;
     let key = VrfKey { inner };
 
     let out = Object::new();
