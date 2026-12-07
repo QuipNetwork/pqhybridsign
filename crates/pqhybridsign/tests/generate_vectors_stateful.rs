@@ -98,7 +98,7 @@ fn leaf_msg(leaf: u32) -> Vec<u8> {
     format!("golden leaf {leaf}").into_bytes()
 }
 
-fn emit<S>(name: &str, master: [u8; 32])
+fn emit<S>(name: &str, root: [u8; 32])
 where
     S: StatefulSuite<Pq = ShrincsScheme>
         + StatefulHybridSignatureScheme<
@@ -107,7 +107,7 @@ where
             PublicKey = pqhybridsign::shrincs::PublicKey<S>,
         >,
 {
-    let (mut sk, pk) = keygen::<S>(&master, MAX_SIGNATURES).expect("keygen");
+    let (mut sk, pk) = keygen::<S>(&root, MAX_SIGNATURES).expect("keygen");
     let mut journal = MemoryJournal::adopted(sk.key_identity());
 
     let msg1 = leaf_msg(1);
@@ -156,7 +156,7 @@ where
         hex::encode(profile_id::PROFILE_ID)
     );
     println!("  \"max_signatures\": {MAX_SIGNATURES},");
-    println!("  \"master_seed_hex\": \"{}\",", hex::encode(master));
+    println!("  \"root_seed_hex\": \"{}\",", hex::encode(root));
     println!(
         "  \"stored_public_key_hex\": \"{}\",",
         hex::encode(&stored_public_key)

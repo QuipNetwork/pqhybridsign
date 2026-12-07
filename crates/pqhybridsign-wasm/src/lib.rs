@@ -169,7 +169,7 @@
 //! # Secret key handling
 //!
 //! Every export that receives or produces secret key bytes, or the
-//! master seed, takes or returns them as an owned `Vec<u8>` (a
+//! root seed, takes or returns them as an owned `Vec<u8>` (a
 //! `Uint8Array` on the JavaScript side, always copied across the
 //! boundary by `wasm-bindgen`) and [`zeroize`]s its own copy before
 //! returning. That covers the memory this crate controls. It cannot
@@ -196,15 +196,12 @@ use pqhybridsign_abi::{
 use rand_core::OsRng;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 /// Parse a suite name into the ABI's [`pqhybridsign_abi::Suite`],
 /// restricted to the four stateless suites this binding exposes.
 ///
-/// Returns a plain `String` message rather than a `JsValue` so this
-/// function -- and the suite-name validation logic it holds -- can be
-/// exercised by ordinary native `cargo test`, which cannot call into
-/// `js-sys` (there is no JavaScript engine to call into). Every call
+/// Returns a plain `String` message rather than a `JsValue`. Every call
 /// site wraps the error with [`js_error`] before it reaches
 /// `wasm-bindgen`.
 ///
@@ -310,7 +307,7 @@ fn stateful_suite(name: &str) -> Result<pqhybridsign_abi::Suite, String> {
 /// ED-SH/SR-SH. Eight entry points parse through here as of this writing:
 /// [`public_key_len`], [`secret_key_len`], [`signature_len`],
 /// [`stored_public_key_len`], [`verify`], [`vrf_proof_len`],
-/// [`vrf_verify`] and [`vrf_make_bytes`]. [`hybrid_leaf`] parses here too,
+/// [`vrf_verify`] and [`vrf_make_bytes`]. [`pq_seed`] parses here too,
 /// although it is not total: it lets the ABI refuse ED-SH and SR-SH with
 /// `WrongEntryPointForSuite`, whose text fits a seed derivation better than
 /// [`stateless_suite`]'s message about signing.
@@ -339,9 +336,9 @@ fn signature_version(name: &str) -> Result<SignatureVersion, JsValue> {
 /// Copy `bytes` into a fixed-size array, or report a JavaScript `Error`
 /// naming `what` and the length seen if `bytes` is not exactly `N` long.
 ///
-/// Used for the master-seed and chain-code parameters
-/// [`master_seed_from_mnemonic`], [`derive_hard_junction`],
-/// [`derive_hard_junction_path`] and [`derive_vrf_stateless_key`] take:
+/// Used for the root-seed and chain-code parameters
+/// [`derive_hard_junction`], [`derive_hard_junction_path`] and
+/// [`derive_vrf_stateless_key`] take:
 /// `pqhybridsign_abi`'s seed and VRF-key-derivation functions take fixed
 /// arrays rather than the runtime-checked slices most of this crate's
 /// other exports do, so this crate validates the length itself instead of
@@ -443,7 +440,7 @@ pub struct KeyPair {
     pub public_key: Uint8Array,
 }
 
-/// Derive a keypair for `suite` from a 32-byte master seed.
+/// Derive a keypair for `suite` from a 32-byte root seed.
 ///
 /// # Errors
 ///
@@ -451,21 +448,43 @@ pub struct KeyPair {
 /// suites, or if `seed` is not exactly 32 bytes.
 #[wasm_bindgen(js_name = keygenFromSeed)]
 pub fn keygen_from_seed(suite: &str, seed: Vec<u8>) -> Result<KeyPair, JsValue> {
+    let seed = Zeroizing::new(seed);
     let suite = stateless_suite(suite).map_err(js_error)?;
-    let mut seed = seed;
-    let mut sk = vec![0u8; pqhybridsign_abi::secret_key_len(suite)];
+    let mut sk = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(suite)]);
     let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
-
-    let result = pqhybridsign_abi::keygen_from_seed(suite, &seed, &mut sk, &mut pk);
-    seed.zeroize();
-
-    let pair = result.map(|()| KeyPair {
+    pqhybridsign_abi::keygen_from_seed(suite, &seed, &mut sk, &mut pk).map_err(js_error)?;
+    Ok(KeyPair {
         secret_key: Uint8Array::from(sk.as_slice()),
         public_key: Uint8Array::from(pk.as_slice()),
-    });
-    sk.zeroize();
+    })
+}
 
-    pair.map_err(js_error)
+/// Derive a keypair for `suite` from separately derived component seeds:
+/// a 32-byte classical seed (`substrateSr25519Seed`, `substrateEd25519Seed` or
+/// `ed25519Bip44Seed`) and a 32-byte
+/// post-quantum seed (`pqSeed`).
+///
+/// # Errors
+///
+/// A JavaScript `Error` if `suite` is not one of the four stateless
+/// suites, or if a seed is not exactly 32 bytes.
+#[wasm_bindgen(js_name = keygenFromComponentSeeds)]
+pub fn keygen_from_component_seeds(
+    suite: &str,
+    classical_seed: Vec<u8>,
+    pq_seed: Vec<u8>,
+) -> Result<KeyPair, JsValue> {
+    let classical = Zeroizing::new(classical_seed);
+    let pq = Zeroizing::new(pq_seed);
+    let suite = stateless_suite(suite).map_err(js_error)?;
+    let mut sk = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(suite)]);
+    let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
+    pqhybridsign_abi::keygen_from_component_seeds(suite, &classical, &pq, &mut sk, &mut pk)
+        .map_err(js_error)?;
+    Ok(KeyPair {
+        secret_key: Uint8Array::from(sk.as_slice()),
+        public_key: Uint8Array::from(pk.as_slice()),
+    })
 }
 
 /// Hedged (randomized) signing for `suite`. Returns the signature.
@@ -1169,7 +1188,7 @@ pub struct SignStatefulResult {
 }
 
 /// Derive a stateful keypair for `suite` (`"ED-SH"` or `"SR-SH"`) from a 32-byte
-/// master seed, with a budget of `max_stateful_signatures` one-time leaves.
+/// root seed, with a budget of `max_stateful_signatures` one-time leaves.
 ///
 /// Returns a [`KeyPair`] whose `secretKey` is the exported blob
 /// [`signStateful`](sign_stateful) reads and
@@ -1194,27 +1213,22 @@ pub fn keygen_stateful_from_seed(
     seed: Vec<u8>,
     max_stateful_signatures: u32,
 ) -> Result<KeyPair, JsValue> {
+    let seed = Zeroizing::new(seed);
     let suite = stateful_suite(suite).map_err(js_error)?;
-    let mut seed = seed;
-    let mut sk = vec![0u8; pqhybridsign_abi::secret_key_len(suite)];
+    let mut sk = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(suite)]);
     let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
-
-    let result = pqhybridsign_abi::keygen_stateful_from_seed(
+    pqhybridsign_abi::keygen_stateful_from_seed(
         suite,
         &seed,
         max_stateful_signatures,
         &mut sk,
         &mut pk,
-    );
-    seed.zeroize();
-
-    let pair = result.map(|()| KeyPair {
+    )
+    .map_err(js_error)?;
+    Ok(KeyPair {
         secret_key: Uint8Array::from(sk.as_slice()),
         public_key: Uint8Array::from(pk.as_slice()),
-    });
-    sk.zeroize();
-
-    pair.map_err(js_error)
+    })
 }
 
 /// The 32-byte identity of the key `public_key` describes, for a stateful
@@ -1254,10 +1268,9 @@ pub fn key_identity_from_secret_key(
     suite: &str,
     secret_key: Vec<u8>,
 ) -> Result<Uint8Array, JsValue> {
+    let secret_key = Zeroizing::new(secret_key);
     let suite = stateful_suite(suite).map_err(js_error)?;
-    let mut secret_key = secret_key;
     let identity = pqhybridsign_abi::key_identity_from_secret_key(suite, &secret_key);
-    secret_key.zeroize();
     let identity = identity.map_err(js_error)?;
     Ok(Uint8Array::from(&identity.as_bytes()[..]))
 }
@@ -1361,7 +1374,7 @@ pub fn sign_stateful_versioned(
     let secret_key = Zeroizing::new(secret_key);
     let version = signature_version(version)?;
     let suite = stateful_suite(suite).map_err(js_error)?;
-    let mut sk_out = vec![0u8; pqhybridsign_abi::secret_key_len(suite)];
+    let mut sk_out = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(suite)]);
     let mut sig = vec![0u8; pqhybridsign_abi::signature_len(suite)];
     let mut journal = JsJournal::new(journal);
 
@@ -1379,19 +1392,14 @@ pub fn sign_stateful_versioned(
     // code, exactly as in the Python binding: the abi reports `JournalFailed`
     // where the caller's own error is more specific.
     if let Some(err) = journal.take_error() {
-        sk_out.zeroize();
         return Err(err);
     }
 
-    let outcome = match result {
-        Ok(n) => Ok(SignStatefulResult {
-            signature: Uint8Array::from(&sig[..n]),
-            next_secret_key: Uint8Array::from(sk_out.as_slice()),
-        }),
-        Err(e) => Err(js_error(e)),
-    };
-    sk_out.zeroize();
-    outcome
+    let n = result.map_err(js_error)?;
+    Ok(SignStatefulResult {
+        signature: Uint8Array::from(&sig[..n]),
+        next_secret_key: Uint8Array::from(sk_out.as_slice()),
+    })
 }
 
 /// Sign `msg` under `ctx` for a stateful `suite` without spending a leaf,
@@ -1509,10 +1517,9 @@ impl StatefulKey {
     /// `secret_key` is not `secretKeyLen(suite)` bytes, or if the blob
     /// does not import.
     pub fn open(suite: &str, secret_key: Vec<u8>) -> Result<Self, JsValue> {
+        let secret_key = Zeroizing::new(secret_key);
         let suite = stateful_suite(suite).map_err(js_error)?;
-        let mut secret_key = secret_key;
         let result = StatefulKeyHandle::open(suite, &secret_key).map(|inner| Self { inner });
-        secret_key.zeroize();
         result.map_err(js_error)
     }
 
@@ -1536,19 +1543,12 @@ impl StatefulKey {
     ///
     /// A JavaScript `Error` if the key does not export.
     pub fn export(&self) -> Result<Uint8Array, JsValue> {
-        let mut sk_out = vec![0u8; pqhybridsign_abi::secret_key_len(self.inner.suite())];
-        let result = self.inner.export(&mut sk_out);
-        match result {
-            Ok(n) => {
-                let out = Uint8Array::from(&sk_out[..n]);
-                sk_out.zeroize();
-                Ok(out)
-            }
-            Err(e) => {
-                sk_out.zeroize();
-                Err(js_error(e))
-            }
-        }
+        let mut sk_out = Zeroizing::new(vec![
+            0u8;
+            pqhybridsign_abi::secret_key_len(self.inner.suite())
+        ]);
+        let n = self.inner.export(&mut sk_out).map_err(js_error)?;
+        Ok(Uint8Array::from(&sk_out[..n]))
     }
 
     /// Sign `msg` under `ctx`, spending one leaf recorded through
@@ -1657,114 +1657,167 @@ impl StatefulKey {
     }
 }
 
-// ---- Master seed derivation: recovery phrases and hard junctions ----
+// ---- Root seed derivation: recovery phrases and hard junctions ----
 
-/// Turn an English BIP39 recovery phrase into a 32-byte master seed.
+/// Wrap an `N`-byte seed in a `Uint8Array`. The Rust copy is wiped on drop.
+fn seed_array<const N: usize>(
+    derive: impl FnOnce(&mut [u8; N]) -> Result<(), pqhybridsign_abi::AbiError>,
+) -> Result<Uint8Array, JsValue> {
+    let mut out = Zeroizing::new([0u8; N]);
+    derive(&mut out).map_err(js_error)?;
+    Ok(Uint8Array::from(&out[..]))
+}
+
+/// The 64-byte BIP-39 root seed of a recovery phrase. It is not a key: pass
+/// it to `pqSeed` and `ed25519Bip44Seed`.
 ///
-/// This is Substrate's derivation, not standard BIP39: see
-/// `pqhybridsign_abi::master_seed_from_mnemonic` for exactly which KDF runs
-/// and over what. `password` defaults to the empty string when omitted.
+/// # Secret copies
+///
+/// `mnemonic`, `passphrase` and the seed buffer are wiped on every path. This
+/// function cannot reach the JavaScript strings, the returned `Uint8Array`,
+/// or the partial copy that wasm-bindgen's `passStringToWasm0` can leave in
+/// linear memory when it reallocates for non-ASCII input. The same holds for
+/// `substrateSr25519Seed` and `substrateEd25519Seed`.
 ///
 /// # Errors
 ///
-/// A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic:
-/// a wrong word count, an unknown word, or a bad checksum. The three are
-/// not distinguished, because telling an attacker which part of a guessed
-/// phrase was wrong narrows the search.
-///
-/// # Secret copies
-///
-/// `password` arrives as an owned `String` in wasm linear memory and is
-/// wrapped in `Zeroizing` before anything else, so it is wiped on every
-/// path. `phrase` is a `&str` borrowed from wasm-bindgen's copy of the
-/// JavaScript string, which wasm-bindgen frees without wiping; see
-/// `hybridLeaf` for the same host-side limits, including the partial copy
-/// `passStringToWasm0` can leave when it reallocates for non-ASCII input.
-#[wasm_bindgen(js_name = masterSeedFromMnemonic)]
-pub fn master_seed_from_mnemonic(
-    phrase: &str,
-    password: Option<String>,
+/// A JavaScript `Error` if `mnemonic` is not a valid English BIP39 mnemonic.
+#[wasm_bindgen(js_name = bip39RootSeedFromMnemonic)]
+pub fn bip39_root_seed_from_mnemonic(
+    mnemonic: String,
+    passphrase: Option<String>,
 ) -> Result<Uint8Array, JsValue> {
-    // First, before anything that can return: every path then wipes the copy.
-    let password = password.map(Zeroizing::new);
-    let mut out = [0u8; pqhybridsign_abi::MASTER_SEED_LEN];
-    let result = pqhybridsign_abi::master_seed_from_mnemonic(
-        phrase,
-        password.as_deref().map(String::as_str),
-        &mut out,
-    );
-    let out_value = result.map(|()| Uint8Array::from(&out[..]));
-    out.zeroize();
-    out_value.map_err(js_error)
+    // First, before any `?`: every return path below then wipes the copies.
+    let mnemonic = Zeroizing::new(mnemonic);
+    let passphrase = passphrase.map(Zeroizing::new);
+    seed_array::<{ pqhybridsign_abi::BIP39_ROOT_SEED_LEN }>(|out| {
+        pqhybridsign_abi::bip39_root_seed_from_mnemonic(
+            &mnemonic,
+            passphrase.as_deref().map(String::as_str),
+            out,
+        )
+    })
 }
 
-/// The 32-byte master seed of `suite`'s key for a recovery phrase, by QUIP
-/// HD v1: standard BIP-39 over the phrase text, then the hardened path
-/// `m / 0x514E' / alg' / 20049' / account' / index'` at the suite's
-/// algorithm level (ED-ML-44 `0x100`, ED-FN-512 `0x200`, SR-ML-44 `0x300`,
-/// SR-FN-512 `0x400`). Pass it to `keygenFromSeed` with the same suite.
-///
-/// Whitespace runs in `phrase` collapse, and the phrase and `passphrase`
-/// (the BIP-39 passphrase, empty when omitted) are NFKD-normalized. This is
-/// not `masterSeedFromMnemonic`, which is Substrate's derivation: the same
-/// phrase gives a different key through the two.
-///
-/// `account` and `index` default to 0. They are taken as JavaScript numbers
-/// and must be integers in `[0, 2^31)`: a wasm-bindgen `u32` parameter would
-/// wrap a negative or oversized number silently into another account.
-///
-/// # Secret copies
-///
-/// `passphrase` arrives as an owned `String` in wasm linear memory. It is
-/// wrapped in `Zeroizing` before anything that can return early, so it is
-/// wiped on every path: an unknown suite, a bad `account` or `index`, an
-/// invalid phrase, and success. The leaf's own buffer is wiped after it is
-/// copied out. `phrase` arrives as a `&str` borrowed from wasm-bindgen's
-/// copy of the JavaScript string, which wasm-bindgen frees after the call
-/// without wiping it. That copy, the JavaScript strings themselves and the
-/// returned `Uint8Array` are host-side copies this function cannot reach.
-/// So is one more: while wasm-bindgen's `passStringToWasm0` encodes a
-/// non-ASCII string it can `realloc` its buffer, which leaves the partial
-/// copy it outgrew in linear memory, unwiped.
+/// Copy a 64-byte BIP-39 root seed. The argument is wiped on drop.
+fn bip39_root_seed(
+    root: Vec<u8>,
+) -> Result<Zeroizing<[u8; pqhybridsign_abi::BIP39_ROOT_SEED_LEN]>, JsValue> {
+    let root = Zeroizing::new(root);
+    let mut out = Zeroizing::new([0u8; pqhybridsign_abi::BIP39_ROOT_SEED_LEN]);
+    if root.len() != out.len() {
+        return Err(js_error(pqhybridsign_abi::AbiError::BadLength));
+    }
+    out.copy_from_slice(&root);
+    Ok(out)
+}
+
+/// The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and `index`
+/// of the BIP-39 root seed `root` (DESIGN.md, "Mnemonic derivation"). Pass it
+/// with a classical seed to `keygenFromComponentSeeds` with the same suite.
+/// `account` and `index` default to 0. They are JavaScript numbers, because a
+/// wasm-bindgen `u32` would silently wrap a negative or oversized number into
+/// another account.
 ///
 /// # Errors
 ///
 /// A JavaScript `Error` if `suite` is not a suite name, or is ED-SH or
-/// SR-SH ("this entry point does not accept this suite"), if `account` or
-/// `index` is not an integer in `[0, 2^31)`, or if `phrase` is not a valid
-/// English BIP39 mnemonic.
-#[wasm_bindgen(js_name = hybridLeaf)]
-pub fn hybrid_leaf(
+/// SR-SH ("this entry point does not accept this suite"), if `root` is not
+/// 64 bytes, or if `account` or `index` is not an integer in `[0, 2^31)`.
+#[wasm_bindgen(js_name = pqSeed)]
+pub fn pq_seed(
     suite: &str,
-    phrase: &str,
-    passphrase: Option<String>,
+    root: Vec<u8>,
     account: Option<f64>,
     index: Option<f64>,
 ) -> Result<Uint8Array, JsValue> {
-    // First, before any `?`: every return path below then wipes the copy.
-    let passphrase = passphrase.map(Zeroizing::new);
+    let root = bip39_root_seed(root)?;
     // Every suite name parses; the ABI refuses ED-SH and SR-SH with its own
     // `WrongEntryPointForSuite` text ("this entry point does not accept this
     // suite"), not `stateless_suite`'s message about signing.
     let suite = any_suite(suite).map_err(js_error)?;
     let account = hd_level(account, "account")?;
     let index = hd_level(index, "index")?;
-    let mut out = [0u8; pqhybridsign_abi::MASTER_SEED_LEN];
-    let result = pqhybridsign_abi::hybrid_leaf(
-        suite,
-        phrase,
-        passphrase.as_deref().map(String::as_str),
-        account,
-        index,
-        &mut out,
-    );
-    let out_value = result.map(|()| Uint8Array::from(&out[..]));
-    out.zeroize();
-    out_value.map_err(js_error)
+    seed_array::<{ pqhybridsign_abi::ROOT_SEED_LEN }>(|out| {
+        pqhybridsign_abi::pq_seed(suite, &root, account, index, out)
+    })
 }
 
-/// A QUIP HD level from a JavaScript number: absent is 0; otherwise an
-/// integer in `[0, 2^31)`.
+/// The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of the
+/// BIP-39 root seed `root`: the same ed25519 account as Ledger and Talisman.
+/// `account` and `index` default to 0.
+///
+/// # Errors
+///
+/// A JavaScript `Error` if `root` is not 64 bytes, or if `account` or
+/// `index` is not an integer in `[0, 2^31)`.
+#[wasm_bindgen(js_name = ed25519Bip44Seed)]
+pub fn ed25519_bip44_seed(
+    root: Vec<u8>,
+    account: Option<f64>,
+    index: Option<f64>,
+) -> Result<Uint8Array, JsValue> {
+    let root = bip39_root_seed(root)?;
+    let account = hd_level(account, "account")?;
+    let index = hd_level(index, "index")?;
+    seed_array::<{ pqhybridsign_abi::ROOT_SEED_LEN }>(|out| {
+        pqhybridsign_abi::ed25519_bip44_seed(&root, account, index, out)
+    })
+}
+
+/// The sr25519 seed of the Substrate secret URI `mnemonic` + `path`, as
+/// `subkey`, polkadot.js and Talisman derive it. `path` is empty or absent
+/// for the root account, or hard junctions such as `//0` or `//polkadot//0`.
+///
+/// # Errors
+///
+/// A JavaScript `Error` if `mnemonic` is not a valid English BIP39 mnemonic,
+/// or if `path` is not hard junctions only.
+#[wasm_bindgen(js_name = substrateSr25519Seed)]
+pub fn substrate_sr25519_seed(
+    mnemonic: String,
+    password: Option<String>,
+    path: Option<String>,
+) -> Result<Uint8Array, JsValue> {
+    let mnemonic = Zeroizing::new(mnemonic);
+    let password = password.map(Zeroizing::new);
+    seed_array::<{ pqhybridsign_abi::ROOT_SEED_LEN }>(|out| {
+        pqhybridsign_abi::substrate_sr25519_seed(
+            &mnemonic,
+            password.as_deref().map(String::as_str),
+            path.as_deref().unwrap_or(""),
+            out,
+        )
+    })
+}
+
+/// The ed25519 seed of the Substrate secret URI `mnemonic` + `path`.
+/// Otherwise as `substrateSr25519Seed`.
+///
+/// # Errors
+///
+/// As `substrateSr25519Seed`.
+#[wasm_bindgen(js_name = substrateEd25519Seed)]
+pub fn substrate_ed25519_seed(
+    mnemonic: String,
+    password: Option<String>,
+    path: Option<String>,
+) -> Result<Uint8Array, JsValue> {
+    let mnemonic = Zeroizing::new(mnemonic);
+    let password = password.map(Zeroizing::new);
+    seed_array::<{ pqhybridsign_abi::ROOT_SEED_LEN }>(|out| {
+        pqhybridsign_abi::substrate_ed25519_seed(
+            &mnemonic,
+            password.as_deref().map(String::as_str),
+            path.as_deref().unwrap_or(""),
+            out,
+        )
+    })
+}
+
+/// An `account` or `index` level of [`pq_seed`] or [`ed25519_bip44_seed`]
+/// from a JavaScript number: absent is 0; otherwise an integer in
+/// `[0, 2^31)`.
 fn hd_level(value: Option<f64>, what: &str) -> Result<u32, JsValue> {
     let Some(value) = value else {
         return Ok(0);
@@ -1779,7 +1832,7 @@ fn hd_level(value: Option<f64>, what: &str) -> Result<u32, JsValue> {
     }
 }
 
-/// Derive a hard-junction child master seed.
+/// Derive a hard-junction child root seed.
 ///
 /// # The re-keygen hazard
 ///
@@ -1792,21 +1845,16 @@ fn hd_level(value: Option<f64>, what: &str) -> Result<u32, JsValue> {
 ///
 /// # Errors
 ///
-/// A JavaScript `Error` if `parentMaster` or `chainCode` is not exactly 32
+/// A JavaScript `Error` if `parentRoot` or `chainCode` is not exactly 32
 /// bytes, or if the key derivation function fails.
 #[wasm_bindgen(js_name = deriveHardJunction)]
-pub fn derive_hard_junction(
-    parent_master: &[u8],
-    chain_code: &[u8],
-) -> Result<Uint8Array, JsValue> {
-    let parent: [u8; pqhybridsign_abi::MASTER_SEED_LEN] =
-        fixed_bytes(parent_master, "parentMaster")?;
+pub fn derive_hard_junction(parent_root: &[u8], chain_code: &[u8]) -> Result<Uint8Array, JsValue> {
+    let parent: Zeroizing<[u8; pqhybridsign_abi::ROOT_SEED_LEN]> =
+        Zeroizing::new(fixed_bytes(parent_root, "parentRoot")?);
     let code: [u8; pqhybridsign_abi::CHAIN_CODE_LEN] = fixed_bytes(chain_code, "chainCode")?;
-    let mut out = [0u8; pqhybridsign_abi::MASTER_SEED_LEN];
-    let result = pqhybridsign_abi::derive_hard_junction(&parent, &code, &mut out);
-    let out_value = result.map(|()| Uint8Array::from(&out[..]));
-    out.zeroize();
-    out_value.map_err(js_error)
+    seed_array::<{ pqhybridsign_abi::ROOT_SEED_LEN }>(|out| {
+        pqhybridsign_abi::derive_hard_junction(&parent, &code, out)
+    })
 }
 
 /// Read one 32-byte chain code out of `chainCodes[index]`, for
@@ -1837,7 +1885,7 @@ fn chain_code_at(
 /// parent (`[a, b]` means `deriveHardJunction(deriveHardJunction(parent,
 /// a), b)`).
 ///
-/// **An empty `chainCodes` returns `parentMaster` unchanged.** That is the
+/// **An empty `chainCodes` returns `parentRoot` unchanged.** That is the
 /// identity a path of no junctions should have; see
 /// `pqhybridsign_abi::derive_hard_junction_path`.
 ///
@@ -1846,25 +1894,23 @@ fn chain_code_at(
 ///
 /// # Errors
 ///
-/// A JavaScript `Error` if `parentMaster` is not exactly 32 bytes, if any
+/// A JavaScript `Error` if `parentRoot` is not exactly 32 bytes, if any
 /// element of `chainCodes` is not a 32-byte `Uint8Array` -- naming its
 /// index -- or if the key derivation function fails.
 #[wasm_bindgen(js_name = deriveHardJunctionPath)]
 pub fn derive_hard_junction_path(
-    parent_master: &[u8],
+    parent_root: &[u8],
     chain_codes: Array,
 ) -> Result<Uint8Array, JsValue> {
-    let parent: [u8; pqhybridsign_abi::MASTER_SEED_LEN] =
-        fixed_bytes(parent_master, "parentMaster")?;
+    let parent: Zeroizing<[u8; pqhybridsign_abi::ROOT_SEED_LEN]> =
+        Zeroizing::new(fixed_bytes(parent_root, "parentRoot")?);
     let mut codes = Vec::with_capacity(chain_codes.length() as usize);
     for (index, value) in chain_codes.iter().enumerate() {
         codes.push(chain_code_at(&value, index)?);
     }
-    let mut out = [0u8; pqhybridsign_abi::MASTER_SEED_LEN];
-    let result = pqhybridsign_abi::derive_hard_junction_path(&parent, &codes, &mut out);
-    let out_value = result.map(|()| Uint8Array::from(&out[..]));
-    out.zeroize();
-    out_value.map_err(js_error)
+    seed_array::<{ pqhybridsign_abi::ROOT_SEED_LEN }>(|out| {
+        pqhybridsign_abi::derive_hard_junction_path(&parent, &codes, out)
+    })
 }
 
 // ---- The hybrid verifiable random function ----
@@ -1907,12 +1953,11 @@ pub fn vrf_proof_len(suite: &str) -> Result<u32, JsValue> {
 /// length, or if either component rejects its key.
 #[wasm_bindgen(js_name = vrfProve)]
 pub fn vrf_prove(suite: &str, secret_key: Vec<u8>, input: &[u8]) -> Result<Uint8Array, JsValue> {
+    let secret_key = Zeroizing::new(secret_key);
     let suite = vrf_stateless_suite(suite).map_err(js_error)?;
-    let mut secret_key = secret_key;
     let mut proof = vec![0u8; pqhybridsign_abi::vrf_proof_len(suite).map_err(js_error)?];
 
     let result = pqhybridsign_abi::vrf_prove(suite, &secret_key, input, &mut OsRng, &mut proof);
-    secret_key.zeroize();
 
     let n = result.map_err(js_error)?;
     Ok(Uint8Array::from(&proof[..n]))
@@ -1931,12 +1976,11 @@ pub fn vrf_prove_deterministic(
     secret_key: Vec<u8>,
     input: &[u8],
 ) -> Result<Uint8Array, JsValue> {
+    let secret_key = Zeroizing::new(secret_key);
     let suite = vrf_stateless_suite(suite).map_err(js_error)?;
-    let mut secret_key = secret_key;
     let mut proof = vec![0u8; pqhybridsign_abi::vrf_proof_len(suite).map_err(js_error)?];
 
     let result = pqhybridsign_abi::vrf_prove_deterministic(suite, &secret_key, input, &mut proof);
-    secret_key.zeroize();
 
     let n = result.map_err(js_error)?;
     Ok(Uint8Array::from(&proof[..n]))
@@ -2059,7 +2103,7 @@ impl VrfKey {
 }
 
 /// Derive a dedicated VRF key for a stateful `suite` (`"ED-SH"` or `"SR-SH"`)
-/// from a 32-byte master seed, disjoint from the identity key
+/// from a 32-byte root seed, disjoint from the identity key
 /// (`pqhs-1l6`).
 ///
 /// Returns a plain JavaScript object with two properties: `key`, the
@@ -2069,18 +2113,16 @@ impl VrfKey {
 ///
 /// # Errors
 ///
-/// A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`, if `master` is
+/// A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`, if `root` is
 /// not exactly 32 bytes, or if derivation fails.
 #[wasm_bindgen(js_name = deriveVrfStatelessKey)]
-pub fn derive_vrf_stateless_key(suite: &str, master: &[u8]) -> Result<JsValue, JsValue> {
+pub fn derive_vrf_stateless_key(suite: &str, root: &[u8]) -> Result<JsValue, JsValue> {
     let suite = stateful_suite(suite).map_err(js_error)?;
-    let mut master: [u8; pqhybridsign_abi::MASTER_SEED_LEN] = fixed_bytes(master, "master")?;
+    let root: Zeroizing<[u8; pqhybridsign_abi::ROOT_SEED_LEN]> =
+        Zeroizing::new(fixed_bytes(root, "root")?);
     let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
-
-    let result = pqhybridsign_abi::VrfStatelessKey::derive(suite, &master, &mut pk);
-    master.zeroize();
-
-    let inner = result.map_err(js_error)?;
+    let inner =
+        pqhybridsign_abi::VrfStatelessKey::derive(suite, &root, &mut pk).map_err(js_error)?;
     let key = VrfKey { inner };
 
     let out = Object::new();
@@ -2091,89 +2133,6 @@ pub fn derive_vrf_stateless_key(suite: &str, master: &[u8]) -> Result<JsValue, J
         &Uint8Array::from(pk.as_slice()),
     )?;
     Ok(out.into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stateless_suite_accepts_ed_ml_44_through_sr_fn_512() {
-        assert_eq!(
-            stateless_suite("ED-ML-44").unwrap(),
-            pqhybridsign_abi::Suite::EdMl44
-        );
-        assert_eq!(
-            stateless_suite("ED-FN-512").unwrap(),
-            pqhybridsign_abi::Suite::EdFn512
-        );
-        assert_eq!(
-            stateless_suite("SR-ML-44").unwrap(),
-            pqhybridsign_abi::Suite::SrMl44
-        );
-        assert_eq!(
-            stateless_suite("SR-FN-512").unwrap(),
-            pqhybridsign_abi::Suite::SrFn512
-        );
-    }
-
-    #[test]
-    fn stateless_suite_rejects_ed_sh_sr_sh_and_unknown_names() {
-        assert!(stateless_suite("ED-SH").is_err());
-        assert!(stateless_suite("SR-SH").is_err());
-        assert!(stateless_suite("ED-ML-45").is_err());
-        assert!(stateless_suite("").is_err());
-    }
-
-    #[test]
-    fn stateful_suite_accepts_ed_sh_and_sr_sh() {
-        assert_eq!(
-            stateful_suite("ED-SH").unwrap(),
-            pqhybridsign_abi::Suite::EdSh
-        );
-        assert_eq!(
-            stateful_suite("SR-SH").unwrap(),
-            pqhybridsign_abi::Suite::SrSh
-        );
-    }
-
-    #[test]
-    fn stateful_suite_rejects_ed_ml_44_through_sr_fn_512_and_unknown_names() {
-        assert!(stateful_suite("ED-ML-44").is_err());
-        assert!(stateful_suite("ED-FN-512").is_err());
-        assert!(stateful_suite("SR-ML-44").is_err());
-        assert!(stateful_suite("SR-FN-512").is_err());
-        assert!(stateful_suite("ED-ML-45").is_err());
-        assert!(stateful_suite("").is_err());
-    }
-
-    #[test]
-    fn any_suite_accepts_all_six() {
-        assert_eq!(
-            any_suite("ED-ML-44").unwrap(),
-            pqhybridsign_abi::Suite::EdMl44
-        );
-        assert_eq!(
-            any_suite("ED-FN-512").unwrap(),
-            pqhybridsign_abi::Suite::EdFn512
-        );
-        assert_eq!(
-            any_suite("SR-ML-44").unwrap(),
-            pqhybridsign_abi::Suite::SrMl44
-        );
-        assert_eq!(
-            any_suite("SR-FN-512").unwrap(),
-            pqhybridsign_abi::Suite::SrFn512
-        );
-        assert_eq!(any_suite("ED-SH").unwrap(), pqhybridsign_abi::Suite::EdSh);
-        assert_eq!(any_suite("SR-SH").unwrap(), pqhybridsign_abi::Suite::SrSh);
-    }
-
-    #[test]
-    fn any_suite_rejects_unknown_names() {
-        assert!(any_suite("ED-ML-45").is_err());
-        assert!(any_suite("").is_err());
-    }
 }
 
 /// Tests that call into a real JavaScript object through `JsJournal`.

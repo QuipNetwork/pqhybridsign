@@ -38,7 +38,7 @@ hybrid_suite! {
 }
 
 hybrid_suite! {
-    /// A second suite, to show one master seed gives independent keys.
+    /// A second suite, to show one root seed gives independent keys.
     HashSrMl44,
     classical = HashClassicalSr as "sr25519",
     pq = HashPq as "mldsa44",
@@ -116,27 +116,19 @@ fn hedged_signatures_verify() {
 }
 
 #[test]
-fn a_flipped_byte_in_the_classical_half_fails() {
+fn a_flipped_byte_anywhere_in_either_half_fails() {
     let (pk, sig) = signed(b"hello", b"");
-    for i in 0..HashEdMl44::SPLIT {
+    for i in 0..HashEdMl44::SIGNATURE_LEN {
+        let half = if i < HashEdMl44::SPLIT {
+            "classical"
+        } else {
+            "post-quantum"
+        };
         let mut bad = sig.clone();
         bad[i] ^= 1;
         assert!(
             !verify::<HashEdMl44>(&pk, b"hello", b"", &bad),
-            "classical byte {i} was not covered"
-        );
-    }
-}
-
-#[test]
-fn a_flipped_byte_in_the_post_quantum_half_fails() {
-    let (pk, sig) = signed(b"hello", b"");
-    for i in HashEdMl44::SPLIT..HashEdMl44::SIGNATURE_LEN {
-        let mut bad = sig.clone();
-        bad[i] ^= 1;
-        assert!(
-            !verify::<HashEdMl44>(&pk, b"hello", b"", &bad),
-            "post-quantum byte {i} was not covered"
+            "{half} byte {i} was not covered"
         );
     }
 }
@@ -227,7 +219,7 @@ fn without_alloc_an_oversized_message_reports_the_ceiling() {
 }
 
 #[test]
-fn two_suites_from_one_master_seed_have_independent_keys() {
+fn two_suites_from_one_root_seed_have_independent_keys() {
     let mut sk1 = vec![0u8; HashEdMl44::SECRET_KEY_LEN];
     let mut pk1 = vec![0u8; HashEdMl44::PUBLIC_KEY_LEN];
     keypair_from_seed::<HashEdMl44>(&[7u8; 32], &mut sk1, &mut pk1).expect("ed_ml44");

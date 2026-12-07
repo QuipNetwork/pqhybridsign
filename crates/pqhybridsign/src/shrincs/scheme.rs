@@ -34,7 +34,7 @@ use hashsigs_rs::shrincs::{
     Keys, PublicKey as ShrincsBundlePublicKey, ShrincsSigner, ShrincsVerifier,
 };
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::shrincs::{action, bundle};
 
@@ -227,9 +227,8 @@ impl PqStatefulScheme for ShrincsScheme {
         }
         // `keys()` is what makes a wiped key export as an error rather than
         // as zeros.
-        let mut blob = sk.keys()?.to_bytes();
-        out.copy_from_slice(&blob);
-        blob.zeroize();
+        let blob = Zeroizing::new(sk.keys()?.to_bytes());
+        out.copy_from_slice(&*blob);
         Ok(())
     }
 

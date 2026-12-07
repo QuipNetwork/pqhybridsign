@@ -130,7 +130,7 @@ struct Vector {
     profile_name: String,
     profile_id_hex: String,
     max_signatures: u32,
-    master_seed_hex: String,
+    root_seed_hex: String,
     stored_public_key_hex: String,
     ctx_hex: String,
     filler_msg_hex: String,
@@ -182,11 +182,11 @@ where
         v.suite
     );
 
-    let master: [u8; 32] = hex::decode(&v.master_seed_hex)
+    let root: [u8; 32] = hex::decode(&v.root_seed_hex)
         .expect("seed")
         .try_into()
         .expect("32 bytes");
-    let (mut sk, pk) = keygen::<S>(&master, v.max_signatures).expect("keygen");
+    let (mut sk, pk) = keygen::<S>(&root, v.max_signatures).expect("keygen");
 
     // Stored form: classical public key || SHRINCS 32-byte commitment
     // (`StatefulSuite::STORED_PUBLIC_KEY_LEN` == 64), not the larger verify
@@ -278,16 +278,15 @@ where
     );
 }
 
-#[test]
-fn ed_sh_matches_the_golden_vector() {
-    let v: Vector = serde_json::from_str(include_str!("vectors/h5.json")).expect("parse");
-    assert_eq!(v.suite, "ED-SH");
-    check::<EdSh>(&v);
+/// Parse a checked-in vector and confirm it names `suite`.
+fn vector(json: &str, suite: &str) -> Vector {
+    let v: Vector = serde_json::from_str(json).expect("parse");
+    assert_eq!(v.suite, suite);
+    v
 }
 
 #[test]
-fn sr_sh_matches_the_golden_vector() {
-    let v: Vector = serde_json::from_str(include_str!("vectors/h6.json")).expect("parse");
-    assert_eq!(v.suite, "SR-SH");
-    check::<SrSh>(&v);
+fn stateful_suites_match_their_golden_vectors() {
+    check::<EdSh>(&vector(include_str!("vectors/h5.json"), "ED-SH"));
+    check::<SrSh>(&vector(include_str!("vectors/h6.json"), "SR-SH"));
 }

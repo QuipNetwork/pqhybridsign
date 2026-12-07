@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! An imported stateful secret key, held across signing calls.
 
-use zeroize::Zeroize;
-
 use pqhybridsign::budget::StatelessBudgetStore;
 use pqhybridsign::shrincs::{EdSh, SrSh};
 use pqhybridsign::stateful::{KeyIdentity, LeafJournal, StatefulHybridSignatureScheme};
@@ -144,14 +142,9 @@ fn export_checked<S: StatefulSuite>(
     if sk_out.len() != SecretKey::<S>::exported_len() {
         return Err(AbiError::BadLength);
     }
-    // The temporary is wiped rather than dropped: it is a full plaintext
-    // copy of the composite secret key carrying the leaf counter, so one
-    // recovered from freed heap is a usable signer, not a fragment.
-    let mut exported = sk.export()?;
+    let exported = sk.export()?;
     sk_out.copy_from_slice(&exported);
-    let written = exported.len();
-    exported.zeroize();
-    Ok(written)
+    Ok(exported.len())
 }
 
 /// Sign `msg` under `ctx` with `handle`, spending one leaf.

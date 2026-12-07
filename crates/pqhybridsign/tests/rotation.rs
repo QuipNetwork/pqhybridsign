@@ -251,20 +251,18 @@ fn the_front_running_attack_fails() {
 // ---------------------------------------------------------------------
 
 #[test]
-fn an_invalid_stateless_half_is_rejected_even_with_a_valid_classical_half() {
+fn either_half_tampered_alone_is_rejected() {
     let f = fixture();
-    let mut sig = f.honest_sig.clone();
-    let last = sig.len() - 1;
-    sig[last] ^= 0x01;
-    assert!(rotation::verify_rotation::<EdSh>(&f.pk, CTX, &f.payload_a, &sig).is_none());
-}
-
-#[test]
-fn an_invalid_classical_half_is_rejected_even_with_a_valid_stateless_half() {
-    let f = fixture();
-    let mut sig = f.honest_sig.clone();
-    sig[0] ^= 0x01;
-    assert!(rotation::verify_rotation::<EdSh>(&f.pk, CTX, &f.payload_a, &sig).is_none());
+    // The first byte is in the classical half, the last in the stateless
+    // half; the other half stays valid each time.
+    for (half, at) in [("classical", 0), ("stateless", f.honest_sig.len() - 1)] {
+        let mut sig = f.honest_sig.clone();
+        sig[at] ^= 0x01;
+        assert!(
+            rotation::verify_rotation::<EdSh>(&f.pk, CTX, &f.payload_a, &sig).is_none(),
+            "a tampered {half} half must be rejected"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------

@@ -19,7 +19,7 @@ for code, name in enumerate(("ED-ML-44", "ED-FN-512", "SR-ML-44", "SR-FN-512"), 
     if v1["suite"] != name or v2["suite"] != name or v2["signature_version"] != "v2":
         raise ValueError(f"unexpected suite or signature version in {filename}")
     print(f"{{ .suite = {code},")
-    for field in ("master_seed", "msg", "ctx", "nonce", "public_key"):
+    for field in ("root_seed", "msg", "ctx", "nonce", "public_key"):
         print(f"  .{field} = {byte_span(v2[field + '_hex'])},")
     print(f"  .v1_signature = {byte_span(v1['signature_hex'])},")
     print(f"  .v2_signature = {byte_span(v2['signature_hex'])} }},")

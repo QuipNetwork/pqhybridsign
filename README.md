@@ -12,11 +12,6 @@ Substrate.
 shipped. No cross-implementation test vectors exist yet. See
 [Limitations](#limitations).
 
-Ed25519 suites reject small-order public keys during verification and key
-admission (QPA-01). Integrators should use
-`ClassicalScheme::public_key_is_valid` when registering external Ed25519
-keys.
-
 ## Features
 
 - **Unforgeable while either half survives.** The security goal is EUF-CMA if
@@ -31,7 +26,7 @@ keys.
   default. `sign_deterministic` produces a reproducible signature for uses that
   need verifiers to agree byte for byte, such as finality votes and light-client
   justifications.
-- **Single master seed.** One 32-byte seed derives both the classical and the
+- **Single root seed.** One 32-byte seed derives both the classical and the
   post-quantum half through HKDF-SHA256, so one backup covers the whole suite.
 - **Noise-style suite names.** Each suite name is a generated label such as
   `hybrid-ed25519-mldsa44-v1`. The name doubles as the domain-separation label,
@@ -249,7 +244,7 @@ than reimplementing them.
 ## Relationship to Substrate
 
 This crate is Substrate-independent. It provides the composite signature layer:
-the suites, canonical and hedged signing, key rotation, single-master-seed
+the suites, canonical and hedged signing, key rotation, single-root-seed
 derivation, the stateful safety machinery, and the hybrid VRF.
 
 The Polkadot-SDK integration is a separate codebase: the QuipNetwork
@@ -290,18 +285,23 @@ the SHRINCS stateless path, spending one unit of the few-time budget rather
 than a one-time leaf. That suits a low-frequency VRF such as epoch randomness,
 not per-slot leader election.
 
-### Mnemonic and junction derivation
+### Phrase and junction derivation
 
-Behind the non-default `mnemonic` feature, `master_seed_from_mnemonic` turns an
-English BIP39 phrase into the 32-byte master seed. It reproduces Substrate's
-derivation, which runs PBKDF2-HMAC-SHA512 over the mnemonic's entropy bytes
-rather than over the phrase text. The same phrase therefore yields the same key
-here and on chain. Golden vectors taken from the chain's own code hold that.
+Behind the default `mnemonic` feature, an English BIP-39 phrase derives each
+half of a key on its own path. `mnemonic::bip39_root_seed_from_mnemonic` gives
+the BIP-39 root seed. From it, `mnemonic::pq_seed` gives the post-quantum seed by
+QUIP HD v1, and `mnemonic::ed25519_bip44_seed` the BIP-44 classical seed that
+Ledger and Talisman use. `mnemonic::substrate_sr25519_seed` and
+`mnemonic::substrate_ed25519_seed` give the classical seed of a Substrate
+secret URI such as `phrase//0`, as polkadot.js and `subkey` do. The classical
+half is then the same account those wallets hold, and each `account`,
+`index` or `//` junction is a subwallet. `keypair_from_component_seeds` takes
+one classical and one post-quantum seed. DESIGN.md gives the derivations.
 
-`derive_hard_junction` derives a child master seed from a parent seed and a
+`derive_hard_junction` derives a child root seed from a parent seed and a
 32-byte chain code, and both components are then re-derived from the child.
 Hard derivation only: a soft junction produces a child public key and no child
-secret, so no derived master seed exists for one. Parsing junction strings such
+secret, so no derived root seed exists for one. Parsing junction strings such
 as `//alice` into chain codes stays in the Substrate integration.
 
 A hard-derived child of a SHRINCS suite is a fresh tree starting at leaf 1.
@@ -368,11 +368,6 @@ Download `pqhybridsign-clib-<tag>-linux-amd64.tar.gz` and its `.sha256` file
 from the release page on GitLab. The archive holds
 `libpqhybridsign_cffi.so`, `libpqhybridsign_cffi.a`, `include/pqhybridsign.h`,
 and `LICENSE`.
-
-Native release artifacts currently target Linux AMD64. Building the C archive
-with `scripts/build-clib.sh` requires an `x86_64-unknown-linux-gnu` Rust host
-and explicitly selects that target. CI schedules native packaging and the
-C++/Python artifact smoke tests on matching `linux, amd64` runners.
 
 ## Stateless signing
 

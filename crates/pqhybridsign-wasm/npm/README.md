@@ -48,47 +48,21 @@ JavaScript secret key handle from forking its counter. A bare
 the key's post-quantum security. `verify`, `verifyWithStoredPublicKey` and
 the length accessors work as documented for every suite.
 
-`masterSeedFromMnemonic`, `deriveHardJunction` and `deriveHardJunctionPath`
-derive a 32-byte master seed from an English recovery phrase or from an
-existing master seed, using Substrate's key derivation rather than standard
-BIP39.
+A recovery phrase derives each half of a key on its own path.
+`bip39RootSeedFromMnemonic` gives the BIP-39 root seed. From it, `pqSeed` gives
+the post-quantum seed by QUIP HD v1 and `ed25519Bip44Seed` the BIP-44
+classical seed that Ledger and Talisman use. `substrateSr25519Seed` and
+`substrateEd25519Seed` give the classical seed of a Substrate secret URI such
+as `phrase//0`, as polkadot.js and `subkey` do. Each `account`, `index` or
+`//` junction is a subwallet. `keygenFromComponentSeeds` takes one classical
+and one post-quantum seed. `deriveHardJunction` and
+`deriveHardJunctionPath` derive a root seed from an existing one.
 
 `vrfProofLen`, `vrfProve`, `vrfProveDeterministic`, `vrfVerify` and
 `vrfMakeBytes` cover the hybrid verifiable random function for ED-ML-44
 through SR-FN-512. ED-SH and SR-SH use it through `deriveVrfStatelessKey`
 and the returned key's `prove`, which spend a caller-tracked few-time
 stateless budget instead of a signing leaf.
-
-## Building and testing from source
-
-Use the repository's Rust toolchain and Node.js 20 or newer (CI uses Node.js
-24). The build needs `wasm-pack` on `PATH` and Rust's WebAssembly target.
-From the repository root:
-
-```sh
-cargo install wasm-pack --version 0.15.1 --locked --root target/local-tools
-export PATH="$PWD/target/local-tools/bin:$PATH"
-rustup target add wasm32-unknown-unknown
-
-cd crates/pqhybridsign-wasm/npm
-npm run build
-npm test
-../scripts/check-types.sh
-node ../tests/node/sign_and_verify.mjs
-```
-
-The local tools directory is ignored by git. Repeat the `PATH` export from
-the repository root in each new shell, and reinstall after removing that
-directory. `wasm-pack --version` should report `wasm-pack 0.15.1` before the
-build. A `wasm-pack: command not found` error means the installation or
-`PATH` step is missing.
-
-[wasm-pack's installation guide](https://wasm-bindgen.github.io/wasm-pack/installer/)
-also provides prebuilt binaries. The first build needs network access for
-matching wasm-bindgen/optimization tools and npm dependencies. The build
-produces both the browser and Node.js packages; `check-types.sh` compares
-their declarations with the checked-in TypeScript definitions. These
-commands build and test locally and do not publish a package.
 
 ## Publishing this package
 
@@ -107,9 +81,7 @@ and fails if they differ from the checked-in copies under `types/`. Run
 `scripts/regenerate-types.sh` and commit the result whenever
 `src/lib.rs`'s public surface changes.
 
-All three scripts use Node.js to sort the independent `InitOutput` properties
-before writing or comparing declarations. Wasm export order can differ
-between local and CI builds, so an ordering-only difference is harmless.
-Property names and types, other declarations, comments, and overload order
-remain checked; an unexpected `InitOutput` format fails for review. The npm
-tests cover both ordering differences and detection of actual API changes.
+`build-npm.sh`, `check-types.sh`, and `regenerate-types.sh` sort the
+`InitOutput` properties before they write or compare declarations, because the
+Wasm export order can differ between builds. An `InitOutput` member in an
+unexpected format stops the script.

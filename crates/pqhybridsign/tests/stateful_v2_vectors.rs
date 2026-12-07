@@ -51,7 +51,7 @@ struct Vector {
     profile_name: String,
     profile_id_hex: String,
     label_hex: String,
-    master_seed_hex: String,
+    root_seed_hex: String,
     max_signatures: u32,
     public_key_hex: String,
     stored_public_key_hex: String,
@@ -124,7 +124,7 @@ where
         profile_name: ShrincsScheme::NAME.into(),
         profile_id_hex: hex::encode(profile_id::PROFILE_ID),
         label_hex: hex::encode(S::LABEL),
-        master_seed_hex: hex::encode(seed),
+        root_seed_hex: hex::encode(seed),
         max_signatures: MAX_SIGNATURES,
         public_key_hex: hex::encode(public.as_ref()),
         stored_public_key_hex: hex::encode(public.stored_form().expect("stored key")),
@@ -164,7 +164,7 @@ where
     assert_eq!(v.profile_name, ShrincsScheme::NAME);
     assert_eq!(v.profile_id_hex, hex::encode(profile_id::PROFILE_ID));
     assert_eq!(v.label_hex, hex::encode(S::LABEL));
-    assert_eq!(v.master_seed_hex, hex::encode(seed));
+    assert_eq!(v.root_seed_hex, hex::encode(seed));
 
     let full = hex::decode(v.public_key_hex).expect("verify-form key");
     let wire = PublicKey::<S>::from_bytes(&full).expect("parse verify-form key");

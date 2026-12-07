@@ -6,7 +6,7 @@ use crate::{
 use fips204::ml_dsa_44;
 use fips204::traits::{KeyGen, SerDes, Signer, Verifier};
 use subtle::Choice;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 /// ML-DSA-44 post-quantum component, FIPS 204.
 #[derive(Clone, Copy, Debug)]
@@ -65,11 +65,9 @@ impl PqScheme for MlDsa44 {
         rng: &mut impl rand_core::CryptoRngCore,
         sig_out: &mut [u8],
     ) -> Result<()> {
-        let mut rnd = [0u8; 32];
-        rng.fill_bytes(&mut rnd);
-        let result = sign_with_rnd(sk, msg, &rnd, sig_out);
-        rnd.zeroize();
-        result
+        let mut rnd = Zeroizing::new([0u8; 32]);
+        rng.fill_bytes(&mut *rnd);
+        sign_with_rnd(sk, msg, &rnd, sig_out)
     }
 
     /// Ignores `_nonce`: the deterministic variant is fixed by FIPS 204 to
@@ -97,15 +95,13 @@ impl PqScheme for MlDsa44 {
 /// Sign with an explicit FIPS 204 `rnd` value.
 fn sign_with_rnd(sk: &[u8], msg: &[u8], rnd: &[u8; 32], sig_out: &mut [u8]) -> Result<()> {
     check_len(sig_out, MlDsa44::SIGNATURE_LEN)?;
-    let mut bytes: [u8; ml_dsa_44::SK_LEN] = sk.try_into().map_err(|_| Error::BadLength {
-        expected: MlDsa44::SECRET_KEY_LEN,
-        actual: sk.len(),
-    })?;
-    // `try_from_bytes` copies out of `bytes`; the local copy of the private
-    // key stays on the stack until it is wiped below.
-    let private = ml_dsa_44::PrivateKey::try_from_bytes(bytes).map_err(|_| Error::ComponentFailure);
-    bytes.zeroize();
-    let sig = private?
+    check_len(sk, MlDsa44::SECRET_KEY_LEN)?;
+    // `try_from_bytes` takes the array by value, so the private key is
+    // copied out of `bytes`, and `bytes` wipes the local copy on drop.
+    let mut bytes = Zeroizing::new([0u8; ml_dsa_44::SK_LEN]);
+    bytes.copy_from_slice(sk);
+    let sig = ml_dsa_44::PrivateKey::try_from_bytes(*bytes)
+        .map_err(|_| Error::ComponentFailure)?
         .try_sign_with_seed(rnd, msg, EMPTY_CTX)
         .map_err(|_| Error::ComponentFailure)?;
     sig_out.copy_from_slice(&sig);

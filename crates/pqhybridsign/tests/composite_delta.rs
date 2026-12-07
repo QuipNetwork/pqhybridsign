@@ -200,7 +200,7 @@ fn keypair_from_seed_rejects_wrong_length_buffers() {
 }
 
 #[test]
-fn two_suites_from_one_master_seed_have_independent_keys() {
+fn two_suites_from_one_root_seed_have_independent_keys() {
     let (sk2, pk2) = keys::<DeltaH2Test>(11);
     let (sk4, pk4) = keys::<DeltaH4Test>(11);
     assert_ne!(sk2, sk4);

@@ -13,7 +13,7 @@ use crate::{
     suite::Suite,
 };
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Largest `M'` this crate builds on the stack. Longer messages need the
 /// `alloc` feature.
@@ -28,15 +28,15 @@ use zeroize::Zeroize;
 /// truncated.
 const STACK_M_PRIME: usize = 512;
 
-/// Largest post-quantum seed this crate expands from the master seed.
+/// Largest post-quantum seed this crate expands from the root seed.
 const MAX_PQ_SEED: usize = 64;
 
-/// Derive a composite keypair from a 32-byte master seed.
+/// Derive a composite keypair from a 32-byte root seed.
 ///
 /// The suite label is bound into the key derivation, so two suites from one
-/// master seed produce independent keys, per specification section 9.
+/// root seed produce independent keys, per specification section 9.
 pub fn keypair_from_seed<S: Suite>(
-    master: &[u8; 32],
+    root: &[u8; 32],
     sk_out: &mut [u8],
     pk_out: &mut [u8],
 ) -> Result<()> {
@@ -51,28 +51,54 @@ pub fn keypair_from_seed<S: Suite>(
         });
     }
 
-    let mut classical_seed = [0u8; 32];
-    let mut pq_seed = [0u8; MAX_PQ_SEED];
+    let mut classical_seed = Zeroizing::new([0u8; 32]);
+    let mut pq_seed = Zeroizing::new([0u8; MAX_PQ_SEED]);
+    derive_component_seeds(root, S::LABEL, &mut classical_seed, &mut pq_seed[..pq_len])?;
+    derive_components::<S>(&classical_seed, &pq_seed[..pq_len], sk_out, pk_out)
+}
 
-    let result = (|| {
-        derive_component_seeds(
-            master,
-            S::LABEL,
-            &mut classical_seed,
-            &mut pq_seed[..pq_len],
-        )?;
-        let c_sk = <S::Classical as ClassicalScheme>::SECRET_KEY_LEN;
-        let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
-        <S::Classical as ClassicalScheme>::derive(
-            &classical_seed,
-            &mut sk_out[..c_sk],
-            &mut pk_out[..c_pk],
-        )?;
-        <S::Pq as PqScheme>::derive(&pq_seed[..pq_len], &mut sk_out[c_sk..], &mut pk_out[c_pk..])
-    })();
+/// Derive a composite keypair from separately derived component seeds.
+///
+/// A recovery phrase derives each half on its own path from the BIP-39 root seed,
+/// so neither half's secret reveals the other's. `pq_seed` must be the
+/// post-quantum scheme's seed length (32 bytes for every stateless suite).
+///
+/// # Errors
+///
+/// [`Error::BadLength`] if `pq_seed`, `sk_out` or `pk_out` has the wrong
+/// length.
+pub fn keypair_from_component_seeds<S: Suite>(
+    classical_seed: &[u8; 32],
+    pq_seed: &[u8],
+    sk_out: &mut [u8],
+    pk_out: &mut [u8],
+) -> Result<()> {
+    exact(sk_out, S::SECRET_KEY_LEN)?;
+    exact(pk_out, S::PUBLIC_KEY_LEN)?;
+    exact(pq_seed, <S::Pq as PqScheme>::SEED_LEN)?;
+    derive_components::<S>(classical_seed, pq_seed, sk_out, pk_out)
+}
 
-    classical_seed.zeroize();
-    pq_seed.zeroize();
+fn derive_components<S: Suite>(
+    classical_seed: &[u8; 32],
+    pq_seed: &[u8],
+    sk_out: &mut [u8],
+    pk_out: &mut [u8],
+) -> Result<()> {
+    let c_sk = <S::Classical as ClassicalScheme>::SECRET_KEY_LEN;
+    let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
+    let result = <S::Classical as ClassicalScheme>::derive(
+        classical_seed,
+        &mut sk_out[..c_sk],
+        &mut pk_out[..c_pk],
+    )
+    .and_then(|()| <S::Pq as PqScheme>::derive(pq_seed, &mut sk_out[c_sk..], &mut pk_out[c_pk..]));
+    // `sk_out` is the caller's buffer, so no wiping type can own it. A
+    // failure after the classical half would otherwise leave that secret in
+    // it.
+    if result.is_err() {
+        sk_out.zeroize();
+    }
     result
 }
 
@@ -255,23 +281,15 @@ pub(crate) fn with_m_prime<T>(
 ) -> Result<T> {
     let needed = m_prime_len(label, ctx, msg)?;
     if needed <= STACK_M_PRIME {
-        let mut buf = [0u8; STACK_M_PRIME];
-        let out = match write_m_prime(&mut buf[..needed], label, ctx, msg) {
-            Ok(n) => f(&buf[..n]),
-            Err(e) => Err(e),
-        };
-        buf.zeroize();
-        return out;
+        let mut buf = Zeroizing::new([0u8; STACK_M_PRIME]);
+        let n = write_m_prime(&mut buf[..needed], label, ctx, msg)?;
+        return f(&buf[..n]);
     }
     #[cfg(feature = "alloc")]
     {
-        let mut buf = alloc::vec![0u8; needed];
-        let out = match write_m_prime(&mut buf, label, ctx, msg) {
-            Ok(n) => f(&buf[..n]),
-            Err(e) => Err(e),
-        };
-        buf.zeroize();
-        out
+        let mut buf = Zeroizing::new(alloc::vec![0u8; needed]);
+        let n = write_m_prime(&mut buf, label, ctx, msg)?;
+        f(&buf[..n])
     }
     #[cfg(not(feature = "alloc"))]
     {

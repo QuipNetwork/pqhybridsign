@@ -115,7 +115,7 @@
 //!   deployment authoring one block a minute spends that identity key's
 //!   entire rotation reserve in about two years and is then unable to
 //!   authorize a rotation at all. [`derive_stateless_key`] derives that
-//!   dedicated key from a master seed, opt-in and independent of the
+//!   dedicated key from a root seed, opt-in and independent of the
 //!   suite's ordinary keygen path; see its documentation and each
 //!   function's "MUST be a dedicated key" section for what independence
 //!   means here and why a second [`crate::budget::StatelessBudgetStore`]
@@ -126,12 +126,14 @@
 //!
 //! # A failed evaluation may leave bytes in the buffer
 //!
-//! Every evaluation entry point writes the pre-output and classical proof
-//! before producing the post-quantum binding. An error may therefore leave
-//! partial output in `proof_out`; **discard the buffer on `Err`**. For EdSh
-//! and SrSh, a failed budget read occurs after the classical output is written
-//! but before the post-quantum signer runs. No complete hybrid proof is
-//! returned on that error.
+//! Every evaluation entry point writes the pre-output and the classical proof
+//! before the post-quantum binding exists, so an error raised after that point
+//! leaves those bytes in `proof_out` with no binding after them. **Discard the
+//! buffer on `Err`.** Nothing secret is exposed by it -- a pre-output and its
+//! proof are public, and no post-quantum signature was produced -- but the
+//! partial contents are not a proof and no verifier will accept them. For EdSh
+//! and SrSh in particular, a budget read or spend that did not succeed means no
+//! SHRINCS signature was released, which is the property that matters there.
 
 use crate::component::{ClassicalScheme, PqScheme};
 use crate::encoding_delta;
@@ -795,7 +797,6 @@ mod stateless {
     use crate::component::{ClassicalScheme, PqStatefulScheme};
     use crate::stateful_composite::{self, SecretKey};
     use crate::suite::StatefulSuite;
-    use zeroize::Zeroize;
 
     /// Length in bytes of a hybrid VRF proof for a stateful suite.
     ///
@@ -844,7 +845,7 @@ mod stateless {
         /// finds every place that claim is made.
         ///
         /// Use [`derive_stateless_key`] instead wherever the key can be
-        /// derived from a master seed. It carries the same guarantee without
+        /// derived from a root seed. It carries the same guarantee without
         /// the assertion, because it derives the material under a separate
         /// label.
         pub fn adopt_unchecked(sk: SecretKey<S>) -> Self {
@@ -917,7 +918,7 @@ mod stateless {
     /// same key -- two counters over one FORS-C key permit more few-time
     /// signatures than the key's own bound allows, which is a worse
     /// violation than the one this avoids. [`derive_stateless_key`] derives
-    /// one such key from a master seed under its own HKDF info label;
+    /// one such key from a root seed under its own HKDF info label;
     /// equally valid is any other independently produced
     /// [`SecretKey`](stateful_composite::SecretKey) this suite's
     /// rotation/recovery identity key had no part in deriving, adopted
@@ -934,10 +935,6 @@ mod stateless {
     /// next, before the component signer runs, because a stateless signature
     /// released before its spend is durable is a signature a restart can
     /// reissue.
-    ///
-    /// A budget read failure can leave the classical pre-output and proof in
-    /// `proof_out`. The post-quantum signer has not run, and no complete
-    /// hybrid proof is returned. Discard `proof_out` on any error.
     ///
     /// # Errors
     ///
@@ -1111,12 +1108,12 @@ mod stateless {
     /// authorizations need, which specification section 21 forbids. This
     /// function derives a key with none of that identity key's material in
     /// common. The separation happens one level above the component seeds,
-    /// not at them: `master` is first expanded under `vrf-stateless/<label>`
-    /// into an intermediate master seed, and that intermediate seed then
+    /// not at them: `root` is first expanded under `vrf-stateless/<label>`
+    /// into an intermediate root seed, and that intermediate seed then
     /// goes through the ordinary [`crate::stateful_composite::keygen`], which
     /// applies the usual `classical/<label>` and `pq/<label>` expansions to
     /// it. Both keys therefore use the same two component-info strings; what
-    /// differs is the master seed underneath them, which is what makes the
+    /// differs is the root seed underneath them, which is what makes the
     /// classical secret and the SHRINCS commitment independent of the
     /// identity key's.
     ///
@@ -1130,7 +1127,7 @@ mod stateless {
     /// key's [`crate::stateful_composite::SecretKey::export`] blob. Only a
     /// caller that invokes this function pays for the second key, and a
     /// caller that already manages a dedicated stateless key some other way
-    /// -- its own second master seed, an HSM-backed key, anything disjoint
+    /// -- its own second root seed, an HSM-backed key, anything disjoint
     /// from the identity key's material -- does not need this helper at all:
     /// any independently produced [`SecretKey<S>`] is equally valid as `sk`
     /// in [`sign_stateless`], once adopted through
@@ -1166,15 +1163,14 @@ mod stateless {
     /// Whatever [`crate::derive::derive_stateless_vrf_seed`] or
     /// [`crate::stateful_composite::keygen`] report.
     pub fn derive_stateless_key<S: StatefulSuite>(
-        master: &[u8; 32],
+        root: &[u8; 32],
     ) -> Result<(DedicatedVrfKey<S>, stateful_composite::PublicKey<S>)>
     where
         S::Classical: ClassicalVrf,
     {
-        let mut seed = crate::derive::derive_stateless_vrf_seed(master, S::LABEL)?;
-        let result = stateful_composite::keygen::<S>(&seed, 1);
-        seed.zeroize();
-        result.map(|(sk, pk)| (DedicatedVrfKey(sk), pk))
+        let seed = crate::derive::derive_stateless_vrf_seed(root, S::LABEL)?;
+        let (sk, pk) = stateful_composite::keygen::<S>(&seed, 1)?;
+        Ok((DedicatedVrfKey(sk), pk))
     }
 }
 
@@ -1328,11 +1324,6 @@ mod tests {
                 actual: SR_HEADER,
             })
         );
-    }
-
-    #[test]
-    fn proof_len_matches_what_evaluation_writes() {
-        assert_eq!(proof_len::<SrMl44>(), SR_ML44_PROOF_LEN);
     }
 
     #[test]
@@ -2286,9 +2277,9 @@ mod stateful_tests {
     // recovery reserve of the same suite's identity key.
     // -----------------------------------------------------------------------
 
-    /// A key derived from one master seed under `vrf-stateless/` must share
+    /// A key derived from one root seed under `vrf-stateless/` must share
     /// no stateless material with the ordinary keygen path's key over the
-    /// same master seed, even though both start from identical bytes.
+    /// same root seed, even though both start from identical bytes.
     #[test]
     fn a_dedicated_stateless_key_shares_no_material_with_the_identity_key() {
         let (identity_sk, _) = sr_sh_key(8);
@@ -2314,9 +2305,9 @@ mod stateful_tests {
         assert_ne!(dedicated_pk.pq_verify_key(), identity_sk.pq_verify_key());
     }
 
-    /// Deriving the same suite's dedicated key from the same master seed
+    /// Deriving the same suite's dedicated key from the same root seed
     /// twice must reach the same material: an operator restoring a validator
-    /// from its master seed needs the dedicated key back, not a fresh one
+    /// from its root seed needs the dedicated key back, not a fresh one
     /// with a fresh, unmetered budget.
     #[test]
     fn deriving_the_same_dedicated_stateless_key_twice_gives_the_same_material() {

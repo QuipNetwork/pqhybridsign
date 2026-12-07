@@ -46,7 +46,7 @@ struct Inputs {
     suite: String,
     label_hex: String,
     hkdf_info_includes_label_null_byte: bool,
-    master_seed_hex: String,
+    root_seed_hex: String,
     ctx_hex: String,
     msg_hex: String,
     nonce_hex: String,
@@ -93,13 +93,13 @@ where
     S::Pq: PublicKeyFromSecret,
 {
     let v = &legacy.inputs;
-    let master: [u8; 32] = hex::decode(&v.master_seed_hex)
+    let root: [u8; 32] = hex::decode(&v.root_seed_hex)
         .expect("seed")
         .try_into()
         .expect("32 bytes");
     let mut sk = vec![0u8; S::SECRET_KEY_LEN];
     let mut pk = vec![0u8; S::PUBLIC_KEY_LEN];
-    keypair_from_seed::<S>(&master, &mut sk, &mut pk).expect("keygen");
+    keypair_from_seed::<S>(&root, &mut sk, &mut pk).expect("keygen");
     assert_eq!(
         hex::encode(&pk),
         v.public_key_hex,
@@ -163,13 +163,13 @@ where
     S::Pq: PublicKeyFromSecret,
 {
     let v = &legacy.inputs;
-    let master: [u8; 32] = hex::decode(&v.master_seed_hex)
+    let root: [u8; 32] = hex::decode(&v.root_seed_hex)
         .expect("seed")
         .try_into()
         .expect("32 bytes");
     let mut sk = vec![0u8; S::SECRET_KEY_LEN];
     let mut pk = vec![0u8; S::PUBLIC_KEY_LEN];
-    composite_delta::keypair_from_seed::<S>(&master, &mut sk, &mut pk).expect("keygen");
+    composite_delta::keypair_from_seed::<S>(&root, &mut sk, &mut pk).expect("keygen");
     assert_eq!(
         hex::encode(&pk),
         v.public_key_hex,
@@ -221,34 +221,43 @@ where
     assert!(!composite_v2::verify_delta::<S>(&pk, &msg, &ctx, &sig));
 }
 
-#[test]
-fn ed_ml44_matches_the_golden_vector() {
-    let v: Vector = serde_json::from_str(include_str!("vectors/h1.json")).expect("parse");
-    let v2 = serde_json::from_str(include_str!("vectors/v2/h1.json")).expect("parse v2");
-    assert_eq!(v.inputs.suite, "ED-ML-44");
-    check::<EdMl44>(&v, &v2);
+/// Parse a checked-in v1 vector and its v2 counterpart, and confirm both
+/// name `suite`.
+fn vectors(v1: &str, v2: &str, suite: &str) -> (Vector, V2Vector) {
+    let v: Vector = serde_json::from_str(v1).expect("parse");
+    let v2: V2Vector = serde_json::from_str(v2).expect("parse v2");
+    assert_eq!(v.inputs.suite, suite);
+    (v, v2)
 }
 
 #[test]
-fn sr_ml44_matches_the_golden_vector() {
-    let v: Vector = serde_json::from_str(include_str!("vectors/h3.json")).expect("parse");
-    let v2 = serde_json::from_str(include_str!("vectors/v2/h3.json")).expect("parse v2");
-    assert_eq!(v.inputs.suite, "SR-ML-44");
+fn fixed_suites_match_their_golden_vectors() {
+    let (v, v2) = vectors(
+        include_str!("vectors/h1.json"),
+        include_str!("vectors/v2/h1.json"),
+        "ED-ML-44",
+    );
+    check::<EdMl44>(&v, &v2);
+    let (v, v2) = vectors(
+        include_str!("vectors/h3.json"),
+        include_str!("vectors/v2/h3.json"),
+        "SR-ML-44",
+    );
     check::<SrMl44>(&v, &v2);
 }
 
 #[test]
-fn ed_fn512_matches_the_golden_vector() {
-    let v: Vector = serde_json::from_str(include_str!("vectors/h2.json")).expect("parse");
-    let v2 = serde_json::from_str(include_str!("vectors/v2/h2.json")).expect("parse v2");
-    assert_eq!(v.inputs.suite, "ED-FN-512");
+fn delta_suites_match_their_golden_vectors() {
+    let (v, v2) = vectors(
+        include_str!("vectors/h2.json"),
+        include_str!("vectors/v2/h2.json"),
+        "ED-FN-512",
+    );
     check_delta::<EdFn512>(&v, &v2);
-}
-
-#[test]
-fn sr_fn512_matches_the_golden_vector() {
-    let v: Vector = serde_json::from_str(include_str!("vectors/h4.json")).expect("parse");
-    let v2 = serde_json::from_str(include_str!("vectors/v2/h4.json")).expect("parse v2");
-    assert_eq!(v.inputs.suite, "SR-FN-512");
+    let (v, v2) = vectors(
+        include_str!("vectors/h4.json"),
+        include_str!("vectors/v2/h4.json"),
+        "SR-FN-512",
+    );
     check_delta::<SrFn512>(&v, &v2);
 }

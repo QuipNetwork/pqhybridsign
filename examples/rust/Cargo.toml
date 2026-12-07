@@ -5,14 +5,14 @@
 
 [package]
 name = "pqhybridsign-roundtrip-rust"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = false
 description = "Sign/verify roundtrip example, built against the published crates.io release"
 
 [dependencies]
 # Registry releases only, no path dependency into this repository.
-pqhybridsign = "=0.1.0"
+pqhybridsign = "=0.2.0"
 
 [[bin]]
 name = "roundtrip"

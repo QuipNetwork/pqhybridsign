@@ -33,24 +33,24 @@ use crate::{
     suite::DeltaSuite,
 };
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
-/// Largest post-quantum seed this crate expands from the master seed.
+/// Largest post-quantum seed this crate expands from the root seed.
 ///
 /// Mirrors `composite::MAX_PQ_SEED`; kept as a separate constant because
 /// `composite`'s is private to that module.
 const MAX_PQ_SEED: usize = 64;
 
-/// Derive a composite keypair from a 32-byte master seed.
+/// Derive a composite keypair from a 32-byte root seed.
 ///
 /// The suite label is bound into the key derivation, so two suites from one
-/// master seed produce independent keys, per specification section 9.
+/// root seed produce independent keys, per specification section 9.
 /// Mirrors [`crate::composite::keypair_from_seed`], duplicated rather than
 /// shared because it is generic over [`DeltaSuite`] rather than [`Suite`].
 ///
 /// [`Suite`]: crate::suite::Suite
 pub fn keypair_from_seed<S: DeltaSuite>(
-    master: &[u8; 32],
+    root: &[u8; 32],
     sk_out: &mut [u8],
     pk_out: &mut [u8],
 ) -> Result<()> {
@@ -65,28 +65,54 @@ pub fn keypair_from_seed<S: DeltaSuite>(
         });
     }
 
-    let mut classical_seed = [0u8; 32];
-    let mut pq_seed = [0u8; MAX_PQ_SEED];
+    let mut classical_seed = Zeroizing::new([0u8; 32]);
+    let mut pq_seed = Zeroizing::new([0u8; MAX_PQ_SEED]);
+    derive_component_seeds(root, S::LABEL, &mut classical_seed, &mut pq_seed[..pq_len])?;
+    derive_components::<S>(&classical_seed, &pq_seed[..pq_len], sk_out, pk_out)
+}
 
-    let result = (|| {
-        derive_component_seeds(
-            master,
-            S::LABEL,
-            &mut classical_seed,
-            &mut pq_seed[..pq_len],
-        )?;
-        let c_sk = <S::Classical as ClassicalScheme>::SECRET_KEY_LEN;
-        let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
-        <S::Classical as ClassicalScheme>::derive(
-            &classical_seed,
-            &mut sk_out[..c_sk],
-            &mut pk_out[..c_pk],
-        )?;
-        <S::Pq as PqScheme>::derive(&pq_seed[..pq_len], &mut sk_out[c_sk..], &mut pk_out[c_pk..])
-    })();
+/// Derive a composite keypair from separately derived component seeds.
+///
+/// A recovery phrase derives each half on its own path from the BIP-39 root seed,
+/// so neither half's secret reveals the other's. `pq_seed` must be the
+/// post-quantum scheme's seed length (32 bytes for every stateless suite).
+///
+/// # Errors
+///
+/// [`Error::BadLength`] if `pq_seed`, `sk_out` or `pk_out` has the wrong
+/// length.
+pub fn keypair_from_component_seeds<S: DeltaSuite>(
+    classical_seed: &[u8; 32],
+    pq_seed: &[u8],
+    sk_out: &mut [u8],
+    pk_out: &mut [u8],
+) -> Result<()> {
+    exact(sk_out, S::SECRET_KEY_LEN)?;
+    exact(pk_out, S::PUBLIC_KEY_LEN)?;
+    exact(pq_seed, <S::Pq as PqScheme>::SEED_LEN)?;
+    derive_components::<S>(classical_seed, pq_seed, sk_out, pk_out)
+}
 
-    classical_seed.zeroize();
-    pq_seed.zeroize();
+fn derive_components<S: DeltaSuite>(
+    classical_seed: &[u8; 32],
+    pq_seed: &[u8],
+    sk_out: &mut [u8],
+    pk_out: &mut [u8],
+) -> Result<()> {
+    let c_sk = <S::Classical as ClassicalScheme>::SECRET_KEY_LEN;
+    let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
+    let result = <S::Classical as ClassicalScheme>::derive(
+        classical_seed,
+        &mut sk_out[..c_sk],
+        &mut pk_out[..c_pk],
+    )
+    .and_then(|()| <S::Pq as PqScheme>::derive(pq_seed, &mut sk_out[c_sk..], &mut pk_out[c_pk..]));
+    // `sk_out` is the caller's buffer, so no wiping type can own it. A
+    // failure after the classical half would otherwise leave that secret in
+    // it.
+    if result.is_err() {
+        sk_out.zeroize();
+    }
     result
 }
 

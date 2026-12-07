@@ -31,24 +31,19 @@ fn keys<S: DeltaSuite>(seed: u8) -> (Vec<u8>, Vec<u8>) {
     (sk, pk)
 }
 
-#[test]
-fn ed_fn512_round_trips() {
-    let (sk, pk) = keys::<EdFn512>(1);
-    let mut sig = vec![0u8; EdFn512::MAX_SIGNATURE_LEN];
+fn round_trips<S: DeltaSuite>(seed: u8) {
+    let (sk, pk) = keys::<S>(seed);
+    let mut sig = vec![0u8; S::MAX_SIGNATURE_LEN];
     let written =
-        sign_deterministic::<EdFn512>(&sk, b"hello", b"chain", b"nonce", &mut sig).expect("sign");
+        sign_deterministic::<S>(&sk, b"hello", b"chain", b"nonce", &mut sig).expect("sign");
     sig.truncate(written);
-    assert!(verify::<EdFn512>(&pk, b"hello", b"chain", &sig));
+    assert!(verify::<S>(&pk, b"hello", b"chain", &sig));
 }
 
 #[test]
-fn sr_fn512_round_trips() {
-    let (sk, pk) = keys::<SrFn512>(2);
-    let mut sig = vec![0u8; SrFn512::MAX_SIGNATURE_LEN];
-    let written =
-        sign_deterministic::<SrFn512>(&sk, b"hello", b"chain", b"nonce", &mut sig).expect("sign");
-    sig.truncate(written);
-    assert!(verify::<SrFn512>(&pk, b"hello", b"chain", &sig));
+fn both_falcon_suites_round_trip() {
+    round_trips::<EdFn512>(1);
+    round_trips::<SrFn512>(2);
 }
 
 #[test]
@@ -113,26 +108,21 @@ fn a_signature_does_not_verify_under_a_different_suite() {
 }
 
 #[test]
-fn a_flipped_byte_in_the_post_quantum_half_fails() {
+fn a_flipped_byte_in_either_half_fails() {
     let (sk, pk) = keys::<EdFn512>(6);
     let mut sig = vec![0u8; EdFn512::MAX_SIGNATURE_LEN];
     let written = sign_deterministic::<EdFn512>(&sk, b"m", b"", b"n", &mut sig).expect("sign");
     sig.truncate(written);
+    assert!(verify::<EdFn512>(&pk, b"m", b"", &sig));
 
-    let mut bad = sig.clone();
-    let last = bad.len() - 1;
-    bad[last] ^= 1;
-    assert!(!verify::<EdFn512>(&pk, b"m", b"", &bad));
-}
-
-#[test]
-fn a_flipped_byte_in_the_classical_half_fails() {
-    let (sk, pk) = keys::<EdFn512>(7);
-    let mut sig = vec![0u8; EdFn512::MAX_SIGNATURE_LEN];
-    let written = sign_deterministic::<EdFn512>(&sk, b"m", b"", b"n", &mut sig).expect("sign");
-    sig.truncate(written);
-
-    let mut bad = sig.clone();
-    bad[0] ^= 1;
-    assert!(!verify::<EdFn512>(&pk, b"m", b"", &bad));
+    // The first byte is in the classical half, the last in the
+    // post-quantum half.
+    for (half, at) in [("classical", 0), ("post-quantum", sig.len() - 1)] {
+        let mut bad = sig.clone();
+        bad[at] ^= 1;
+        assert!(
+            !verify::<EdFn512>(&pk, b"m", b"", &bad),
+            "a flipped byte in the {half} half must fail"
+        );
+    }
 }
