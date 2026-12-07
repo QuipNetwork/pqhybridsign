@@ -427,8 +427,19 @@ smoke-128s-q18:
 # roots and took 460 to 857 seconds across the green runs of September 2026,
 # then crossed 900 seconds under Rust 1.99.0, which is why the template
 # above allows 30 minutes.
+#
+# The two 128s shards run only on the default branch, which covers its push
+# and scheduled pipelines, and never on a merge request. Each spends about
+# 520 seconds in one generator test, and they ended two of three sampled
+# merge-request pipelines. The cost of the move is that a 128s fixture drift
+# surfaces after the merge rather than before it. The 256s shards still run
+# on every merge request that touches the signing paths.
 regenerate-fixtures:
   extends: .fixture-drift
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $PROFILE =~ /^profile-128s-/
+      when: never
+    - !reference [.fixture-drift, rules]
   parallel:
     matrix:
       - PROFILE:
