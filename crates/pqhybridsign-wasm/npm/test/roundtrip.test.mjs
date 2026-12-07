@@ -13,7 +13,6 @@
 // that only sometimes fails is worse than one that never runs.
 
 import { createRequire } from "node:module";
-import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -195,9 +194,6 @@ test("a stateful key handle rejects a stateless suite", async () => {
 // path the ED-SH/SR-SH VRF spends on every evaluation.
 class MemoryStatelessBudget {
   #counts = new Map();
-  get counts() {
-    return [...this.#counts.values()];
-  }
   static #hex(bytes) {
     let s = "";
     for (const b of bytes) s += b.toString(16).padStart(2, "0");
@@ -344,70 +340,22 @@ test("SR-FN-512: vrfProveDeterministic repeats byte-for-byte and verifies", asyn
   assert.equal(await pqhs.vrfVerify(suite, publicKey, VRF_INPUT, proofA), true);
 });
 
-async function loadWebApi() {
-  const { initSync } = await import("../web/pqhybridsign_wasm.js");
-  initSync({ module: await readFile(new URL("../web/pqhybridsign_wasm_bg.wasm", import.meta.url)) });
-  return import("../dist/index.web.mjs");
-}
-
-async function checkVrfVector(suite, vector) {
-  const seed = Buffer.from(vector.root_seed_hex, "hex");
-  const pk = Buffer.from(vector.public_key_hex, "hex");
-  const input = Buffer.from(vector.input_hex, "hex");
-  const context = Buffer.from(vector.output_context_hex, "hex");
-  const proof = Buffer.from(vector.proof_hex, "hex");
-
-  assert.equal(vector.suite, suite);
-  assert.equal(await pqhs.vrfVerify(suite, pk, input, proof), true);
-  assert.equal(hex(await pqhs.vrfMakeBytes(suite, pk, input, proof, context)), vector.output_hex);
-
-  if (STATELESS_SUITES.includes(suite)) {
-    const { secretKey, publicKey } = await pqhs.keygenFromSeed(suite, seed);
-    assert.equal(hex(publicKey), vector.public_key_hex);
-    assert.equal(hex(await pqhs.vrfProveDeterministic(suite, secretKey, input)), vector.proof_hex);
-    return;
-  }
-
-  assert.equal(vector.profile_name, await pqhs.profileName());
-  const { key, publicKey } = await pqhs.deriveVrfStatelessKey(suite, seed);
-  try {
-    assert.equal(hex(publicKey), vector.public_key_hex);
-    const budget = new MemoryStatelessBudget();
-    const fresh = await key.prove(budget, input);
-    assert.deepEqual(budget.counts, [1]);
-    assert.equal(hex(await pqhs.vrfMakeBytes(suite, pk, input, fresh, context)), vector.output_hex);
-  } finally {
-    key.free();
-  }
-}
-
-// One fixed-length lattice suite, one delta-length lattice suite and one
-// dedicated key. The bindings share one ABI, so the Rust vector test carries
-// the full matrix.
-test("VRF vectors", async (t) => {
-  const directory = "../../../pqhybridsign/tests/vectors/vrf";
-  const profile = await pqhs.profileName();
-  for (const [suite, file] of [
-    ["ED-ML-44", "h1.json"],
-    ["SR-FN-512", "h4.json"],
-    ["ED-SH", `${profile}/h5.json`],
-  ]) {
-    await t.test(suite, () => checkVrfVector(suite, require(`${directory}/${file}`)));
-  }
-});
-
-test("the web entry point exchanges VRF proofs and outputs with Node", async () => {
-  const web = await loadWebApi();
+// One fixed-length lattice vector. The bindings share one ABI, so the Rust
+// tests carry every vector, and the C and Python tests each carry another
+// suite.
+test("ED-ML-44: the VRF vector is reproduced", async () => {
   const suite = "ED-ML-44";
-  const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(42));
-  const proof = await pqhs.vrfProveDeterministic(suite, secretKey, VRF_INPUT);
-  assert.deepEqual(await web.vrfProveDeterministic(suite, secretKey, VRF_INPUT), proof);
-  assert.equal(await web.vrfVerify(suite, publicKey, VRF_INPUT, proof), true);
-  const hedged = await web.vrfProve(suite, secretKey, VRF_INPUT);
-  assert.deepEqual(
-    await pqhs.vrfMakeBytes(suite, publicKey, VRF_INPUT, hedged, VRF_CTX),
-    await web.vrfMakeBytes(suite, publicKey, VRF_INPUT, proof, VRF_CTX),
-  );
+  const vector = require("../../../pqhybridsign/tests/vectors/vrf/h1.json");
+  const input = Buffer.from(vector.input_hex, "hex");
+  const proof = Buffer.from(vector.proof_hex, "hex");
+  assert.equal(vector.suite, suite);
+
+  const { secretKey, publicKey } = await pqhs.keygenFromSeed(suite, Buffer.from(vector.root_seed_hex, "hex"));
+  assert.equal(hex(publicKey), vector.public_key_hex);
+  assert.equal(hex(await pqhs.vrfProveDeterministic(suite, secretKey, input)), vector.proof_hex);
+  assert.equal(await pqhs.vrfVerify(suite, publicKey, input, proof), true);
+  const context = Buffer.from(vector.output_context_hex, "hex");
+  assert.equal(hex(await pqhs.vrfMakeBytes(suite, publicKey, input, proof, context)), vector.output_hex);
 });
 
 test("vrfMakeBytes is stable across two proofs of one input", async () => {

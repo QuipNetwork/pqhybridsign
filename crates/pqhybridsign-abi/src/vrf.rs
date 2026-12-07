@@ -763,53 +763,76 @@ mod tests {
         }
     }
 
-    /// The typed core function that derives the output for one suite.
-    type CoreMakeBytes =
-        fn(&[u8], &[u8], &[u8], &[u8]) -> pqhybridsign::error::Result<[u8; VRF_OUTPUT_LEN]>;
+    // The published lattice VRF vectors. This crate has no profile feature,
+    // so it cannot choose the SHRINCS directory that holds H5 and H6.
+    const LATTICE_VECTORS: [(Suite, &str, &str); 4] = [
+        (
+            Suite::EdMl44,
+            "ED-ML-44",
+            include_str!("../../pqhybridsign/tests/vectors/vrf/h1.json"),
+        ),
+        (
+            Suite::EdFn512,
+            "ED-FN-512",
+            include_str!("../../pqhybridsign/tests/vectors/vrf/h2.json"),
+        ),
+        (
+            Suite::SrMl44,
+            "SR-ML-44",
+            include_str!("../../pqhybridsign/tests/vectors/vrf/h3.json"),
+        ),
+        (
+            Suite::SrFn512,
+            "SR-FN-512",
+            include_str!("../../pqhybridsign/tests/vectors/vrf/h4.json"),
+        ),
+    ];
+
+    /// The bytes of one hex field of a vector file.
+    ///
+    /// Each file is a flat JSON object of strings, and the core crate's
+    /// vector test pins its text byte for byte. A search for the quoted key
+    /// is therefore enough, and this crate needs no JSON parser.
+    fn vector_field(json: &str, name: &str) -> Vec<u8> {
+        let (_, rest) = json.split_once(&format!("\"{name}\": \"")).unwrap();
+        let (hex, _) = rest.split_once('"').unwrap();
+        assert_eq!(hex.len() % 2, 0, "{name} has an odd number of digits");
+        hex.as_bytes()
+            .chunks(2)
+            .map(|pair| u8::from_str_radix(core::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect()
+    }
 
     // A suite routed to another suite's code can still prove and verify
-    // through this module alone. The typed core function for the suite does
-    // not follow a wrong route.
-    fn assert_the_core_output(suite: Suite, core: CoreMakeBytes, pk: &[u8], proof: &[u8]) {
-        let mut output = [0u8; VRF_OUTPUT_LEN];
-        vrf_make_bytes(suite, pk, INPUT, proof, OUT_CTX, &mut output).unwrap();
-        assert_eq!(
-            core(pk, INPUT, proof, OUT_CTX).unwrap(),
-            output,
-            "{suite:?}"
-        );
-    }
-
+    // through this module alone. It cannot reproduce the published key, proof
+    // and output of its own suite.
     #[test]
-    fn a_lattice_suite_reaches_its_own_core_vrf() {
-        // One fixed-length suite and one delta-length suite.
-        let cases: [(Suite, CoreMakeBytes); 2] = [
-            (Suite::SrMl44, vrf::make_bytes::<SrMl44, _>),
-            (Suite::EdFn512, vrf::make_bytes_delta::<EdFn512, _>),
-        ];
-        for (suite, core) in cases {
-            let (sk, pk) = keypair(suite);
-            let mut proof = vec![0u8; vrf_proof_len(suite).unwrap()];
-            let n = vrf_prove_deterministic(suite, &sk, INPUT, &mut proof).unwrap();
-            assert_the_core_output(suite, core, &pk, &proof[..n]);
+    fn every_lattice_suite_reproduces_its_published_vector() {
+        for (suite, name, json) in LATTICE_VECTORS {
+            assert!(json.contains(&format!("\"suite\": \"{name}\"")), "{name}");
+            let pk = vector_field(json, "public_key_hex");
+            let input = vector_field(json, "input_hex");
+            let proof = vector_field(json, "proof_hex");
+            let context = vector_field(json, "output_context_hex");
+
+            assert!(vrf_verify(suite, &pk, &input, &proof), "{name} proof");
+            let mut output = [0u8; VRF_OUTPUT_LEN];
+            vrf_make_bytes(suite, &pk, &input, &proof, &context, &mut output).unwrap();
+            assert_eq!(
+                output[..],
+                vector_field(json, "output_hex"),
+                "{name} output"
+            );
+
+            let seed = vector_field(json, "root_seed_hex");
+            let mut sk = vec![0u8; secret_key_len(suite)];
+            let mut derived_pk = vec![0u8; public_key_len(suite)];
+            keygen_from_seed(suite, &seed, &mut sk, &mut derived_pk).unwrap();
+            assert_eq!(derived_pk, pk, "{name} public key");
+            let mut fresh = vec![0u8; vrf_proof_len(suite).unwrap()];
+            let n = vrf_prove_deterministic(suite, &sk, &input, &mut fresh).unwrap();
+            assert_eq!(fresh[..n], proof, "{name} deterministic proof");
         }
-    }
-
-    #[test]
-    #[ignore = "derive_stateless_key runs keygen; 47s at 128s"]
-    fn a_dedicated_key_reaches_its_own_core_vrf() {
-        let suite = Suite::SrSh;
-        let mut pk = vec![0u8; public_key_len(suite)];
-        let key = VrfStatelessKey::derive(suite, &[13u8; 32], &mut pk).unwrap();
-        let mut budget = MemoryBudget::default();
-        let mut proof = vec![0u8; vrf_proof_len(suite).unwrap()];
-        let n = vrf_prove_stateless(&key, &mut budget, INPUT, &mut OsRng, &mut proof).unwrap();
-        assert_the_core_output(
-            suite,
-            vrf::make_bytes_stateless::<SrSh, _>,
-            &pk,
-            &proof[..n],
-        );
     }
 
     #[test]

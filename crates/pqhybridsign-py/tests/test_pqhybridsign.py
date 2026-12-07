@@ -1175,12 +1175,11 @@ def _framed(data):
     return len(data).to_bytes(8, "big") + data
 
 
-@pytest.mark.parametrize("suite", [phs.Suite.SR_FN_512, phs.Suite.ED_SH])
+# One delta-suite vector: the Rust tests pin all of them, and the C and npm
+# tests each carry another suite.
+@pytest.mark.parametrize("suite", [phs.Suite.SR_FN_512])
 def test_vrf_vector(suite):
-    directory = VECTORS / "vrf"
-    if suite in STATEFUL_SUITES:
-        directory /= phs.profile_name()
-    vector = json.loads((directory / f"h{int(suite)}.json").read_text())
+    vector = json.loads((VECTORS / "vrf" / f"h{int(suite)}.json").read_text())
     assert getattr(phs.Suite, vector["suite"].replace("-", "_")) == suite
     seed = bytes.fromhex(vector["root_seed_hex"])
     pk = bytes.fromhex(vector["public_key_hex"])
@@ -1214,18 +1213,9 @@ def test_vrf_vector(suite):
     assert phs.vrf_verify(suite, pk, vrf_input, proof)
     assert phs.vrf_make_bytes(suite, pk, vrf_input, proof, context) == output
 
-    if suite in STATELESS_SUITES:
-        sk, derived_pk = phs.keygen_from_seed(suite, seed)
-        assert derived_pk == pk
-        assert phs.vrf_prove_deterministic(suite, sk, vrf_input) == proof
-    else:
-        assert vector["profile_name"] == phs.profile_name()
-        key, derived_pk = phs.VrfStatelessKey.derive(suite, seed)
-        assert derived_pk == pk
-        budget = MemoryBudget()
-        fresh = key.prove(budget, vrf_input)
-        assert list(budget.spent.values()) == [1]
-        assert phs.vrf_make_bytes(suite, pk, vrf_input, fresh, context) == output
+    sk, derived_pk = phs.keygen_from_seed(suite, seed)
+    assert derived_pk == pk
+    assert phs.vrf_prove_deterministic(suite, sk, vrf_input) == proof
 
 
 @pytest.mark.parametrize("suite", [phs.Suite.ED_FN_512])

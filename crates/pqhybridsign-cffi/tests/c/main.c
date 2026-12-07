@@ -52,8 +52,7 @@ struct lattice_vector {
     struct byte_span root_seed, msg, ctx, nonce, public_key, signature;
 };
 
-/* `profile` is null for a lattice suite and names the SHRINCS profile of a
- * dedicated-key vector. */
+/* `profile` names the SHRINCS profile the vector was made under. */
 struct vrf_vector {
     uint8_t suite;
     const char *profile;
@@ -1267,7 +1266,7 @@ static int check_seed_and_vrf(void) {
     rc = pqhs_vrf_make_bytes(3, pk, pk_len, input, sizeof(input), proof, proof_written, out_ctx,
                              sizeof(out_ctx), out, sizeof(out));
     failures += expect_rc("vrf_make_bytes call", rc, PQHS_OK);
-    /* QUI-1766: make_bytes verifies before it derives. A proof with its
+    /* make_bytes verifies before it derives. A proof with its
      * last byte flipped still carries a decodable pre-output, so only a
      * check over the whole proof refuses it. */
     proof[proof_written - 1] ^= 0x01;
@@ -1282,51 +1281,13 @@ done:
     return failures;
 }
 
-/* The checked-in proof of a VRF vector verifies and gives the checked-in
- * output. A proof with one byte changed is reported through `valid`, not
- * through the return code, and derives nothing: the output buffer keeps the
- * bytes it held. */
-static int check_vrf_vector_proof(const struct vrf_vector *v) {
-    struct byte_span pk = v->public_key, input = v->input, context = v->output_context;
-    bool valid = false;
-    int rc = pqhs_vrf_verify(v->suite, pk.data, pk.len, input.data, input.len,
-                             v->proof.data, v->proof.len, &valid);
-    int failures = expect_rc("vector VRF verify", rc, PQHS_OK);
-    failures += expect_true("vector VRF proof verified", valid);
-
-    uint8_t out[PQHS_VRF_OUTPUT_LEN] = {0};
-    rc = pqhs_vrf_make_bytes(v->suite, pk.data, pk.len, input.data, input.len,
-                             v->proof.data, v->proof.len, context.data, context.len,
-                             out, sizeof(out));
-    failures += expect_rc("vector VRF output", rc, PQHS_OK);
-    failures += expect_true("vector VRF output bytes", v->output.len == sizeof(out) &&
-                            memcmp(out, v->output.data, sizeof(out)) == 0);
-
-    uint8_t *tampered = malloc(v->proof.len);
-    if (!tampered) return failures + expect_true("vector VRF proof allocation", 0);
-    memcpy(tampered, v->proof.data, v->proof.len);
-    tampered[v->proof.len - 1] ^= 0x01;
-    valid = true;
-    rc = pqhs_vrf_verify(v->suite, pk.data, pk.len, input.data, input.len,
-                         tampered, v->proof.len, &valid);
-    failures += expect_rc("a tampered VRF proof is not a call error", rc, PQHS_OK);
-    failures += expect_true("a tampered VRF proof clears valid", !valid);
-    uint8_t sentinel[PQHS_VRF_OUTPUT_LEN];
-    memset(sentinel, 0xa5, sizeof(sentinel));
-    memcpy(out, sentinel, sizeof(out));
-    rc = pqhs_vrf_make_bytes(v->suite, pk.data, pk.len, input.data, input.len,
-                             tampered, v->proof.len, context.data, context.len,
-                             out, sizeof(out));
-    failures += expect_rc("a tampered VRF proof derives no output", rc, PQHS_ERR_INVALID_PROOF);
-    failures += expect_true("a refused VRF proof wrote no output bytes",
-                            memcmp(out, sentinel, sizeof(out)) == 0);
-    free(tampered);
-    return failures;
-}
-
-/* A lattice vector reproduces its proof byte for byte from the root seed. A
- * dedicated-key vector cannot, because this API draws the prover's
- * randomness itself, so a fresh proof must give the checked-in output. */
+/* The ED-SH vector of one profile, from the root seed to the output. The
+ * published proof verifies and gives the published output, the root seed
+ * derives the published dedicated key, and a fresh proof is the published
+ * proof byte for byte. ED-SH proving is reproducible although this API draws
+ * the prover's randomness itself: the Ed25519 VRF derives its nonce from the
+ * key and the input, and the SHRINCS stateless signature takes no randomness.
+ * check_seed_and_vrf covers a tampered proof. */
 static int check_vrf_vector(const struct vrf_vector *v) {
     uint8_t suite = v->suite;
     struct byte_span seed = v->root_seed, input = v->input, context = v->output_context;
@@ -1335,7 +1296,7 @@ static int check_vrf_vector(const struct vrf_vector *v) {
         pqhs_vrf_proof_len(suite, &capacity) != PQHS_OK) {
         return expect_true("vector VRF sizes", 0);
     }
-    uint8_t *pk = malloc(pk_len), *proof = malloc(capacity), *sk = NULL;
+    uint8_t *pk = malloc(pk_len), *proof = malloc(capacity);
     PqhsVrfKey *key = NULL;
     int rc, failures = 0;
     if (!pk || !proof) {
@@ -1343,66 +1304,63 @@ static int check_vrf_vector(const struct vrf_vector *v) {
         goto done;
     }
 
-    if (v->profile == NULL) {
-        size_t sk_len;
-        if (pqhs_secret_key_len(suite, &sk_len) != PQHS_OK || !(sk = malloc(sk_len))) {
-            failures = expect_true("vector VRF secret key allocation", 0);
-            goto done;
-        }
-        rc = pqhs_keygen_from_seed(suite, seed.data, seed.len, sk, sk_len, pk, pk_len);
-        if ((failures = expect_rc("vector VRF keygen", rc, PQHS_OK))) goto done;
-        rc = pqhs_vrf_prove_deterministic(suite, sk, sk_len, input.data, input.len,
-                                          proof, capacity, &written);
-        failures += expect_rc("vector VRF prove", rc, PQHS_OK);
-        failures += expect_true("vector VRF proof bytes", rc == PQHS_OK && written <= capacity &&
-                                written == v->proof.len &&
-                                memcmp(proof, v->proof.data, written) == 0);
-    } else {
-        budget_reset();
-        PqhsStatelessBudget budget = make_budget();
-        rc = pqhs_vrf_key_derive(suite, seed.data, seed.len, pk, pk_len, &key);
-        if ((failures = expect_rc("vector VRF key derivation", rc, PQHS_OK))) goto done;
-        rc = pqhs_vrf_prove_stateless(key, &budget, input.data, input.len,
-                                      proof, capacity, &written);
-        if ((failures = expect_rc("vector VRF stateless prove", rc, PQHS_OK))) goto done;
-        failures += expect_true("the proof spent one budget unit", g_budget_count == 1);
-        failures += expect_true("the stateless proof has the exact length",
-                                written == capacity && written == v->proof.len);
-        uint8_t out[PQHS_VRF_OUTPUT_LEN] = {0};
-        rc = pqhs_vrf_make_bytes(suite, v->public_key.data, v->public_key.len,
-                                 input.data, input.len, proof, written,
-                                 context.data, context.len, out, sizeof(out));
-        failures += expect_rc("fresh VRF proof output", rc, PQHS_OK);
-        failures += expect_true("a fresh proof gives the vector output",
-                                v->output.len == sizeof(out) &&
-                                memcmp(out, v->output.data, sizeof(out)) == 0);
+    bool valid = false;
+    rc = pqhs_vrf_verify(suite, v->public_key.data, v->public_key.len, input.data, input.len,
+                         v->proof.data, v->proof.len, &valid);
+    failures += expect_rc("vector VRF verify", rc, PQHS_OK);
+    failures += expect_true("vector VRF proof verified", valid);
+    uint8_t out[PQHS_VRF_OUTPUT_LEN] = {0};
+    rc = pqhs_vrf_make_bytes(suite, v->public_key.data, v->public_key.len, input.data, input.len,
+                             v->proof.data, v->proof.len, context.data, context.len,
+                             out, sizeof(out));
+    failures += expect_rc("vector VRF output", rc, PQHS_OK);
+    failures += expect_true("vector VRF output bytes", v->output.len == sizeof(out) &&
+                            memcmp(out, v->output.data, sizeof(out)) == 0);
+
+    budget_reset();
+    PqhsStatelessBudget budget = make_budget();
+    rc = pqhs_vrf_key_derive(suite, seed.data, seed.len, pk, pk_len, &key);
+    if (rc != PQHS_OK) {
+        failures += expect_rc("vector VRF key derivation", rc, PQHS_OK);
+        goto done;
     }
     failures += expect_true("vector VRF public key bytes", pk_len == v->public_key.len &&
                             memcmp(pk, v->public_key.data, pk_len) == 0);
-    failures += check_vrf_vector_proof(v);
+    rc = pqhs_vrf_prove_stateless(key, &budget, input.data, input.len,
+                                  proof, capacity, &written);
+    /* `proof` holds `capacity` bytes. A longer reported length must stop the
+     * check here, before anything reads `written` bytes from it. */
+    if (rc != PQHS_OK || written > capacity) {
+        failures += expect_rc("vector VRF stateless prove", rc, PQHS_OK);
+        failures += expect_true("the proof fits its buffer", written <= capacity);
+        goto done;
+    }
+    failures += expect_true("the proof spent one budget unit", g_budget_count == 1);
+    failures += expect_true("a fresh ED-SH proof is the published proof",
+                            written == v->proof.len &&
+                            memcmp(proof, v->proof.data, written) == 0);
 done:
     pqhs_vrf_key_free(key);
-    free(sk);
     free(proof);
     free(pk);
-    if (failures) fprintf(stderr, "FAIL: H%u VRF vector\n", (unsigned)suite);
+    if (failures) fprintf(stderr, "FAIL: %s VRF vector\n", v->profile);
     return failures;
 }
 
-/* Run the lattice vectors and the dedicated-key vector of the profile this
- * library was built with. */
+/* Run the ED-SH vector of the profile this library was built with. The
+ * Python and npm tests each carry one lattice vector, and the Rust tests
+ * carry all of them. */
 static int check_vrf_vectors(void) {
     const char *profile = pqhs_profile_name();
     size_t matched = 0;
     int failures = 0;
     for (size_t i = 0; i < sizeof(vrf_vectors) / sizeof(vrf_vectors[0]); ++i) {
         const struct vrf_vector *v = &vrf_vectors[i];
-        if (v->profile && (!profile || strcmp(v->profile, profile) != 0)) continue;
+        if (!profile || strcmp(v->profile, profile) != 0) continue;
         failures += check_vrf_vector(v);
         ++matched;
     }
-    return failures + expect_true("two lattice VRF vectors and one for the active profile",
-                                  matched == 3);
+    return failures + expect_true("one VRF vector for the active profile", matched == 1);
 }
 
 /* Mnemonic seeds: each function reaches a core KAT, the component keygen

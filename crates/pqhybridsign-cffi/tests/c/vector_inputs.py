@@ -26,24 +26,18 @@ for code, name in ((2, "ED-FN-512"),):
 print("};")
 
 
-def emit_vrf_vector(path, code, suite, profile=None):
+# The ED-SH VRF vector of every SHRINCS profile. The C test runs the row of
+# the profile it was built with, which this script cannot know. The Python
+# and npm tests each carry one lattice vector, and the Rust tests pin every
+# vector.
+print("static const struct vrf_vector vrf_vectors[] = {")
+for profile_dir in sorted((directory / "vrf").glob("shrincs-*")):
+    path = profile_dir / "h5.json"
     vector = json.loads(path.read_text())
-    if vector["suite"] != suite or vector.get("profile_name") != profile:
+    if vector["suite"] != "ED-SH" or vector["profile_name"] != profile_dir.name:
         raise ValueError(f"unexpected suite or profile in {path}")
-    profile_literal = "NULL" if profile is None else json.dumps(profile)
-    print(f"{{ .suite = {code}, .profile = {profile_literal},")
+    print(f"{{ .suite = 5, .profile = {json.dumps(profile_dir.name)},")
     for field in ("root_seed", "public_key", "input", "proof", "output_context", "output"):
         print(f"  .{field} = {byte_span(vector[field + '_hex'])},")
     print("},")
-
-
-# One fixed-length suite, one delta-length suite, and the ED-SH dedicated
-# key of every profile. The C test runs the row of the profile it was built
-# with. The Rust tests pin every vector.
-vrf_dir = directory / "vrf"
-print("static const struct vrf_vector vrf_vectors[] = {")
-for code, suite in ((1, "ED-ML-44"), (4, "SR-FN-512")):
-    emit_vrf_vector(vrf_dir / f"h{code}.json", code, suite)
-for profile_dir in sorted(vrf_dir.glob("shrincs-*")):
-    emit_vrf_vector(profile_dir / "h5.json", 5, "ED-SH", profile_dir.name)
 print("};")
