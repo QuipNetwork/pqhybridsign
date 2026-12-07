@@ -462,8 +462,9 @@ impl<S: StatefulSuite> SecretKey<S> {
     /// blob, so the parts cannot be restored out of step with each other.
     ///
     /// The result is secret material. It carries the classical secret key and
-    /// the post-quantum secret key in the clear; the caller owns wiping it
-    /// (`zeroize`) and protecting it at rest.
+    /// the post-quantum secret key in the clear, so it is returned in
+    /// [`Zeroizing`] and wiped when dropped. A copy the caller makes, and the
+    /// blob at rest, are the caller's to protect.
     ///
     /// Persisting this blob is the **only** correct way to restore a stateful
     /// signer. Re-running [`keygen`] from the master seed rebuilds the same
@@ -477,7 +478,7 @@ impl<S: StatefulSuite> SecretKey<S> {
     /// [`PqStatefulScheme::export_secret_key`] is required to fail on wiped
     /// material rather than hand back zeros, and this function has no other
     /// way to tell wiped material from live material.
-    pub fn export(&self) -> Result<Vec<u8>> {
+    pub fn export(&self) -> Result<Zeroizing<Vec<u8>>> {
         let classical_len = <S::Classical as ClassicalScheme>::SECRET_KEY_LEN;
         let pq_len = <S::Pq as PqStatefulScheme>::SECRET_KEY_LEN;
         // Defensive: both fields are fixed-width by construction (`keygen`
@@ -490,15 +491,12 @@ impl<S: StatefulSuite> SecretKey<S> {
             return Err(Error::ComponentFailure);
         }
 
-        let mut out = alloc::vec![0u8; Self::exported_len()];
+        let mut out = Zeroizing::new(alloc::vec![0u8; Self::exported_len()]);
         out[..classical_len].copy_from_slice(&self.classical);
-        if let Err(e) = <S::Pq as PqStatefulScheme>::export_secret_key(
+        <S::Pq as PqStatefulScheme>::export_secret_key(
             &self.pq,
             &mut out[classical_len..][..pq_len],
-        ) {
-            out.zeroize();
-            return Err(e);
-        }
+        )?;
         let counter_at = classical_len + pq_len;
         let next_leaf = <S::Pq as PqStatefulScheme>::next_leaf(&self.pq);
         out[counter_at..counter_at + COUNTER_FIELD_LEN].copy_from_slice(&next_leaf.to_be_bytes());
