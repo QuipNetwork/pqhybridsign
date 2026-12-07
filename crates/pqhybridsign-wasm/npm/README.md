@@ -44,7 +44,7 @@ the length accessors work as documented for every suite.
 
 A recovery phrase derives each half of a key on its own path. `pqSeed` gives
 the post-quantum seed by QUIP HD v1. `substrateSeed` (polkadot.js and
-`subkey`) or `bip44Seed` (BIP-44, as Ledger and Talisman) gives the classical seed.
+`subkey`) or `ed25519Bip44Seed` (BIP-44, as Ledger and Talisman) gives the classical seed.
 `keygenFromComponentSeeds` takes one of each. `deriveHardJunction` and
 `deriveHardJunctionPath` derive a master seed from an existing one.
 

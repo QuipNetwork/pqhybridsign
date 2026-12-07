@@ -12,7 +12,7 @@ use crate::suite::suite_from_code;
 
 /// Width in bytes of a master seed, everywhere one crosses this boundary:
 /// the `out` of [`pqhs_pq_seed`], [`pqhs_substrate_seed`] and
-/// [`pqhs_bip44_seed`],
+/// [`pqhs_ed25519_bip44_seed`],
 /// [`pqhs_derive_hard_junction`]'s `parent` and `out`, and
 /// [`pqhs_derive_hard_junction_path`]'s `parent` and `out`.
 ///
@@ -123,7 +123,7 @@ fn status(result: Result<(), AbiError>) -> c_int {
 
 /// The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
 /// QUIP HD v1 (DESIGN.md, "Phrase derivation"). Pass it with a classical
-/// seed from `pqhs_substrate_seed` or `pqhs_bip44_seed` to
+/// seed from `pqhs_substrate_seed` or `pqhs_ed25519_bip44_seed` to
 /// `pqhs_keygen_from_component_seeds` with the same `suite`. A null
 /// `passphrase` is the empty string. `out` holds secret material. Wipe it
 /// when finished.
@@ -219,7 +219,7 @@ pub unsafe extern "C" fn pqhs_substrate_seed(
 ///
 /// As [`pqhs_pq_seed`].
 #[no_mangle]
-pub unsafe extern "C" fn pqhs_bip44_seed(
+pub unsafe extern "C" fn pqhs_ed25519_bip44_seed(
     phrase: *const c_char,
     passphrase: *const c_char,
     account: u32,
@@ -230,7 +230,7 @@ pub unsafe extern "C" fn pqhs_bip44_seed(
     guard(move || {
         // SAFETY: forwarded to the caller.
         match unsafe { phrase_args(phrase, passphrase, out, out_len) } {
-            Ok((phrase, passphrase, out)) => status(pqhybridsign_abi::bip44_seed(
+            Ok((phrase, passphrase, out)) => status(pqhybridsign_abi::ed25519_bip44_seed(
                 phrase, passphrase, account, index, out,
             )),
             Err(e) => e,

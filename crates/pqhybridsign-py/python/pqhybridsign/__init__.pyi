@@ -234,7 +234,7 @@ def keygen_from_component_seeds(
     suite: Suite, classical_seed: ReadableBuffer, pq_seed: ReadableBuffer
 ) -> tuple[bytes, bytes]:
     """Derive a keypair for `suite` (one of the four stateless suites) from a
-    32-byte classical seed (`substrate_seed` or `bip44_seed`) and a 32-byte
+    32-byte classical seed (`substrate_seed` or `ed25519_bip44_seed`) and a 32-byte
     post-quantum seed (`pq_seed`).
 
     Returns `(secret_key, public_key)`, with the caveat of
@@ -483,7 +483,7 @@ def substrate_seed(phrase: str, password: Optional[str] = None) -> bytes:
 
     Raises `InvalidMnemonicError` for an invalid phrase."""
 
-def bip44_seed(
+def ed25519_bip44_seed(
     phrase: str,
     passphrase: Optional[str] = None,
     account: int = 0,

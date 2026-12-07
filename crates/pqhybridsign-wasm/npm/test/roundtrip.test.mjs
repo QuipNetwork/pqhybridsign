@@ -206,7 +206,7 @@ test("phrase seeds reach the core KATs and feed keygenFromComponentSeeds", async
   assert.deepEqual(await pqhs.pqSeed("SR-FN-512", LEGAL, "", 0, 0), pq);
   const classical = await pqhs.substrateSeed(LEGAL);
   assert.equal(hex(classical), LEGAL_SUBSTRATE);
-  assert.equal(hex(await pqhs.bip44Seed(LEGAL, null, 1, 7)), LEGAL_BIP44_1_7);
+  assert.equal(hex(await pqhs.ed25519Bip44Seed(LEGAL, null, 1, 7)), LEGAL_BIP44_1_7);
   const { publicKey } = await pqhs.keygenFromComponentSeeds("SR-FN-512", classical, pq);
   assert.equal(hex(publicKey.subarray(0, 32)), LEGAL_SR_ACCOUNT);
   await assert.rejects(() => pqhs.keygenFromComponentSeeds("SR-FN-512", classical.subarray(0, 31), pq));
@@ -217,12 +217,12 @@ test("phrase seeds refuse stateful suites, bad levels and bad phrases", async ()
   await assert.rejects(() => pqhs.pqSeed("XX-YY", LEGAL), /unknown suite/);
   for (const bad of [-1, 2 ** 31, 2 ** 32 + 1, 1.5, Number.NaN]) {
     await assert.rejects(() => pqhs.pqSeed("SR-FN-512", LEGAL, null, bad), /account/);
-    await assert.rejects(() => pqhs.bip44Seed(LEGAL, null, 0, bad), /index/);
+    await assert.rejects(() => pqhs.ed25519Bip44Seed(LEGAL, null, 0, bad), /index/);
   }
   for (const derive of [
     () => pqhs.pqSeed("SR-FN-512", "legal winner"),
     () => pqhs.substrateSeed("legal winner"),
-    () => pqhs.bip44Seed("legal winner"),
+    () => pqhs.ed25519Bip44Seed("legal winner"),
   ]) {
     await assert.rejects(derive, /not a valid English BIP39/);
   }
@@ -235,7 +235,7 @@ test("phrase seeds refuse wrong-typed arguments with a TypeError", async () => {
   await assert.rejects(() => pqhs.substrateSeed(LEGAL, 1234), TypeError);
   for (const bad of ["", "1", true]) {
     await assert.rejects(() => pqhs.pqSeed("SR-FN-512", LEGAL, null, bad), TypeError);
-    await assert.rejects(() => pqhs.bip44Seed(LEGAL, null, 0, bad), TypeError);
+    await assert.rejects(() => pqhs.ed25519Bip44Seed(LEGAL, null, 0, bad), TypeError);
   }
 });
 

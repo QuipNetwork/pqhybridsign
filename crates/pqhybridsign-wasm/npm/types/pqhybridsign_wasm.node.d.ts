@@ -256,17 +256,6 @@ export class VrfKey {
 export function adoptKey(journal: any, identity: Uint8Array): void;
 
 /**
- * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of
- * the BIP-39 seed: the same ed25519 account as Ledger and Talisman. `account` and `index` default to 0.
- *
- * # Errors
- *
- * A JavaScript `Error` if `account` or `index` is not an integer in
- * `[0, 2^31)`, or if `phrase` is not a valid English BIP39 mnemonic.
- */
-export function bip44Seed(phrase: string, passphrase?: string | null, account?: number | null, index?: number | null): Uint8Array;
-
-/**
  * Derive a hard-junction child master seed.
  *
  * # The re-keygen hazard
@@ -323,6 +312,17 @@ export function deriveHardJunctionPath(parent_master: Uint8Array, chain_codes: A
 export function deriveVrfStatelessKey(suite: string, master: Uint8Array): any;
 
 /**
+ * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of
+ * the BIP-39 seed: the same ed25519 account as Ledger and Talisman. `account` and `index` default to 0.
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `account` or `index` is not an integer in
+ * `[0, 2^31)`, or if `phrase` is not a valid English BIP39 mnemonic.
+ */
+export function ed25519Bip44Seed(phrase: string, passphrase?: string | null, account?: number | null, index?: number | null): Uint8Array;
+
+/**
  * The 32-byte identity of the key `public_key` describes, for a stateful
  * `suite` (`"ED-SH"` or `"SR-SH"`).
  *
@@ -357,7 +357,7 @@ export function keyIdentityFromSecretKey(suite: string, secret_key: Uint8Array):
 
 /**
  * Derive a keypair for `suite` from separately derived component seeds:
- * a 32-byte classical seed (`substrateSeed` or `bip44Seed`) and a 32-byte
+ * a 32-byte classical seed (`substrateSeed` or `ed25519Bip44Seed`) and a 32-byte
  * post-quantum seed (`pqSeed`).
  *
  * # Errors
@@ -404,7 +404,7 @@ export function keygenStatefulFromSeed(suite: string, seed: Uint8Array, max_stat
 /**
  * The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
  * QUIP HD v1 (DESIGN.md, "Phrase derivation"). Pass it with a classical
- * seed from `substrateSeed` or `bip44Seed` to `keygenFromComponentSeeds`
+ * seed from `substrateSeed` or `ed25519Bip44Seed` to `keygenFromComponentSeeds`
  * with the same suite. `account` and `index` default to 0. They are
  * JavaScript numbers, because a wasm-bindgen `u32` would silently wrap a
  * negative or oversized number into another account.
@@ -415,7 +415,7 @@ export function keygenStatefulFromSeed(suite: string, seed: Uint8Array, max_stat
  * function cannot reach the JavaScript strings, the returned `Uint8Array`,
  * or the partial copy that wasm-bindgen's `passStringToWasm0` can leave in
  * linear memory when it reallocates for non-ASCII input. The same holds for
- * `substrateSeed` and `bip44Seed`.
+ * `substrateSeed` and `ed25519Bip44Seed`.
  *
  * # Errors
  *

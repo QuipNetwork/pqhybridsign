@@ -1200,8 +1200,8 @@ static int check_phrase_seeds(void) {
                             memcmp(pq, again, sizeof(pq)) == 0);
 
     uint8_t bip44[PQHS_MASTER_SEED_LEN];
-    rc = pqhs_bip44_seed(phrase, NULL, 1, 7, bip44, sizeof(bip44));
-    failures += expect_rc("bip44_seed", rc, PQHS_OK);
+    rc = pqhs_ed25519_bip44_seed(phrase, NULL, 1, 7, bip44, sizeof(bip44));
+    failures += expect_rc("ed25519_bip44_seed", rc, PQHS_OK);
     failures += expect_true("the BIP-44 seed matches the core KAT",
                             memcmp(bip44, want_bip44_1_7, sizeof(bip44)) == 0);
 
@@ -1237,7 +1237,7 @@ static int check_phrase_seeds(void) {
                           pqhs_pq_seed(9, phrase, NULL, 0, 0, pq, sizeof(pq)),
                           PQHS_ERR_INVALID_SUITE);
     failures += expect_rc("an account of 2^31",
-                          pqhs_bip44_seed(phrase, NULL, 0x80000000u, 0, pq, sizeof(pq)),
+                          pqhs_ed25519_bip44_seed(phrase, NULL, 0x80000000u, 0, pq, sizeof(pq)),
                           PQHS_ERR_HD_INDEX_OUT_OF_RANGE);
     failures += expect_rc("an invalid phrase",
                           pqhs_substrate_seed("legal winner", NULL, pq, sizeof(pq)),

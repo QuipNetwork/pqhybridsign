@@ -27,18 +27,18 @@ master seed, signature, verification result and wire format is unchanged.
   suite's key from a BIP-39 phrase, by QUIP HD v1 as the QUIP EVM SDK's
   `hd.ts` derives it. The algorithm levels are provisional.
 - `phrase::substrate_seed`: the classical seed of polkadot.js and `subkey`.
-- `phrase::bip44_seed`: the ed25519 seed at the BIP-44 path
+- `phrase::ed25519_bip44_seed`: the ed25519 seed at the BIP-44 path
   `m/44'/354'/account'/0'/index'` of the BIP-39 seed, as Ledger, Talisman
   and polkadot.js `hdLedger` derive it.
 - `composite::keypair_from_component_seeds` and
   `composite_delta::keypair_from_component_seeds`: a keypair from separate
   classical and post-quantum seeds. See DESIGN.md, "Phrase derivation".
 - `Error::HdIndexOutOfRange`, behind the feature.
-- Bindings: `pq_seed`, `substrate_seed`, `bip44_seed`,
+- Bindings: `pq_seed`, `substrate_seed`, `ed25519_bip44_seed`,
   `keygen_from_component_seeds` and `AbiError::HdIndexOutOfRange` (23) in
   the ABI, the same with a `pqhs_` prefix and `PQHS_ERR_HD_INDEX_OUT_OF_RANGE`
   (23) in C, the same names and `HdIndexOutOfRangeError` in Python, and
-  `pqSeed`, `substrateSeed`, `bip44Seed` and `keygenFromComponentSeeds` in
+  `pqSeed`, `substrateSeed`, `ed25519Bip44Seed` and `keygenFromComponentSeeds` in
   JavaScript.
 
 ### Dependencies

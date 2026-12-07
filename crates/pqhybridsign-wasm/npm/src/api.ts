@@ -231,7 +231,7 @@ export interface RawModule {
     index?: number | null,
   ): Uint8Array;
   substrateSeed(phrase: string, password?: string | null): Uint8Array;
-  bip44Seed(
+  ed25519Bip44Seed(
     phrase: string,
     passphrase?: string | null,
     account?: number | null,
@@ -328,7 +328,7 @@ export interface RawModule {
  *
  * A recovery phrase derives each half of a key on its own path:
  * `pqSeed` the post-quantum seed, and `substrateSeed` (polkadot.js and
- * `subkey`) or `bip44Seed` (BIP-44, as Ledger and Talisman) the classical seed.
+ * `subkey`) or `ed25519Bip44Seed` (BIP-44, as Ledger and Talisman) the classical seed.
  * `keygenFromComponentSeeds` takes one of each. `deriveHardJunction` and
  * `deriveHardJunctionPath` derive a master seed from an existing one. **Deriving one child twice, on two
  * different hosts, is the re-keygen hazard**: `deriveHardJunction` and
@@ -380,7 +380,7 @@ export interface PqHybridSignApi {
    * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'`
    * of the BIP-39 seed: the same ed25519 account as Ledger and Talisman. `account` and `index` are as in `pqSeed`.
    */
-  bip44Seed(
+  ed25519Bip44Seed(
     phrase: string,
     passphrase?: string | null,
     account?: number | null,
@@ -423,7 +423,7 @@ export interface PqHybridSignApi {
   keygenFromSeed(suite: Suite, seed: Uint8Array): Promise<KeyPair>;
   /**
    * A keypair from a 32-byte classical seed (`substrateSeed` or
-   * `bip44Seed`) and a 32-byte post-quantum seed (`pqSeed`).
+   * `ed25519Bip44Seed`) and a 32-byte post-quantum seed (`pqSeed`).
    */
   keygenFromComponentSeeds(
     suite: Suite,
@@ -610,10 +610,10 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
       return guard((raw) => raw.substrateSeed(phrase, password));
     },
 
-    async bip44Seed(phrase, passphrase, account, index) {
+    async ed25519Bip44Seed(phrase, passphrase, account, index) {
       checkPhraseArgs(phrase, passphrase);
       checkLevels(account, index);
-      return guard((raw) => raw.bip44Seed(phrase, passphrase, account, index));
+      return guard((raw) => raw.ed25519Bip44Seed(phrase, passphrase, account, index));
     },
 
     async deriveHardJunction(parentMaster, chainCode) {

@@ -372,7 +372,7 @@
 /**
  * Width in bytes of a master seed, everywhere one crosses this boundary:
  * the `out` of [`pqhs_pq_seed`], [`pqhs_substrate_seed`] and
- * [`pqhs_bip44_seed`],
+ * [`pqhs_ed25519_bip44_seed`],
  * [`pqhs_derive_hard_junction`]'s `parent` and `out`, and
  * [`pqhs_derive_hard_junction_path`]'s `parent` and `out`.
  *
@@ -713,7 +713,7 @@ int pqhs_keygen_from_seed(uint8_t suite,
 /**
  * Derive a stateless keypair for `suite` from separately derived
  * component seeds: a 32-byte classical seed (`pqhs_substrate_seed` or
- * `pqhs_bip44_seed`) and a 32-byte post-quantum seed (`pqhs_pq_seed`).
+ * `pqhs_ed25519_bip44_seed`) and a 32-byte post-quantum seed (`pqhs_pq_seed`).
  *
  * # Errors
  *
@@ -799,7 +799,7 @@ const char *pqhs_profile_name(void);
 /**
  * The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
  * QUIP HD v1 (DESIGN.md, "Phrase derivation"). Pass it with a classical
- * seed from `pqhs_substrate_seed` or `pqhs_bip44_seed` to
+ * seed from `pqhs_substrate_seed` or `pqhs_ed25519_bip44_seed` to
  * `pqhs_keygen_from_component_seeds` with the same `suite`. A null
  * `passphrase` is the empty string. `out` holds secret material. Wipe it
  * when finished.
@@ -866,12 +866,12 @@ int pqhs_substrate_seed(const char *phrase, const char *password, uint8_t *out, 
  *
  * As [`pqhs_pq_seed`].
  */
-int pqhs_bip44_seed(const char *phrase,
-                    const char *passphrase,
-                    uint32_t account,
-                    uint32_t index,
-                    uint8_t *out,
-                    size_t out_len);
+int pqhs_ed25519_bip44_seed(const char *phrase,
+                            const char *passphrase,
+                            uint32_t account,
+                            uint32_t index,
+                            uint8_t *out,
+                            size_t out_len);
 
 /**
  * Derive a hard-junction child master seed.

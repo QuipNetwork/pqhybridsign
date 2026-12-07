@@ -10,7 +10,7 @@
 //!   `77204ed8`).
 //! - [`substrate_seed`]: the classical seed that polkadot.js and `subkey`
 //!   derive from the phrase, for sr25519 and ed25519 keys.
-//! - [`bip44_seed`]: the ed25519 seed at the BIP-44 path
+//! - [`ed25519_bip44_seed`]: the ed25519 seed at the BIP-44 path
 //!   `m/44'/354'/account'/0'/index'` of the BIP-39 seed, as Ledger, Talisman
 //!   and polkadot.js `hdLedger` derive it.
 //!
@@ -124,7 +124,7 @@ pub fn substrate_seed(phrase: &str, password: &str) -> Result<Zeroizing<[u8; 32]
 /// [`Error::HdIndexOutOfRange`] when `account` or `index` is `2^31` or more,
 /// checked before the PBKDF2 work. [`Error::InvalidMnemonic`] when the phrase
 /// is not a valid English BIP-39 mnemonic.
-pub fn bip44_seed(
+pub fn ed25519_bip44_seed(
     phrase: &str,
     passphrase: &str,
     account: u32,
@@ -470,7 +470,7 @@ mod tests {
     /// polkadot.js 14.0.3 `hdLedger`: the seed and its ed25519 public key.
     /// The 25th word of the last phrase is `hdLedger`'s passphrase.
     #[test]
-    fn bip44_seeds_and_keys_match_polkadot_js() {
+    fn ed25519_bip44_seeds_and_keys_match_polkadot_js() {
         let kats = [
             (
                 LEGAL,
@@ -514,7 +514,7 @@ mod tests {
             ),
         ];
         for (phrase, passphrase, account, index, seed, ed_pk) in kats {
-            let classical = bip44_seed(phrase, passphrase, account, index).expect("valid");
+            let classical = ed25519_bip44_seed(phrase, passphrase, account, index).expect("valid");
             assert_eq!(hex(&*classical), seed, "{account}/{index}");
             let mut sk = [0u8; 64];
             let mut pk = [0u8; 32];
@@ -598,7 +598,7 @@ mod tests {
                 Some(Error::InvalidMnemonic)
             );
             assert_eq!(substrate_seed(phrase, "").err(), Some(Error::InvalidMnemonic));
-            assert_eq!(bip44_seed(phrase, "", 0, 0).err(), Some(Error::InvalidMnemonic));
+            assert_eq!(ed25519_bip44_seed(phrase, "", 0, 0).err(), Some(Error::InvalidMnemonic));
         }
         // The level is reported even for an invalid phrase, so the range
         // check runs before the PBKDF2 work.
@@ -610,7 +610,10 @@ mod tests {
                 pq_seed(HybridSuite::EdMl44, "legal winner", "", account, index).err(),
                 want
             );
-            assert_eq!(bip44_seed("legal winner", "", account, index).err(), want);
+            assert_eq!(
+                ed25519_bip44_seed("legal winner", "", account, index).err(),
+                want
+            );
         }
     }
 }

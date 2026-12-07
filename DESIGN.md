@@ -858,7 +858,7 @@ The classical seed comes from one of two wallet derivations:
   PBKDF2-HMAC-SHA512 over the phrase's entropy, salted with `"mnemonic" ||
   password`, first 32 bytes. It seeds sr25519 and ed25519 keys, and Substrate
   hard junctions such as `//Alice` apply to it in the integration.
-- `bip44_seed`: the BIP-44 path `m/44'/354'/account'/0'/index'` of
+- `ed25519_bip44_seed`: the BIP-44 path `m/44'/354'/account'/0'/index'` of
   `seed64`, with BIP32-Ed25519 child keys, as Ledger, Talisman and polkadot.js
   `hdLedger` derive it. Wallets that use SLIP-10 for ed25519 derive a
   different key at the same path. Coin type 354 serves every network, so one
