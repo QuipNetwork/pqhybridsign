@@ -317,11 +317,13 @@
 #define PQHS_ERR_BUDGET_STORE_FAILED 20
 
 /**
- * A phrase passed to [`crate::pqhs_pq_seed`] was not a valid English
- * BIP39 mnemonic: a wrong word count, an unknown word, a bad
- * checksum, or bytes that are not valid UTF-8. The four are not
- * distinguished, because telling an attacker which part of a guessed
- * phrase was wrong narrows the search. Mirrors `AbiError::InvalidMnemonic`.
+ * A mnemonic passed to [`crate::pqhs_bip39_root_seed_from_mnemonic`],
+ * [`crate::pqhs_substrate_sr25519_seed`] or
+ * [`crate::pqhs_substrate_ed25519_seed`] was not a valid English BIP39
+ * mnemonic: a wrong word count, an unknown word, a bad checksum, or bytes
+ * that are not valid UTF-8. The four are not distinguished, because telling
+ * an attacker which part of a guessed mnemonic was wrong narrows the search.
+ * Mirrors `AbiError::InvalidMnemonic`.
  */
 #define PQHS_ERR_INVALID_MNEMONIC 21
 
@@ -821,21 +823,21 @@ const char *pqhs_profile_name(void);
  *
  * # Errors
  *
- * `PQHS_ERR_INVALID_MNEMONIC` if `phrase` (or a non-null `passphrase`) is
- * not valid UTF-8, or `phrase` is not a valid English BIP39 mnemonic.
+ * `PQHS_ERR_INVALID_MNEMONIC` if `mnemonic` (or a non-null `passphrase`) is
+ * not valid UTF-8, or `mnemonic` is not a valid English BIP39 mnemonic.
  * `PQHS_ERR_BAD_LENGTH` if `out_len` is not `PQHS_ROOT_SEED_LEN`.
- * `PQHS_ERR_NULL_POINTER` if `phrase` is null, or if `out` is null while
+ * `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or if `out` is null while
  * `out_len` is nonzero.
  *
  * # Safety
  *
- * `phrase` and `passphrase`, if non-null, must each point at a byte
+ * `mnemonic` and `passphrase`, if non-null, must each point at a byte
  * sequence valid for reads up to and including its first NUL byte, for the
  * duration of this call. `out`, if non-null, must be valid for a write of
  * exactly `out_len` bytes for the duration of this call, and must not be
  * aliased by another live pointer.
  */
-int pqhs_bip39_root_seed_from_mnemonic(const char *phrase,
+int pqhs_bip39_root_seed_from_mnemonic(const char *mnemonic,
                                        const char *passphrase,
                                        uint8_t *out,
                                        size_t out_len);
@@ -892,7 +894,7 @@ int pqhs_ed25519_bip44_seed(const uint8_t *root,
                             size_t out_len);
 
 /**
- * The sr25519 seed of the Substrate secret URI `phrase` + `path`, as
+ * The sr25519 seed of the Substrate secret URI `mnemonic` + `path`, as
  * `subkey`, polkadot.js and Talisman derive it. A null or empty `path` is
  * the root account; otherwise `path` is hard junctions such as `//0` or
  * `//polkadot//0`. A null `password` is the empty string. `out` holds
@@ -901,28 +903,28 @@ int pqhs_ed25519_bip44_seed(const uint8_t *root,
  * # Errors
  *
  * `PQHS_ERR_INVALID_DERIVATION_PATH` if `path` is not valid UTF-8 or not
- * hard junctions only. `PQHS_ERR_INVALID_MNEMONIC` if `phrase` (or a
- * non-null `password`) is not valid UTF-8, or `phrase` is not a valid
+ * hard junctions only. `PQHS_ERR_INVALID_MNEMONIC` if `mnemonic` (or a
+ * non-null `password`) is not valid UTF-8, or `mnemonic` is not a valid
  * English BIP39 mnemonic. `PQHS_ERR_BAD_LENGTH` if `out_len` is not
- * `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `phrase` is null, or
+ * `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or
  * if `out` is null while `out_len` is nonzero.
  *
  * # Safety
  *
- * `phrase`, `password` and `path`, if non-null, must each point at a byte
+ * `mnemonic`, `password` and `path`, if non-null, must each point at a byte
  * sequence valid for reads up to and including its first NUL byte, for the
  * duration of this call. `out`, if non-null, must be valid for a write of
  * exactly `out_len` bytes for the duration of this call, and must not be
  * aliased by another live pointer.
  */
-int pqhs_substrate_sr25519_seed(const char *phrase,
+int pqhs_substrate_sr25519_seed(const char *mnemonic,
                                 const char *password,
                                 const char *path,
                                 uint8_t *out,
                                 size_t out_len);
 
 /**
- * The ed25519 seed of the Substrate secret URI `phrase` + `path`.
+ * The ed25519 seed of the Substrate secret URI `mnemonic` + `path`.
  * Otherwise as [`pqhs_substrate_sr25519_seed`].
  *
  * # Errors
@@ -933,7 +935,7 @@ int pqhs_substrate_sr25519_seed(const char *phrase,
  *
  * As [`pqhs_substrate_sr25519_seed`].
  */
-int pqhs_substrate_ed25519_seed(const char *phrase,
+int pqhs_substrate_ed25519_seed(const char *mnemonic,
                                 const char *password,
                                 const char *path,
                                 uint8_t *out,

@@ -261,7 +261,7 @@ export function adoptKey(journal: any, identity: Uint8Array): void;
  *
  * # Secret copies
  *
- * `phrase`, `passphrase` and the seed buffer are wiped on every path. This
+ * `mnemonic`, `passphrase` and the seed buffer are wiped on every path. This
  * function cannot reach the JavaScript strings, the returned `Uint8Array`,
  * or the partial copy that wasm-bindgen's `passStringToWasm0` can leave in
  * linear memory when it reallocates for non-ASCII input. The same holds for
@@ -269,9 +269,9 @@ export function adoptKey(journal: any, identity: Uint8Array): void;
  *
  * # Errors
  *
- * A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic.
+ * A JavaScript `Error` if `mnemonic` is not a valid English BIP39 mnemonic.
  */
-export function bip39RootSeedFromMnemonic(phrase: string, passphrase?: string | null): Uint8Array;
+export function bip39RootSeedFromMnemonic(mnemonic: string, passphrase?: string | null): Uint8Array;
 
 /**
  * Derive a hard-junction child master seed.
@@ -606,26 +606,26 @@ export function signatureLen(suite: string): number;
 export function storedPublicKeyLen(suite: string): number;
 
 /**
- * The ed25519 seed of the Substrate secret URI `phrase` + `path`.
+ * The ed25519 seed of the Substrate secret URI `mnemonic` + `path`.
  * Otherwise as `substrateSr25519Seed`.
  *
  * # Errors
  *
  * As `substrateSr25519Seed`.
  */
-export function substrateEd25519Seed(phrase: string, password?: string | null, path?: string | null): Uint8Array;
+export function substrateEd25519Seed(mnemonic: string, password?: string | null, path?: string | null): Uint8Array;
 
 /**
- * The sr25519 seed of the Substrate secret URI `phrase` + `path`, as
+ * The sr25519 seed of the Substrate secret URI `mnemonic` + `path`, as
  * `subkey`, polkadot.js and Talisman derive it. `path` is empty or absent
  * for the root account, or hard junctions such as `//0` or `//polkadot//0`.
  *
  * # Errors
  *
- * A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic,
+ * A JavaScript `Error` if `mnemonic` is not a valid English BIP39 mnemonic,
  * or if `path` is not hard junctions only.
  */
-export function substrateSr25519Seed(phrase: string, password?: string | null, path?: string | null): Uint8Array;
+export function substrateSr25519Seed(mnemonic: string, password?: string | null, path?: string | null): Uint8Array;
 
 /**
  * Verify `sig` over `msg` under `ctx` for `suite`, against `public_key`.

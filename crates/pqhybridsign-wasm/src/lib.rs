@@ -1528,7 +1528,7 @@ fn seed_array<const N: usize>(
 ///
 /// # Secret copies
 ///
-/// `phrase`, `passphrase` and the seed buffer are wiped on every path. This
+/// `mnemonic`, `passphrase` and the seed buffer are wiped on every path. This
 /// function cannot reach the JavaScript strings, the returned `Uint8Array`,
 /// or the partial copy that wasm-bindgen's `passStringToWasm0` can leave in
 /// linear memory when it reallocates for non-ASCII input. The same holds for
@@ -1536,18 +1536,18 @@ fn seed_array<const N: usize>(
 ///
 /// # Errors
 ///
-/// A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic.
+/// A JavaScript `Error` if `mnemonic` is not a valid English BIP39 mnemonic.
 #[wasm_bindgen(js_name = bip39RootSeedFromMnemonic)]
 pub fn bip39_root_seed_from_mnemonic(
-    phrase: String,
+    mnemonic: String,
     passphrase: Option<String>,
 ) -> Result<Uint8Array, JsValue> {
     // First, before any `?`: every return path below then wipes the copies.
-    let phrase = Zeroizing::new(phrase);
+    let mnemonic = Zeroizing::new(mnemonic);
     let passphrase = passphrase.map(Zeroizing::new);
     seed_array::<{ pqhybridsign_abi::ROOT_SEED_LEN }>(|out| {
         pqhybridsign_abi::bip39_root_seed_from_mnemonic(
-            &phrase,
+            &mnemonic,
             passphrase.as_deref().map(String::as_str),
             out,
         )
@@ -1624,25 +1624,25 @@ pub fn ed25519_bip44_seed(
     })
 }
 
-/// The sr25519 seed of the Substrate secret URI `phrase` + `path`, as
+/// The sr25519 seed of the Substrate secret URI `mnemonic` + `path`, as
 /// `subkey`, polkadot.js and Talisman derive it. `path` is empty or absent
 /// for the root account, or hard junctions such as `//0` or `//polkadot//0`.
 ///
 /// # Errors
 ///
-/// A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic,
+/// A JavaScript `Error` if `mnemonic` is not a valid English BIP39 mnemonic,
 /// or if `path` is not hard junctions only.
 #[wasm_bindgen(js_name = substrateSr25519Seed)]
 pub fn substrate_sr25519_seed(
-    phrase: String,
+    mnemonic: String,
     password: Option<String>,
     path: Option<String>,
 ) -> Result<Uint8Array, JsValue> {
-    let phrase = Zeroizing::new(phrase);
+    let mnemonic = Zeroizing::new(mnemonic);
     let password = password.map(Zeroizing::new);
     seed_array::<{ pqhybridsign_abi::MASTER_SEED_LEN }>(|out| {
         pqhybridsign_abi::substrate_sr25519_seed(
-            &phrase,
+            &mnemonic,
             password.as_deref().map(String::as_str),
             path.as_deref().unwrap_or(""),
             out,
@@ -1650,7 +1650,7 @@ pub fn substrate_sr25519_seed(
     })
 }
 
-/// The ed25519 seed of the Substrate secret URI `phrase` + `path`.
+/// The ed25519 seed of the Substrate secret URI `mnemonic` + `path`.
 /// Otherwise as `substrateSr25519Seed`.
 ///
 /// # Errors
@@ -1658,15 +1658,15 @@ pub fn substrate_sr25519_seed(
 /// As `substrateSr25519Seed`.
 #[wasm_bindgen(js_name = substrateEd25519Seed)]
 pub fn substrate_ed25519_seed(
-    phrase: String,
+    mnemonic: String,
     password: Option<String>,
     path: Option<String>,
 ) -> Result<Uint8Array, JsValue> {
-    let phrase = Zeroizing::new(phrase);
+    let mnemonic = Zeroizing::new(mnemonic);
     let password = password.map(Zeroizing::new);
     seed_array::<{ pqhybridsign_abi::MASTER_SEED_LEN }>(|out| {
         pqhybridsign_abi::substrate_ed25519_seed(
-            &phrase,
+            &mnemonic,
             password.as_deref().map(String::as_str),
             path.as_deref().unwrap_or(""),
             out,

@@ -88,14 +88,14 @@ pub const ROOT_SEED_LEN: usize = mnemonic::ROOT_SEED_LEN;
 ///
 /// # Errors
 ///
-/// [`AbiError::InvalidMnemonic`] if `phrase` is not a valid English BIP39
+/// [`AbiError::InvalidMnemonic`] if `mnemonic` is not a valid English BIP39
 /// mnemonic.
 pub fn bip39_root_seed_from_mnemonic(
-    phrase: &str,
+    mnemonic: &str,
     passphrase: Option<&str>,
     out: &mut [u8; ROOT_SEED_LEN],
 ) -> Result<(), AbiError> {
-    let seed = mnemonic::bip39_root_seed_from_mnemonic(phrase, passphrase.unwrap_or(""))?;
+    let seed = mnemonic::bip39_root_seed_from_mnemonic(mnemonic, passphrase.unwrap_or(""))?;
     out.copy_from_slice(&*seed);
     Ok(())
 }
@@ -149,7 +149,7 @@ pub fn ed25519_bip44_seed(
     Ok(())
 }
 
-/// The sr25519 seed of the Substrate secret URI `phrase` + `path`, as
+/// The sr25519 seed of the Substrate secret URI `mnemonic` + `path`, as
 /// `subkey`, polkadot.js and Talisman derive it
 /// (`pqhybridsign::mnemonic::substrate_sr25519_seed`; `None` is an empty
 /// password). `path` is empty for the root account, or hard junctions such
@@ -158,21 +158,21 @@ pub fn ed25519_bip44_seed(
 ///
 /// # Errors
 ///
-/// [`AbiError::InvalidMnemonic`] if `phrase` is not a valid English BIP39
+/// [`AbiError::InvalidMnemonic`] if `mnemonic` is not a valid English BIP39
 /// mnemonic. [`AbiError::InvalidDerivationPath`] if `path` is not hard
 /// junctions only.
 pub fn substrate_sr25519_seed(
-    phrase: &str,
+    mnemonic: &str,
     password: Option<&str>,
     path: &str,
     out: &mut [u8; MASTER_SEED_LEN],
 ) -> Result<(), AbiError> {
-    let seed = mnemonic::substrate_sr25519_seed(phrase, password.unwrap_or(""), path)?;
+    let seed = mnemonic::substrate_sr25519_seed(mnemonic, password.unwrap_or(""), path)?;
     out.copy_from_slice(&*seed);
     Ok(())
 }
 
-/// The ed25519 seed of the Substrate secret URI `phrase` + `path`
+/// The ed25519 seed of the Substrate secret URI `mnemonic` + `path`
 /// (`pqhybridsign::mnemonic::substrate_ed25519_seed`). Otherwise as
 /// [`substrate_sr25519_seed`].
 ///
@@ -180,12 +180,12 @@ pub fn substrate_sr25519_seed(
 ///
 /// As [`substrate_sr25519_seed`].
 pub fn substrate_ed25519_seed(
-    phrase: &str,
+    mnemonic: &str,
     password: Option<&str>,
     path: &str,
     out: &mut [u8; MASTER_SEED_LEN],
 ) -> Result<(), AbiError> {
-    let seed = mnemonic::substrate_ed25519_seed(phrase, password.unwrap_or(""), path)?;
+    let seed = mnemonic::substrate_ed25519_seed(mnemonic, password.unwrap_or(""), path)?;
     out.copy_from_slice(&*seed);
     Ok(())
 }

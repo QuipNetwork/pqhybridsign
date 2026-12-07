@@ -45,16 +45,16 @@ fn root_seed(py: Python<'_>, root: &Bound<'_, PyAny>) -> PyResult<Zeroizing<[u8;
 ///
 /// # Errors
 ///
-/// `InvalidMnemonicError` if `phrase` is not a valid English BIP39 mnemonic.
+/// `InvalidMnemonicError` if `mnemonic` is not a valid English BIP39 mnemonic.
 #[pyfunction]
-#[pyo3(signature = (phrase, passphrase=None))]
+#[pyo3(signature = (mnemonic, passphrase=None))]
 fn bip39_root_seed_from_mnemonic(
     py: Python<'_>,
-    phrase: &str,
+    mnemonic: &str,
     passphrase: Option<&str>,
 ) -> PyResult<Py<PyBytes>> {
     seed_bytes::<ROOT_SEED_LEN>(py, |out| {
-        pqhybridsign_abi::bip39_root_seed_from_mnemonic(phrase, passphrase, out)
+        pqhybridsign_abi::bip39_root_seed_from_mnemonic(mnemonic, passphrase, out)
     })
 }
 
@@ -108,7 +108,7 @@ fn ed25519_bip44_seed(
     })
 }
 
-/// The sr25519 seed of the Substrate secret URI `phrase` + `path`, as
+/// The sr25519 seed of the Substrate secret URI `mnemonic` + `path`, as
 /// `subkey`, polkadot.js and Talisman derive it. `path` is empty for the
 /// root account, or hard junctions such as `//0` or `//polkadot//0`. The
 /// returned seed holds secret material; see `bip39_root_seed_from_mnemonic`
@@ -116,37 +116,37 @@ fn ed25519_bip44_seed(
 ///
 /// # Errors
 ///
-/// `InvalidMnemonicError` if `phrase` is not a valid English BIP39 mnemonic.
+/// `InvalidMnemonicError` if `mnemonic` is not a valid English BIP39 mnemonic.
 /// `InvalidDerivationPathError` if `path` is not hard junctions only.
 #[pyfunction]
-#[pyo3(signature = (phrase, password=None, path=""))]
+#[pyo3(signature = (mnemonic, password=None, path=""))]
 fn substrate_sr25519_seed(
     py: Python<'_>,
-    phrase: &str,
+    mnemonic: &str,
     password: Option<&str>,
     path: &str,
 ) -> PyResult<Py<PyBytes>> {
     seed_bytes::<MASTER_SEED_LEN>(py, |out| {
-        pqhybridsign_abi::substrate_sr25519_seed(phrase, password, path, out)
+        pqhybridsign_abi::substrate_sr25519_seed(mnemonic, password, path, out)
     })
 }
 
-/// The ed25519 seed of the Substrate secret URI `phrase` + `path`.
+/// The ed25519 seed of the Substrate secret URI `mnemonic` + `path`.
 /// Otherwise as `substrate_sr25519_seed`.
 ///
 /// # Errors
 ///
 /// As `substrate_sr25519_seed`.
 #[pyfunction]
-#[pyo3(signature = (phrase, password=None, path=""))]
+#[pyo3(signature = (mnemonic, password=None, path=""))]
 fn substrate_ed25519_seed(
     py: Python<'_>,
-    phrase: &str,
+    mnemonic: &str,
     password: Option<&str>,
     path: &str,
 ) -> PyResult<Py<PyBytes>> {
     seed_bytes::<MASTER_SEED_LEN>(py, |out| {
-        pqhybridsign_abi::substrate_ed25519_seed(phrase, password, path, out)
+        pqhybridsign_abi::substrate_ed25519_seed(mnemonic, password, path, out)
     })
 }
 

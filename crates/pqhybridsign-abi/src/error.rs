@@ -133,11 +133,12 @@ pub enum AbiError {
     /// the same terms: nothing was recorded, so the same unit of budget is
     /// still available once the storage fault is repaired.
     BudgetStoreFailed = 20,
-    /// A phrase passed to a phrase function such as [`crate::pq_seed`] was
-    /// not a valid English BIP39 mnemonic: a wrong word count, an unknown
-    /// word, or a bad checksum. The three are not distinguished, because
-    /// telling an attacker which part of a guessed phrase was wrong narrows
-    /// the search.
+    /// A mnemonic passed to [`crate::bip39_root_seed_from_mnemonic`],
+    /// [`crate::substrate_sr25519_seed`] or [`crate::substrate_ed25519_seed`]
+    /// was not a valid English BIP39 mnemonic: a wrong word count, an
+    /// unknown word, or a bad checksum. The three are not distinguished,
+    /// because telling an attacker which part of a guessed mnemonic was wrong
+    /// narrows the search.
     /// Mirrors [`CoreError::InvalidMnemonic`].
     InvalidMnemonic = 21,
     /// A hybrid VRF proof did not verify under the public key and input it

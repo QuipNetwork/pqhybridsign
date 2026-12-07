@@ -51,7 +51,7 @@ const _: () = assert!(PQHS_ROOT_SEED_LEN == ROOT_SEED_LEN);
 /// [`crate::error::PQHS_ERR_NULL_POINTER`] if `ptr` is null.
 /// [`crate::error::PQHS_ERR_INVALID_MNEMONIC`] if the bytes up to the
 /// terminator are not valid UTF-8: not a distinct status, because a mnemonic
-/// phrase is English text and bytes that are not valid UTF-8 are exactly as
+/// mnemonic is English text and bytes that are not valid UTF-8 are exactly as
 /// unusable as a wrong word.
 ///
 /// # Safety
@@ -71,7 +71,7 @@ unsafe fn borrow_required_c_str<'a>(ptr: *const c_char) -> Result<&'a str, c_int
 }
 
 /// Borrow an optional NUL-terminated C string as `&str`. A null `ptr` reads
-/// as absent (`None`), which the phrase functions treat as an empty
+/// as absent (`None`), which the mnemonic functions treat as an empty
 /// passphrase. This is the null-means-absent convention this crate
 /// uses for `ctx` and `nonce` elsewhere.
 ///
@@ -102,25 +102,25 @@ fn exact_mut<const N: usize>(slice: &mut [u8]) -> Result<&mut [u8; N], c_int> {
     slice.try_into().map_err(|_| PQHS_ERR_BAD_LENGTH)
 }
 
-/// Borrow the phrase, the optional passphrase and the `N`-byte output that
+/// Borrow the mnemonic, the optional passphrase and the `N`-byte output that
 /// every mnemonic function takes.
 ///
 /// # Safety
 ///
 /// As the mnemonic functions below.
-unsafe fn phrase_args<'a, const N: usize>(
-    phrase: *const c_char,
+unsafe fn mnemonic_args<'a, const N: usize>(
+    mnemonic: *const c_char,
     passphrase: *const c_char,
     out: *mut u8,
     out_len: usize,
 ) -> Result<(&'a str, Option<&'a str>, &'a mut [u8; N]), c_int> {
     // SAFETY: forwarded to the caller.
-    let phrase = unsafe { borrow_required_c_str(phrase) }?;
+    let mnemonic = unsafe { borrow_required_c_str(mnemonic) }?;
     // SAFETY: forwarded to the caller.
     let passphrase = unsafe { borrow_optional_c_str(passphrase) }?;
     // SAFETY: forwarded to the caller.
     let out = unsafe { borrow_slice_mut(out, out_len) }?;
-    Ok((phrase, passphrase, exact_mut::<N>(out)?))
+    Ok((mnemonic, passphrase, exact_mut::<N>(out)?))
 }
 
 /// Borrow the root seed and the 32-byte output of a leaf function.
@@ -155,31 +155,31 @@ fn status(result: Result<(), AbiError>) -> c_int {
 ///
 /// # Errors
 ///
-/// `PQHS_ERR_INVALID_MNEMONIC` if `phrase` (or a non-null `passphrase`) is
-/// not valid UTF-8, or `phrase` is not a valid English BIP39 mnemonic.
+/// `PQHS_ERR_INVALID_MNEMONIC` if `mnemonic` (or a non-null `passphrase`) is
+/// not valid UTF-8, or `mnemonic` is not a valid English BIP39 mnemonic.
 /// `PQHS_ERR_BAD_LENGTH` if `out_len` is not `PQHS_ROOT_SEED_LEN`.
-/// `PQHS_ERR_NULL_POINTER` if `phrase` is null, or if `out` is null while
+/// `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or if `out` is null while
 /// `out_len` is nonzero.
 ///
 /// # Safety
 ///
-/// `phrase` and `passphrase`, if non-null, must each point at a byte
+/// `mnemonic` and `passphrase`, if non-null, must each point at a byte
 /// sequence valid for reads up to and including its first NUL byte, for the
 /// duration of this call. `out`, if non-null, must be valid for a write of
 /// exactly `out_len` bytes for the duration of this call, and must not be
 /// aliased by another live pointer.
 #[no_mangle]
 pub unsafe extern "C" fn pqhs_bip39_root_seed_from_mnemonic(
-    phrase: *const c_char,
+    mnemonic: *const c_char,
     passphrase: *const c_char,
     out: *mut u8,
     out_len: usize,
 ) -> c_int {
     guard(move || {
         // SAFETY: forwarded to the caller.
-        match unsafe { phrase_args::<ROOT_SEED_LEN>(phrase, passphrase, out, out_len) } {
-            Ok((phrase, passphrase, out)) => status(
-                pqhybridsign_abi::bip39_root_seed_from_mnemonic(phrase, passphrase, out),
+        match unsafe { mnemonic_args::<ROOT_SEED_LEN>(mnemonic, passphrase, out, out_len) } {
+            Ok((mnemonic, passphrase, out)) => status(
+                pqhybridsign_abi::bip39_root_seed_from_mnemonic(mnemonic, passphrase, out),
             ),
             Err(e) => e,
         }
@@ -261,7 +261,7 @@ pub unsafe extern "C" fn pqhs_ed25519_bip44_seed(
     })
 }
 
-/// An ABI Substrate seed function: phrase, password, path, output.
+/// An ABI Substrate seed function: mnemonic, password, path, output.
 type SubstrateDerive =
     fn(&str, Option<&str>, &str, &mut [u8; MASTER_SEED_LEN]) -> Result<(), AbiError>;
 
@@ -272,7 +272,7 @@ type SubstrateDerive =
 /// As [`pqhs_substrate_sr25519_seed`].
 unsafe fn substrate_seed(
     derive: SubstrateDerive,
-    phrase: *const c_char,
+    mnemonic: *const c_char,
     password: *const c_char,
     path: *const c_char,
     out: *mut u8,
@@ -284,13 +284,13 @@ unsafe fn substrate_seed(
         Err(_) => return code_of(AbiError::InvalidDerivationPath),
     };
     // SAFETY: forwarded to the caller.
-    match unsafe { phrase_args::<MASTER_SEED_LEN>(phrase, password, out, out_len) } {
-        Ok((phrase, password, out)) => status(derive(phrase, password, path, out)),
+    match unsafe { mnemonic_args::<MASTER_SEED_LEN>(mnemonic, password, out, out_len) } {
+        Ok((mnemonic, password, out)) => status(derive(mnemonic, password, path, out)),
         Err(e) => e,
     }
 }
 
-/// The sr25519 seed of the Substrate secret URI `phrase` + `path`, as
+/// The sr25519 seed of the Substrate secret URI `mnemonic` + `path`, as
 /// `subkey`, polkadot.js and Talisman derive it. A null or empty `path` is
 /// the root account; otherwise `path` is hard junctions such as `//0` or
 /// `//polkadot//0`. A null `password` is the empty string. `out` holds
@@ -299,22 +299,22 @@ unsafe fn substrate_seed(
 /// # Errors
 ///
 /// `PQHS_ERR_INVALID_DERIVATION_PATH` if `path` is not valid UTF-8 or not
-/// hard junctions only. `PQHS_ERR_INVALID_MNEMONIC` if `phrase` (or a
-/// non-null `password`) is not valid UTF-8, or `phrase` is not a valid
+/// hard junctions only. `PQHS_ERR_INVALID_MNEMONIC` if `mnemonic` (or a
+/// non-null `password`) is not valid UTF-8, or `mnemonic` is not a valid
 /// English BIP39 mnemonic. `PQHS_ERR_BAD_LENGTH` if `out_len` is not
-/// `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `phrase` is null, or
+/// `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or
 /// if `out` is null while `out_len` is nonzero.
 ///
 /// # Safety
 ///
-/// `phrase`, `password` and `path`, if non-null, must each point at a byte
+/// `mnemonic`, `password` and `path`, if non-null, must each point at a byte
 /// sequence valid for reads up to and including its first NUL byte, for the
 /// duration of this call. `out`, if non-null, must be valid for a write of
 /// exactly `out_len` bytes for the duration of this call, and must not be
 /// aliased by another live pointer.
 #[no_mangle]
 pub unsafe extern "C" fn pqhs_substrate_sr25519_seed(
-    phrase: *const c_char,
+    mnemonic: *const c_char,
     password: *const c_char,
     path: *const c_char,
     out: *mut u8,
@@ -325,7 +325,7 @@ pub unsafe extern "C" fn pqhs_substrate_sr25519_seed(
         unsafe {
             substrate_seed(
                 pqhybridsign_abi::substrate_sr25519_seed,
-                phrase,
+                mnemonic,
                 password,
                 path,
                 out,
@@ -335,7 +335,7 @@ pub unsafe extern "C" fn pqhs_substrate_sr25519_seed(
     })
 }
 
-/// The ed25519 seed of the Substrate secret URI `phrase` + `path`.
+/// The ed25519 seed of the Substrate secret URI `mnemonic` + `path`.
 /// Otherwise as [`pqhs_substrate_sr25519_seed`].
 ///
 /// # Errors
@@ -347,7 +347,7 @@ pub unsafe extern "C" fn pqhs_substrate_sr25519_seed(
 /// As [`pqhs_substrate_sr25519_seed`].
 #[no_mangle]
 pub unsafe extern "C" fn pqhs_substrate_ed25519_seed(
-    phrase: *const c_char,
+    mnemonic: *const c_char,
     password: *const c_char,
     path: *const c_char,
     out: *mut u8,
@@ -358,7 +358,7 @@ pub unsafe extern "C" fn pqhs_substrate_ed25519_seed(
         unsafe {
             substrate_seed(
                 pqhybridsign_abi::substrate_ed25519_seed,
-                phrase,
+                mnemonic,
                 password,
                 path,
                 out,
@@ -543,12 +543,12 @@ mod tests {
     #[test]
     fn a_non_utf8_phrase_or_path_is_refused() {
         // Not `main.c`-style: built directly from bytes, since a valid BIP39
-        // phrase is ASCII and cannot exercise this path.
+        // mnemonic is ASCII and cannot exercise this path.
         let bytes = [b'a', b'b', 0xff, 0x00];
-        let phrase = cstr(PHRASE);
+        let mnemonic = cstr(PHRASE);
         let mut root = [0u8; ROOT_SEED_LEN];
         let mut seed = [0u8; MASTER_SEED_LEN];
-        // SAFETY: `bytes` and `phrase` are live, NUL-terminated byte buffers
+        // SAFETY: `bytes` and `mnemonic` are live, NUL-terminated byte buffers
         // for the duration of each call; `root` and `seed` are live local
         // buffers of exactly the lengths passed.
         unsafe {
@@ -563,7 +563,7 @@ mod tests {
             );
             assert_eq!(
                 pqhs_substrate_sr25519_seed(
-                    phrase.as_ptr(),
+                    mnemonic.as_ptr(),
                     std::ptr::null(),
                     bytes.as_ptr().cast(),
                     seed.as_mut_ptr(),
@@ -576,7 +576,7 @@ mod tests {
 
     #[test]
     fn a_null_pointer_in_every_required_position_is_refused() {
-        let phrase = cstr(PHRASE);
+        let mnemonic = cstr(PHRASE);
         let mut root = [0u8; ROOT_SEED_LEN];
         let mut seed = [0u8; MASTER_SEED_LEN];
         // SAFETY: every pointer is either the null pointer under test, a
@@ -591,11 +591,11 @@ mod tests {
                     root.len(),
                 ),
                 PQHS_ERR_NULL_POINTER,
-                "null phrase"
+                "null mnemonic"
             );
             assert_eq!(
                 pqhs_substrate_ed25519_seed(
-                    phrase.as_ptr(),
+                    mnemonic.as_ptr(),
                     std::ptr::null(),
                     std::ptr::null(),
                     std::ptr::null_mut(),

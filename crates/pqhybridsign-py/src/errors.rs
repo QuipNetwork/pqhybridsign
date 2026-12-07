@@ -116,7 +116,7 @@ sub_exception!(
     InvalidMnemonicError,
     "The recovery phrase is not a valid English BIP39 mnemonic: a wrong word count, an \
      unknown word, or a bad checksum. The three are not distinguished, because telling an \
-     attacker which part of a guessed phrase was wrong narrows the search."
+     attacker which part of a guessed mnemonic was wrong narrows the search."
 );
 sub_exception!(
     HdIndexOutOfRangeError,

@@ -89,7 +89,7 @@ pub enum Error {
     /// Nothing was recorded, so the same unit of budget is still available
     /// once the storage fault is repaired.
     BudgetStoreFailed,
-    /// A phrase passed to a `mnemonic` function was not a valid English
+    /// A mnemonic passed to a `mnemonic` function was not a valid English
     /// BIP39 mnemonic: wrong word count, an unknown word, or a bad checksum.
     #[cfg(feature = "mnemonic")]
     InvalidMnemonic,

@@ -78,8 +78,8 @@ impl HybridSuite {
 /// Length of the BIP-39 root seed, in bytes.
 pub const ROOT_SEED_LEN: usize = 64;
 
-/// The 64-byte BIP-39 root seed of `phrase` and `passphrase`:
-/// PBKDF2-HMAC-SHA512 over the NFKD phrase text, salted with
+/// The 64-byte BIP-39 root seed of `mnemonic` and `passphrase`:
+/// PBKDF2-HMAC-SHA512 over the NFKD mnemonic text, salted with
 /// `"mnemonic" || NFKD(passphrase)`, 2048 rounds, as `@scure/bip39`
 /// computes it for `hd.ts`.
 ///
@@ -88,17 +88,17 @@ pub const ROOT_SEED_LEN: usize = 64;
 ///
 /// # Errors
 ///
-/// [`Error::InvalidMnemonic`] when the phrase is not a valid English BIP-39
+/// [`Error::InvalidMnemonic`] when the mnemonic is not a valid English BIP-39
 /// mnemonic.
 pub fn bip39_root_seed_from_mnemonic(
-    phrase: &str,
+    mnemonic: &str,
     passphrase: &str,
 ) -> Result<Zeroizing<[u8; ROOT_SEED_LEN]>> {
-    let (phrase, _) = parse(phrase)?;
+    let (mnemonic, _) = parse(mnemonic)?;
     let passphrase = nfkd_wiped(passphrase);
     let mut seed = Zeroizing::new([0u8; ROOT_SEED_LEN]);
     pbkdf2_hmac_sha512(
-        phrase.as_bytes(),
+        mnemonic.as_bytes(),
         &[b"mnemonic", passphrase.as_bytes()],
         PBKDF2_ROUNDS,
         &mut seed,
@@ -148,24 +148,24 @@ pub fn ed25519_bip44_seed(
 }
 
 /// The 32-byte sr25519 seed of the Substrate secret URI
-/// `phrase` + `path` + `///password`, as `subkey`, polkadot.js and Talisman
-/// derive it: the mini-secret from the phrase's entropy, then schnorrkel
+/// `mnemonic` + `path` + `///password`, as `subkey`, polkadot.js and Talisman
+/// derive it: the mini-secret from the mnemonic's entropy, then schnorrkel
 /// hard derivation for each `//` junction. `path` is empty for the root
 /// account, or hard junctions such as `//0`, `//polkadot` or
 /// `//polkadot//0`.
 ///
 /// # Errors
 ///
-/// [`Error::InvalidMnemonic`] when the phrase is not a valid English BIP-39
+/// [`Error::InvalidMnemonic`] when the mnemonic is not a valid English BIP-39
 /// mnemonic. [`Error::InvalidDerivationPath`] for a soft (`/`) junction, a
 /// `///` password, an empty or `0x` junction, or a number above `u64::MAX`.
 pub fn substrate_sr25519_seed(
-    phrase: &str,
+    mnemonic: &str,
     password: &str,
     path: &str,
 ) -> Result<Zeroizing<[u8; 32]>> {
     let codes = chain_codes(path)?;
-    let mut seed = mini_secret(phrase, password)?;
+    let mut seed = mini_secret(mnemonic, password)?;
     for code in &codes {
         let mut mini = MiniSecretKey::from_bytes(&seed[..]).map_err(|_| Error::ComponentFailure)?;
         let mut secret = mini.expand(ExpansionMode::Ed25519);
@@ -179,8 +179,8 @@ pub fn substrate_sr25519_seed(
 }
 
 /// The 32-byte ed25519 seed of the Substrate secret URI
-/// `phrase` + `path` + `///password`, as `subkey`, polkadot.js and Talisman
-/// derive it: the mini-secret from the phrase's entropy, then
+/// `mnemonic` + `path` + `///password`, as `subkey`, polkadot.js and Talisman
+/// derive it: the mini-secret from the mnemonic's entropy, then
 /// `blake2_256(SCALE("Ed25519HDKD") || seed || chain code)` for each `//`
 /// junction. `path` is as in [`substrate_sr25519_seed`].
 ///
@@ -188,12 +188,12 @@ pub fn substrate_sr25519_seed(
 ///
 /// As [`substrate_sr25519_seed`].
 pub fn substrate_ed25519_seed(
-    phrase: &str,
+    mnemonic: &str,
     password: &str,
     path: &str,
 ) -> Result<Zeroizing<[u8; 32]>> {
     let codes = chain_codes(path)?;
-    let mut seed = mini_secret(phrase, password)?;
+    let mut seed = mini_secret(mnemonic, password)?;
     for code in &codes {
         let mut hash = Blake2b256::new();
         // SCALE encoding of the string: a compact length, then the bytes.
@@ -206,12 +206,12 @@ pub fn substrate_ed25519_seed(
     Ok(seed)
 }
 
-/// The Substrate mini-secret: PBKDF2-HMAC-SHA512 over the phrase's entropy,
+/// The Substrate mini-secret: PBKDF2-HMAC-SHA512 over the mnemonic's entropy,
 /// salted with `"mnemonic" || password`, first 32 bytes. `password` is not
 /// normalized, as in Substrate.
-fn mini_secret(phrase: &str, password: &str) -> Result<Zeroizing<[u8; 32]>> {
-    let (_, mnemonic) = parse(phrase)?;
-    let (mut entropy, len) = mnemonic.to_entropy_array();
+fn mini_secret(mnemonic: &str, password: &str) -> Result<Zeroizing<[u8; 32]>> {
+    let (_, parsed) = parse(mnemonic)?;
+    let (mut entropy, len) = parsed.to_entropy_array();
     let mut seed = Zeroizing::new([0u8; 64]);
     pbkdf2_hmac_sha512(
         &entropy[..len],
@@ -381,8 +381,8 @@ fn is_js_whitespace(c: char) -> bool {
 }
 
 /// `hd.ts`'s `normalizeMnemonic`: `trim().replace(/\s+/g, " ")`.
-fn normalize_mnemonic(phrase: &str) -> String {
-    let words: Vec<&str> = phrase
+fn normalize_mnemonic(mnemonic: &str) -> String {
+    let words: Vec<&str> = mnemonic
         .split(is_js_whitespace)
         .filter(|w| !w.is_empty())
         .collect();
@@ -399,21 +399,21 @@ fn nfkd_wiped(text: &str) -> Zeroizing<String> {
     out
 }
 
-/// The phrase in NFKD with single spaces, and its parsed mnemonic.
-fn parse(phrase: &str) -> Result<(Zeroizing<String>, bip39::Mnemonic)> {
-    let normalized = Zeroizing::new(normalize_mnemonic(phrase));
+/// The mnemonic in NFKD with single spaces, and its parsed form.
+fn parse(mnemonic: &str) -> Result<(Zeroizing<String>, bip39::Mnemonic)> {
+    let normalized = Zeroizing::new(normalize_mnemonic(mnemonic));
     // scure splits on single spaces, so a word containing U+0085 is not in
     // its wordlist. `bip39` would split on it, so refuse it here.
     if normalized.chars().any(|c| c != ' ' && c.is_whitespace()) {
         return Err(Error::InvalidMnemonic);
     }
     // BIP-39 applies NFKD, so a ligature or a fullwidth word gives the ASCII
-    // word. A valid phrase in NFKD is the wordlist words joined by single
+    // word. A valid mnemonic in NFKD is the wordlist words joined by single
     // spaces, which is the PBKDF2 password scure uses.
-    let phrase = nfkd_wiped(&normalized);
-    let mnemonic = bip39::Mnemonic::parse_in_normalized(bip39::Language::English, &phrase)
+    let mnemonic = nfkd_wiped(&normalized);
+    let parsed = bip39::Mnemonic::parse_in_normalized(bip39::Language::English, &mnemonic)
         .map_err(|_| Error::InvalidMnemonic)?;
-    Ok((phrase, mnemonic))
+    Ok((mnemonic, parsed))
 }
 
 #[cfg(test)]
@@ -426,8 +426,8 @@ mod tests {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    fn root(phrase: &str, passphrase: &str) -> Zeroizing<[u8; ROOT_SEED_LEN]> {
-        bip39_root_seed_from_mnemonic(phrase, passphrase).expect("valid phrase")
+    fn root(mnemonic: &str, passphrase: &str) -> Zeroizing<[u8; ROOT_SEED_LEN]> {
+        bip39_root_seed_from_mnemonic(mnemonic, passphrase).expect("valid mnemonic")
     }
 
     const LEGAL: &str =
@@ -461,10 +461,10 @@ mod tests {
     /// and the root polkadot.js `mnemonicToLegacySeed(.., 64)` gives.
     #[test]
     fn root_seeds_match_the_reference_vectors() {
-        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon \
+        let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon \
                       abandon abandon abandon about";
         assert_eq!(
-            hex(&*root(phrase, "TREZOR")),
+            hex(&*root(mnemonic, "TREZOR")),
             "c55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e53495531f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04"
         );
         assert_eq!(
@@ -534,8 +534,8 @@ mod tests {
                 "68e6464f01ee65f9f0d44d27ffcb2e60ccaf1785433ffe26269f36c007f1edc1",
             ),
         ];
-        for (suite, phrase, passphrase, account, index, want) in kats {
-            let seed = pq_seed(&root(phrase, passphrase), suite, account, index).expect("valid");
+        for (suite, mnemonic, passphrase, account, index, want) in kats {
+            let seed = pq_seed(&root(mnemonic, passphrase), suite, account, index).expect("valid");
             assert_eq!(hex(&*seed), want, "{suite:?} {account}/{index}");
         }
     }
@@ -659,17 +659,17 @@ mod tests {
                 "50d0746c489eb47f6bc781b143c7cde93bdcfbe1b92dcccc576af2d6ab495104",
             ),
         ];
-        for (phrase, password, path, ed_seed, sr_pk, ed_pk) in kats {
-            let ed = substrate_ed25519_seed(phrase, password, path).expect("valid");
+        for (mnemonic, password, path, ed_seed, sr_pk, ed_pk) in kats {
+            let ed = substrate_ed25519_seed(mnemonic, password, path).expect("valid");
             assert_eq!(hex(&*ed), ed_seed, "{path}");
             assert_eq!(ed25519_public(&ed), ed_pk, "{path}");
-            let sr = substrate_sr25519_seed(phrase, password, path).expect("valid");
+            let sr = substrate_sr25519_seed(mnemonic, password, path).expect("valid");
             assert_eq!(sr25519_public(&sr), sr_pk, "{path}");
         }
     }
 
     /// polkadot.js 14.0.3 `hdLedger`: the seed and its ed25519 public key.
-    /// The 25th word of the last phrase is `hdLedger`'s passphrase.
+    /// The 25th word of the last mnemonic is `hdLedger`'s passphrase.
     #[test]
     fn ed25519_bip44_seeds_and_keys_match_polkadot_js() {
         let kats = [
@@ -714,9 +714,9 @@ mod tests {
                 "7173ee2ec4e29369f9ab329f1045a065793f2e9f5771afc0529b486c778f0cd4",
             ),
         ];
-        for (phrase, passphrase, account, index, seed, ed_pk) in kats {
+        for (mnemonic, passphrase, account, index, seed, ed_pk) in kats {
             let classical =
-                ed25519_bip44_seed(&root(phrase, passphrase), account, index).expect("valid");
+                ed25519_bip44_seed(&root(mnemonic, passphrase), account, index).expect("valid");
             assert_eq!(hex(&*classical), seed, "{account}/{index}");
             assert_eq!(ed25519_public(&classical), ed_pk);
         }
@@ -762,18 +762,18 @@ mod tests {
         );
     }
 
-    /// The phrase and the passphrase are NFKD-normalized, and whitespace is
+    /// The mnemonic and the passphrase are NFKD-normalized, and whitespace is
     /// JavaScript's `\s`: a byte-order mark and a no-break space separate
     /// words, U+0085 does not.
     #[test]
     fn inputs_normalize_as_hd_ts_does() {
         let want = *root(BOTTOM, "");
-        for phrase in [
+        for mnemonic in [
             BOTTOM.replace("fit", "\u{fb01}t"),
             BOTTOM.replace("walk", "\u{ff57}\u{ff41}\u{ff4c}\u{ff4b}"),
             format!("\u{feff} {}\n", BOTTOM.replacen(' ', "\u{a0}\u{3000}", 1)),
         ] {
-            assert_eq!(*root(&phrase, ""), want);
+            assert_eq!(*root(&mnemonic, ""), want);
         }
         assert_eq!(*root(LEGAL, "caf\u{e9}"), *root(LEGAL, "cafe\u{301}"));
         assert_eq!(
@@ -784,14 +784,14 @@ mod tests {
 
     #[test]
     fn bad_phrases_levels_and_paths_are_refused() {
-        for phrase in [
+        for mnemonic in [
             "legal winner",
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
             "legal winner thank year wave sausage worth useful legal winner thank yelow",
         ] {
-            assert_eq!(bip39_root_seed_from_mnemonic(phrase, "").err(), Some(Error::InvalidMnemonic));
-            assert_eq!(substrate_sr25519_seed(phrase, "", "").err(), Some(Error::InvalidMnemonic));
-            assert_eq!(substrate_ed25519_seed(phrase, "", "").err(), Some(Error::InvalidMnemonic));
+            assert_eq!(bip39_root_seed_from_mnemonic(mnemonic, "").err(), Some(Error::InvalidMnemonic));
+            assert_eq!(substrate_sr25519_seed(mnemonic, "", "").err(), Some(Error::InvalidMnemonic));
+            assert_eq!(substrate_ed25519_seed(mnemonic, "", "").err(), Some(Error::InvalidMnemonic));
         }
         let root = root(LEGAL, "");
         for (account, index) in [(HARDENED_OFFSET, 0), (0, HARDENED_OFFSET)] {
@@ -804,7 +804,7 @@ mod tests {
             );
             assert_eq!(ed25519_bip44_seed(&root, account, index).err(), want);
         }
-        // Checked before the PBKDF2 work, so an invalid phrase reports the path.
+        // Checked before the PBKDF2 work, so an invalid mnemonic reports the path.
         for path in [
             "/0",
             "//0/1",

@@ -464,11 +464,11 @@ def verify_with_stored_public_key_stateless(
     rotation and recovery authorizations, and for any other message
     deliberately signed on the few-time stateless path."""
 
-def bip39_root_seed_from_mnemonic(phrase: str, passphrase: Optional[str] = None) -> bytes:
+def bip39_root_seed_from_mnemonic(mnemonic: str, passphrase: Optional[str] = None) -> bytes:
     """The 64-byte BIP-39 root seed of a recovery phrase. It is not a key:
     pass it to `pq_seed` and `ed25519_bip44_seed`.
 
-    Raises `InvalidMnemonicError` for an invalid phrase."""
+    Raises `InvalidMnemonicError` for an invalid mnemonic."""
 
 def pq_seed(
     suite: Suite,
@@ -494,20 +494,20 @@ def ed25519_bip44_seed(root: ReadableBuffer, account: int = 0, index: int = 0) -
     as `pq_seed` does."""
 
 def substrate_sr25519_seed(
-    phrase: str, password: Optional[str] = None, path: str = ""
+    mnemonic: str, password: Optional[str] = None, path: str = ""
 ) -> bytes:
-    """The sr25519 seed of the Substrate secret URI `phrase` + `path`, as
+    """The sr25519 seed of the Substrate secret URI `mnemonic` + `path`, as
     `subkey`, polkadot.js and Talisman derive it. `path` is empty for the
     root account, or hard junctions such as `//0` or `//polkadot//0`.
 
-    Raises `InvalidMnemonicError` for an invalid phrase and
+    Raises `InvalidMnemonicError` for an invalid mnemonic and
     `InvalidDerivationPathError` for a path that is not hard junctions
     only."""
 
 def substrate_ed25519_seed(
-    phrase: str, password: Optional[str] = None, path: str = ""
+    mnemonic: str, password: Optional[str] = None, path: str = ""
 ) -> bytes:
-    """The ed25519 seed of the Substrate secret URI `phrase` + `path`.
+    """The ed25519 seed of the Substrate secret URI `mnemonic` + `path`.
     Otherwise as `substrate_sr25519_seed`."""
 
 def derive_hard_junction(

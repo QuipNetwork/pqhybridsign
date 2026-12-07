@@ -1083,7 +1083,7 @@ static int check_null_pointer_and_profile(void) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Phrase -> junction -> keypair -> VRF, end to end                    */
+/* Mnemonic -> junction -> keypair -> VRF, end to end                    */
 /* ------------------------------------------------------------------ */
 
 /* A fixed recovery phrase becomes a BIP-39 root and an SR-ML-44 QUIP HD
@@ -1093,7 +1093,7 @@ static int check_null_pointer_and_profile(void) {
  * seed and VRF entry points without dragging in the budget vtable checked
  * elsewhere in this file. */
 static int check_seed_and_vrf(void) {
-    const char *phrase =
+    const char *mnemonic =
         "abandon abandon abandon abandon abandon abandon abandon abandon "
         "abandon abandon abandon about";
     const uint8_t input[] = "epoch-7/slot-42/randomness";
@@ -1106,7 +1106,7 @@ static int check_seed_and_vrf(void) {
 
     uint8_t master[PQHS_MASTER_SEED_LEN];
     uint8_t root[PQHS_ROOT_SEED_LEN];
-    int rc = pqhs_bip39_root_seed_from_mnemonic(phrase, NULL, root, sizeof(root));
+    int rc = pqhs_bip39_root_seed_from_mnemonic(mnemonic, NULL, root, sizeof(root));
     if (rc != PQHS_OK) return fail("bip39_root_seed_from_mnemonic", rc);
     rc = pqhs_pq_seed(3, root, sizeof(root), 0, 0, master, sizeof(master));
     if (rc != PQHS_OK) return fail("pq_seed", rc);
@@ -1175,7 +1175,7 @@ done:
  * gives the polkadot.js sr25519 account LEGAL//0, and each refusal maps to
  * its own code. The core crate pins the derivations themselves. */
 static int check_mnemonic_seeds(void) {
-    const char *phrase =
+    const char *mnemonic =
         "legal winner thank year wave sausage worth useful legal winner thank yellow";
     static const uint8_t want_pq_sr_fn512[PQHS_MASTER_SEED_LEN] = {
         0x74, 0x26, 0x31, 0xf4, 0xc9, 0xc3, 0x0d, 0xee, 0xaa, 0x96, 0x6c, 0x0e, 0x1a, 0x44, 0x9b, 0xe8,
@@ -1195,10 +1195,10 @@ static int check_mnemonic_seeds(void) {
     };
     int failures = 0;
     uint8_t root[PQHS_ROOT_SEED_LEN];
-    int rc = pqhs_bip39_root_seed_from_mnemonic(phrase, NULL, root, sizeof(root));
+    int rc = pqhs_bip39_root_seed_from_mnemonic(mnemonic, NULL, root, sizeof(root));
     if (rc != PQHS_OK) return fail("bip39_root_seed_from_mnemonic", rc);
     uint8_t again[PQHS_ROOT_SEED_LEN];
-    rc = pqhs_bip39_root_seed_from_mnemonic(phrase, "", again, sizeof(again));
+    rc = pqhs_bip39_root_seed_from_mnemonic(mnemonic, "", again, sizeof(again));
     failures += expect_rc("root with an empty passphrase", rc, PQHS_OK);
     failures += expect_true("a null and an empty passphrase agree",
                             memcmp(root, again, sizeof(root)) == 0);
@@ -1216,13 +1216,13 @@ static int check_mnemonic_seeds(void) {
                             memcmp(bip44, want_bip44_1_7, sizeof(bip44)) == 0);
 
     uint8_t ed[PQHS_MASTER_SEED_LEN];
-    rc = pqhs_substrate_ed25519_seed(phrase, NULL, "//polkadot//0", ed, sizeof(ed));
+    rc = pqhs_substrate_ed25519_seed(mnemonic, NULL, "//polkadot//0", ed, sizeof(ed));
     failures += expect_rc("substrate_ed25519_seed", rc, PQHS_OK);
     failures += expect_true("the ed25519 //polkadot//0 seed matches the core KAT",
                             memcmp(ed, want_ed_polkadot_0, sizeof(ed)) == 0);
 
     uint8_t classical[PQHS_MASTER_SEED_LEN];
-    rc = pqhs_substrate_sr25519_seed(phrase, NULL, "//0", classical, sizeof(classical));
+    rc = pqhs_substrate_sr25519_seed(mnemonic, NULL, "//0", classical, sizeof(classical));
     if (rc != PQHS_OK) return fail("substrate_sr25519_seed", rc);
     size_t sk_len, pk_len;
     if (pqhs_secret_key_len(4, &sk_len) != PQHS_OK) return fail("sr_fn512 secret_key_len", 1);
@@ -1255,11 +1255,11 @@ static int check_mnemonic_seeds(void) {
     failures += expect_rc("an account of 2^31",
                           pqhs_ed25519_bip44_seed(root, sizeof(root), 0x80000000u, 0, pq, sizeof(pq)),
                           PQHS_ERR_HD_INDEX_OUT_OF_RANGE);
-    failures += expect_rc("an invalid phrase",
+    failures += expect_rc("an invalid mnemonic",
                           pqhs_substrate_sr25519_seed("legal winner", NULL, NULL, pq, sizeof(pq)),
                           PQHS_ERR_INVALID_MNEMONIC);
     failures += expect_rc("a soft junction",
-                          pqhs_substrate_sr25519_seed(phrase, NULL, "/0", pq, sizeof(pq)),
+                          pqhs_substrate_sr25519_seed(mnemonic, NULL, "/0", pq, sizeof(pq)),
                           PQHS_ERR_INVALID_DERIVATION_PATH);
     failures += expect_rc("a short root",
                           pqhs_pq_seed(4, root, sizeof(root) - 1, 0, 0, pq, sizeof(pq)),
@@ -1267,7 +1267,7 @@ static int check_mnemonic_seeds(void) {
     failures += expect_rc("a short output buffer",
                           pqhs_pq_seed(4, root, sizeof(root), 0, 0, pq, sizeof(pq) - 1),
                           PQHS_ERR_BAD_LENGTH);
-    failures += expect_rc("a null phrase",
+    failures += expect_rc("a null mnemonic",
                           pqhs_bip39_root_seed_from_mnemonic(NULL, NULL, root, sizeof(root)),
                           PQHS_ERR_NULL_POINTER);
     failures += expect_rc("a null output",

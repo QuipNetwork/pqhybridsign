@@ -103,11 +103,13 @@ pub const PQHS_ERR_STATELESS_BUDGET_EXHAUSTED: c_int = 19;
 /// budget is still available once the storage fault is repaired. Mirrors
 /// `AbiError::BudgetStoreFailed`.
 pub const PQHS_ERR_BUDGET_STORE_FAILED: c_int = 20;
-/// A phrase passed to [`crate::pqhs_pq_seed`] was not a valid English
-/// BIP39 mnemonic: a wrong word count, an unknown word, a bad
-/// checksum, or bytes that are not valid UTF-8. The four are not
-/// distinguished, because telling an attacker which part of a guessed
-/// phrase was wrong narrows the search. Mirrors `AbiError::InvalidMnemonic`.
+/// A mnemonic passed to [`crate::pqhs_bip39_root_seed_from_mnemonic`],
+/// [`crate::pqhs_substrate_sr25519_seed`] or
+/// [`crate::pqhs_substrate_ed25519_seed`] was not a valid English BIP39
+/// mnemonic: a wrong word count, an unknown word, a bad checksum, or bytes
+/// that are not valid UTF-8. The four are not distinguished, because telling
+/// an attacker which part of a guessed mnemonic was wrong narrows the search.
+/// Mirrors `AbiError::InvalidMnemonic`.
 pub const PQHS_ERR_INVALID_MNEMONIC: c_int = 21;
 /// A hybrid VRF proof did not verify under the public key and input it was
 /// presented with, so [`crate::pqhs_vrf_make_bytes`] derived nothing. One
