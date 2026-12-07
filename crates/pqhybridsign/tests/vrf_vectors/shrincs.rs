@@ -5,9 +5,11 @@
 //! ignored generators derive the dedicated key and spend one unit of its
 //! stateless budget, so run them in release mode.
 
-use super::{fixture_dir, output_dir, vector_json, Vector, INPUT, OUTPUT_CONTEXT, ROOT_SEED};
+use super::{
+    fixture_dir, output_dir, vector_json, Transcript, Vector, INPUT, OUTPUT_CONTEXT, ROOT_SEED,
+};
 use pqhybridsign::{
-    component::PqStatefulScheme,
+    component::{ClassicalScheme, PqStatefulScheme},
     shrincs::{EdSh, PublicKey, ShrincsScheme, SrSh},
     suite::StatefulSuite,
     vrf::{self, ClassicalVrf},
@@ -46,10 +48,19 @@ where
     let pk = public.as_ref();
     assert_eq!(proof.len(), vrf::proof_len_stateless::<S>());
     assert!(vrf::verify_stateless::<S>(pk, INPUT, proof), "{name} proof");
+    let transcript = Transcript::new(S::LABEL, pk, proof);
+    assert!(
+        bool::from(<ShrincsScheme as PqStatefulScheme>::verify_stateless(
+            &pk[<S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN..],
+            &transcript.binding_message,
+            &proof[vrf::header_len::<S::Classical>()..],
+        )),
+        "{name} binding"
+    );
     let output = vrf::make_bytes_stateless::<S, [u8; 32]>(pk, INPUT, proof, OUTPUT_CONTEXT)
         .expect("output of a verified proof");
     ShrincsVector {
-        vrf: Vector::new(name, S::LABEL, pk, proof, &output),
+        vrf: Vector::new(name, S::LABEL, pk, proof, &transcript, &output),
         profile_name: ShrincsScheme::NAME.into(),
         profile_id_hex: hex::encode(profile_id::PROFILE_ID),
         stored_public_key_hex: hex::encode(public.stored_form().expect("stored VRF public key")),
@@ -81,8 +92,8 @@ fn check<S: StatefulSuite<Pq = ShrincsScheme>>(name: &str, file: &str) -> io::Re
 where
     S::Classical: ClassicalVrf,
 {
-    let path = fixture_dir().join(ShrincsScheme::NAME).join(file);
-    let stored: ShrincsVector = serde_json::from_slice(&fs::read(path)?)?;
+    let text = fs::read_to_string(fixture_dir().join(ShrincsScheme::NAME).join(file))?;
+    let stored: ShrincsVector = serde_json::from_str(&text)?;
     let full = hex::decode(&stored.vrf.public_key_hex).expect("public key hex");
     let wire = PublicKey::<S>::from_bytes(&full).expect("verify-form VRF public key");
     let commitment = hex::decode(&stored.stored_public_key_hex).expect("stored public key hex");
@@ -93,7 +104,16 @@ where
             .expect("authenticate the SHRINCS verify bundle");
     assert_eq!(public.as_ref(), full);
     let proof = hex::decode(&stored.vrf.proof_hex).expect("proof hex");
-    assert_eq!(stored, describe(name, &public, &proof));
+    let described = describe(name, &public, &proof);
+    assert_eq!(stored, described);
+    // The generator writes this same description of its own key and proof,
+    // so the file is byte for byte the generator output for the checked-in
+    // proof. Only the proof bytes themselves need the key to reproduce.
+    assert_eq!(
+        text,
+        vector_json(&described),
+        "{file} differs from the generator output"
+    );
     Ok(())
 }
 

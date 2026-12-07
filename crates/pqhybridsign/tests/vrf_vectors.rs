@@ -11,8 +11,10 @@
 use std::{fs, io, path::PathBuf};
 
 use pqhybridsign::{
+    component::{ClassicalScheme, PqScheme},
     composite, composite_delta,
-    message::public_key_commitment,
+    encoding_delta::DELTA_LEN,
+    message::{public_key_commitment, KEY_COMMITMENT_LEN},
     suite::{DeltaSuite, Suite},
     vrf::{self, ClassicalVrf},
     EdFn512, EdMl44, SrFn512, SrMl44,
@@ -50,12 +52,36 @@ struct Vector {
     output_hex: String,
 }
 
+/// The values the README derives from a public key and a proof.
+struct Transcript {
+    key_commitment: [u8; KEY_COMMITMENT_LEN],
+    bound_input: [u8; 32],
+    binding_message: [u8; vrf::BINDING_MESSAGE_LEN],
+}
+
+impl Transcript {
+    fn new(label: &[u8], public: &[u8], proof: &[u8]) -> Self {
+        let key_commitment = public_key_commitment(label, public);
+        let bound_input = vrf::bound_input(label, &key_commitment, INPUT);
+        let binding_message =
+            vrf::binding_message(vrf::VRF_DOMAIN, &bound_input, &proof[..vrf::PRE_OUTPUT_LEN]);
+        Self {
+            key_commitment,
+            bound_input,
+            binding_message,
+        }
+    }
+}
+
 impl Vector {
-    fn new(name: &str, label: &[u8], public: &[u8], proof: &[u8], output: &[u8; 32]) -> Self {
-        let commitment = public_key_commitment(label, public);
-        let bound_input = vrf::bound_input(label, &commitment, INPUT);
-        let pre_output = &proof[..vrf::PRE_OUTPUT_LEN];
-        let binding = vrf::binding_message(vrf::VRF_DOMAIN, &bound_input, pre_output);
+    fn new(
+        name: &str,
+        label: &[u8],
+        public: &[u8],
+        proof: &[u8],
+        transcript: &Transcript,
+        output: &[u8; 32],
+    ) -> Self {
         Self {
             suite: name.into(),
             label_hex: hex::encode(label),
@@ -63,10 +89,10 @@ impl Vector {
             root_seed_hex: hex::encode(ROOT_SEED),
             public_key_hex: hex::encode(public),
             input_hex: hex::encode(INPUT),
-            key_commitment_hex: hex::encode(commitment),
-            bound_input_hex: hex::encode(bound_input),
-            pre_output_hex: hex::encode(pre_output),
-            binding_message_hex: hex::encode(binding),
+            key_commitment_hex: hex::encode(transcript.key_commitment),
+            bound_input_hex: hex::encode(transcript.bound_input),
+            pre_output_hex: hex::encode(&proof[..vrf::PRE_OUTPUT_LEN]),
+            binding_message_hex: hex::encode(transcript.binding_message),
             proof_hex: hex::encode(proof),
             output_context_hex: hex::encode(OUTPUT_CONTEXT),
             output_hex: hex::encode(output),
@@ -121,14 +147,30 @@ where
 }
 
 /// Verify `proof` under `pk` and describe it as a vector.
+///
+/// The whole-proof check alone would also pass on a proof that binds some
+/// message other than the recorded one, as long as the prover and the
+/// verifier agree on it. So this and the two other `describe` functions also
+/// check the post-quantum part of the proof directly, as a signature over the
+/// recorded binding message. That message commits to the recorded bound
+/// input, and through it to the recorded key commitment.
 fn describe_fixed<S: Suite>(name: &str, pk: &[u8], proof: &[u8]) -> Vector
 where
     S::Classical: ClassicalVrf,
 {
     assert!(vrf::verify::<S>(pk, INPUT, proof), "{name} proof");
+    let transcript = Transcript::new(S::LABEL, pk, proof);
+    assert!(
+        bool::from(<S::Pq as PqScheme>::verify(
+            &pk[<S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN..],
+            &transcript.binding_message,
+            &proof[vrf::header_len::<S::Classical>()..],
+        )),
+        "{name} binding"
+    );
     let output = vrf::make_bytes::<S, [u8; 32]>(pk, INPUT, proof, OUTPUT_CONTEXT)
         .expect("output of a verified proof");
-    Vector::new(name, S::LABEL, pk, proof, &output)
+    Vector::new(name, S::LABEL, pk, proof, &transcript, &output)
 }
 
 fn describe_delta<S: DeltaSuite>(name: &str, pk: &[u8], proof: &[u8]) -> Vector
@@ -136,9 +178,19 @@ where
     S::Classical: ClassicalVrf,
 {
     assert!(vrf::verify_delta::<S>(pk, INPUT, proof), "{name} proof");
+    let transcript = Transcript::new(S::LABEL, pk, proof);
+    // The one-byte length delta sits between the header and the binding.
+    assert!(
+        bool::from(<S::Pq as PqScheme>::verify(
+            &pk[<S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN..],
+            &transcript.binding_message,
+            &proof[vrf::header_len::<S::Classical>() + DELTA_LEN..],
+        )),
+        "{name} binding"
+    );
     let output = vrf::make_bytes_delta::<S, [u8; 32]>(pk, INPUT, proof, OUTPUT_CONTEXT)
         .expect("output of a verified proof");
-    Vector::new(name, S::LABEL, pk, proof, &output)
+    Vector::new(name, S::LABEL, pk, proof, &transcript, &output)
 }
 
 struct Lattice {
@@ -178,12 +230,23 @@ const LATTICE: [Lattice; 4] = [
 #[test]
 fn lattice_vectors_match_the_checked_in_files() -> io::Result<()> {
     for case in &LATTICE {
-        let stored: Vector = serde_json::from_slice(&fs::read(fixture_dir().join(case.file))?)?;
+        let text = fs::read_to_string(fixture_dir().join(case.file))?;
+        let stored: Vector = serde_json::from_str(&text)?;
         let pk = hex::decode(&stored.public_key_hex).expect("public key hex");
         let proof = hex::decode(&stored.proof_hex).expect("proof hex");
         // The checked-in proof verifies, and every recorded value follows
         // from the checked-in key and proof.
-        assert_eq!(stored, (case.describe)(case.name, &pk, &proof));
+        let described = (case.describe)(case.name, &pk, &proof);
+        assert_eq!(stored, described);
+        // The file is byte for byte what the generator writes. Parsing drops
+        // an unknown field, the field order and the layout, so the comparison
+        // above cannot see a file that drifted in one of them.
+        assert_eq!(
+            text,
+            vector_json(&described),
+            "{} differs from the generator output",
+            case.file
+        );
         // The seed still gives that key, and proving still gives that proof.
         assert_eq!(
             (pk, proof),
