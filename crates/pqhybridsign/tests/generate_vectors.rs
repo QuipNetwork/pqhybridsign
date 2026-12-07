@@ -12,9 +12,15 @@
         unreachable_pub
     )
 )]
-// Generator for the checked-in golden vectors. These tests are ignored by
-// default: run them explicitly and capture the output into
-// tests/vectors/*.json only when a format change is intended.
+// Generator for the checked-in golden vectors. Ignored by default: run it
+// explicitly only when a format change is intended, and copy each printed
+// object into the file named on the line above it:
+//
+//   cargo test -p pqhybridsign --test generate_vectors \
+//     generate_golden_vectors -- --ignored --nocapture
+//
+// It asserts nothing about the bytes it prints. tests/golden.rs compares
+// the committed files against this implementation.
 #[path = "support/mod.rs"]
 mod support;
 
@@ -83,26 +89,15 @@ fn emit_delta<S: DeltaSuite>(name: &str) {
 }
 
 #[test]
-#[ignore = "generator, run explicitly with --ignored"]
-fn generate_h1() {
+#[ignore = "generator, run explicitly with --ignored --nocapture"]
+fn generate_golden_vectors() {
+    println!("tests/vectors/h1.json");
     emit::<EdMl44>("ED-ML-44");
-}
-
-#[test]
-#[ignore = "generator, run explicitly with --ignored"]
-fn generate_h3() {
-    emit::<SrMl44>("SR-ML-44");
-}
-
-#[test]
-#[ignore = "generator, run explicitly with --ignored"]
-fn generate_h2() {
+    println!("tests/vectors/h2.json");
     emit_delta::<EdFn512>("ED-FN-512");
-}
-
-#[test]
-#[ignore = "generator, run explicitly with --ignored"]
-fn generate_h4() {
+    println!("tests/vectors/h3.json");
+    emit::<SrMl44>("SR-ML-44");
+    println!("tests/vectors/h4.json");
     emit_delta::<SrFn512>("SR-FN-512");
 }
 

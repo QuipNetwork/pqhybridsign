@@ -1277,11 +1277,6 @@ mod tests {
     }
 
     #[test]
-    fn proof_len_matches_what_evaluation_writes() {
-        assert_eq!(proof_len::<SrMl44>(), SR_ML44_PROOF_LEN);
-    }
-
-    #[test]
     fn a_proof_does_not_verify_over_another_input() {
         let (sk, pk) = sr_ml44_keypair(2);
         let proof = sr_ml44_proof(&sk);

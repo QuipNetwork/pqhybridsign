@@ -1925,6 +1925,11 @@ mod tests {
     /// undefined behaviour.
     #[test]
     fn dropping_a_key_wipes_it() {
+        // The guarantee is visible in the type system too, so a caller can
+        // rely on the bound instead of reading this module.
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<SecretKey<FakeH>>();
+
         let before = counter(&COMPONENT_WIPES);
         {
             let (_sk, _pk) = keygen::<FakeH>(&[11u8; 32], 4).expect("keygen");
@@ -1933,14 +1938,6 @@ mod tests {
             counter(&COMPONENT_WIPES) > before,
             "the composite key's Drop must wipe the component half"
         );
-    }
-
-    /// The guarantee is visible in the type system, so a caller can rely on
-    /// the bound instead of reading this module.
-    #[test]
-    fn the_secret_key_advertises_zeroize_on_drop() {
-        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
-        assert_zeroize_on_drop::<SecretKey<FakeH>>();
     }
 
     /// A wiped key must fail to export rather than export a well-formed blob

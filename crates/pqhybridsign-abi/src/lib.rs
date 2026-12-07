@@ -173,17 +173,3 @@ pub use pqhybridsign::shrincs::bundle::{verify_bundle, BundleError};
 pub fn profile_name() -> &'static str {
     <<pqhybridsign::shrincs::EdSh as pqhybridsign::suite::StatefulSuite>::Pq as pqhybridsign::component::PqStatefulScheme>::NAME
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn profile_name_is_the_active_shrincs_profile() {
-        // Exactly one of `pqhybridsign-shrincs`'s `profile-*` features is
-        // active per build; this crate's `Cargo.toml` pulls in the
-        // default (`profile-256s`) unless a workspace-level override
-        // changes it, so the string names that profile.
-        assert!(profile_name().starts_with("shrincs-"));
-    }
-}

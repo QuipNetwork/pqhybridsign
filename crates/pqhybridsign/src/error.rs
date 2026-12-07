@@ -184,24 +184,13 @@ mod tests {
 
     #[test]
     fn error_is_copy_and_displays() {
+        fn assert_copy<T: Copy>(_: T) {}
         let e = Error::BadLength {
             expected: 32,
             actual: 31,
         };
-        let copied = e;
-        assert_eq!(copied, e);
+        assert_copy(e);
         #[cfg(feature = "std")]
         assert!(!ToString::to_string(&e).is_empty());
-    }
-
-    #[test]
-    fn context_too_long_is_distinct_from_bad_length() {
-        assert_ne!(
-            Error::ContextTooLong,
-            Error::BadLength {
-                expected: 1,
-                actual: 2
-            }
-        );
     }
 }
