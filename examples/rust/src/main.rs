@@ -49,8 +49,11 @@ fn check_fixed<S: Suite>(name: &str, seed_byte: u8) -> Result<(), String> {
     composite::keypair_from_seed::<S>(&seed_for(seed_byte), &mut sk, &mut pk)
         .map_err(|e| format!("{name}: keygen failed: {e:?}"))?;
 
+    let mut scratch = vec![0u8; S::PUBLIC_KEY_LEN];
+    let key = composite::signing_key::<S>(&sk, &pk, &mut scratch)
+        .map_err(|e| format!("{name}: key check failed: {e:?}"))?;
     let mut sig = vec![0u8; S::SIGNATURE_LEN];
-    composite::sign_deterministic::<S>(&sk, MESSAGE, CTX, NONCE, &mut sig)
+    composite::sign_deterministic::<S>(&key, MESSAGE, CTX, NONCE, &mut sig)
         .map_err(|e| format!("{name}: sign failed: {e:?}"))?;
 
     if !composite::verify::<S>(&pk, MESSAGE, CTX, &sig) {
@@ -78,8 +81,11 @@ fn check_delta<S: DeltaSuite>(name: &str, seed_byte: u8) -> Result<(), String> {
     composite_delta::keypair_from_seed::<S>(&seed_for(seed_byte), &mut sk, &mut pk)
         .map_err(|e| format!("{name}: keygen failed: {e:?}"))?;
 
+    let mut scratch = vec![0u8; S::PUBLIC_KEY_LEN];
+    let key = composite_delta::signing_key::<S>(&sk, &pk, &mut scratch)
+        .map_err(|e| format!("{name}: key check failed: {e:?}"))?;
     let mut sig_buf = vec![0u8; S::MAX_SIGNATURE_LEN];
-    let sig_len = composite_delta::sign_deterministic::<S>(&sk, MESSAGE, CTX, NONCE, &mut sig_buf)
+    let sig_len = composite_delta::sign_deterministic::<S>(&key, MESSAGE, CTX, NONCE, &mut sig_buf)
         .map_err(|e| format!("{name}: sign failed: {e:?}"))?;
     let sig = &sig_buf[..sig_len];
 

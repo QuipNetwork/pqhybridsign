@@ -22,16 +22,6 @@ use zeroize::Zeroizing;
 #[derive(Clone, Copy, Debug)]
 pub struct Falcon512;
 
-impl crate::component::PublicKeyFromSecret for Falcon512 {
-    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
-        check_len(secret, Self::SECRET_KEY_LEN)?;
-        check_len(out, Self::PUBLIC_KEY_LEN)?;
-        let key = SigningKey512::decode(secret).ok_or(Error::ComponentFailure)?;
-        key.to_verifying_key(out);
-        Ok(())
-    }
-}
-
 /// FN-DSA's domain-separation context. Empty: `M'` already binds the suite
 /// label, and using the FN-DSA context as well would add a second,
 /// unspecified separation layer, mirroring `MlDsa44::EMPTY_CTX`.
@@ -54,6 +44,14 @@ impl PqScheme for Falcon512 {
     /// specification, so this is `false` and `sign_deterministic` below
     /// derives its own seed instead.
     const IS_DETERMINISTIC: bool = false;
+
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
+        check_len(secret, Self::SECRET_KEY_LEN)?;
+        check_len(out, Self::PUBLIC_KEY_LEN)?;
+        let key = SigningKey512::decode(secret).ok_or(Error::ComponentFailure)?;
+        key.to_verifying_key(out);
+        Ok(())
+    }
 
     fn derive(seed: &[u8], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()> {
         let seed: &[u8; 32] = seed.try_into().map_err(|_| Error::BadLength {

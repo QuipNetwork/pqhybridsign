@@ -6,35 +6,6 @@ use crate::error::Result;
 use crate::rotation::RotationPayload;
 use subtle::Choice;
 
-/// Derive a component's public key from its encoded secret key.
-///
-/// Implementations must reject secrets their component cannot decode and
-/// require an output buffer of exactly the component's public-key length.
-/// This is a separate trait so existing third-party components are not
-/// required to implement it unless they opt into identity-bound signing.
-pub trait PublicKeyFromSecret {
-    /// Write the public key corresponding to `secret` into `out`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if either buffer has the wrong length or the secret
-    /// cannot be decoded as a component key.
-    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()>;
-}
-
-/// Recover the verify key corresponding to a stateful component secret.
-///
-/// Implementations must return the complete verify form for the exact key,
-/// independent of its current leaf counter. This opt-in trait allows v2
-/// signing to validate cached public material before spending a leaf or budget.
-pub trait StatefulVerifyKeyFromSecret: PqStatefulScheme {
-    /// Write the verify key corresponding to `secret` into `out`.
-    ///
-    /// # Errors
-    /// Returns an error if the output length is wrong or the key is unusable.
-    fn verify_key_from_secret(secret: &Self::SecretKey, out: &mut [u8]) -> Result<()>;
-}
-
 /// A classical signature component, for example ed25519 or sr25519.
 ///
 /// Corresponds to the DH functions abstraction in the Noise Protocol
@@ -66,6 +37,18 @@ pub trait ClassicalScheme {
     /// Writes `SECRET_KEY_LEN` bytes into `sk_out` and `PUBLIC_KEY_LEN`
     /// bytes into `pk_out`.
     fn derive(seed: &[u8; 32], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()>;
+
+    /// Write the public key corresponding to the encoded secret key `secret`
+    /// into `out`.
+    ///
+    /// Signing commits to the complete composite public key, so a signer
+    /// derives it from the secret rather than trusting a cached copy.
+    ///
+    /// # Errors
+    ///
+    /// An error if either buffer has the wrong length or `secret` cannot be
+    /// decoded as a key of this component.
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()>;
 
     /// Hedged signing. `label` is the suite's domain-separation label
     /// ([`Suite::LABEL`](crate::suite::Suite::LABEL), or
@@ -122,6 +105,18 @@ pub trait PqScheme {
     /// Writes `SECRET_KEY_LEN` bytes into `sk_out` and `PUBLIC_KEY_LEN`
     /// bytes into `pk_out`.
     fn derive(seed: &[u8], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()>;
+
+    /// Write the public key corresponding to the encoded secret key `secret`
+    /// into `out`.
+    ///
+    /// Signing commits to the complete composite public key, so a signer
+    /// derives it from the secret rather than trusting a cached copy.
+    ///
+    /// # Errors
+    ///
+    /// An error if either buffer has the wrong length or `secret` cannot be
+    /// decoded as a key of this component.
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()>;
 
     /// Hedged signing.
     fn sign(
@@ -208,6 +203,19 @@ pub trait PqStatefulScheme {
     fn leaf_capacity(sk: &Self::SecretKey) -> u32;
     /// The next unspent leaf.
     fn next_leaf(sk: &Self::SecretKey) -> u32;
+
+    /// Write the verify key (`VERIFY_KEY_LEN` bytes) of `sk` into `out`.
+    ///
+    /// The result is the complete verify form for this exact key and does not
+    /// depend on the leaf counter. Signing derives it so that a cached verify
+    /// key that disagrees with the secret is refused before a leaf or any
+    /// stateless budget is spent.
+    ///
+    /// # Errors
+    ///
+    /// An error if `out` has the wrong length or the key is unusable, for
+    /// example because it has been wiped.
+    fn verify_key_from_secret(sk: &Self::SecretKey, out: &mut [u8]) -> Result<()>;
 
     /// Write the component secret key into `out` in its exported form.
     ///

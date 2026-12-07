@@ -23,17 +23,6 @@ use zeroize::Zeroizing;
 #[derive(Clone, Copy, Debug)]
 pub struct Sr25519;
 
-impl crate::component::PublicKeyFromSecret for Sr25519 {
-    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
-        check_len(secret, 64)?;
-        check_len(out, 32)?;
-        let key =
-            Zeroizing::new(SecretKey::from_bytes(secret).map_err(|_| Error::ComponentFailure)?);
-        out.copy_from_slice(&key.to_public().to_bytes());
-        Ok(())
-    }
-}
-
 /// Domain separator for the deterministic nonce seed. Distinct from the
 /// FN-DSA one so a seed derived for one component can never be mistaken
 /// for the other's. Trailing NUL follows the suite-label convention
@@ -47,6 +36,15 @@ impl ClassicalScheme for Sr25519 {
     const PUBLIC_KEY_LEN: usize = 32;
     const SECRET_KEY_LEN: usize = 64;
     const SIGNATURE_LEN: usize = 64;
+
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
+        check_len(secret, 64)?;
+        check_len(out, 32)?;
+        let key =
+            Zeroizing::new(SecretKey::from_bytes(secret).map_err(|_| Error::ComponentFailure)?);
+        out.copy_from_slice(&key.to_public().to_bytes());
+        Ok(())
+    }
 
     fn public_key_is_valid(pk: &[u8]) -> bool {
         parse_public_key(pk).is_ok()

@@ -23,13 +23,17 @@
 //! anyway. `sig_out` must be at least
 //! [`DeltaSuite::MAX_SIGNATURE_LEN`] bytes; callers size it with that
 //! constant.
+//!
+//! Signing takes the same [`SigningKey`] as [`crate::composite`], built here
+//! by [`signing_key`] or [`signing_key_from_secret`].
 
-use crate::composite::{at_least, exact, with_m_prime};
+use crate::composite::{at_least, derived_signing_key, exact, with_m_prime, SigningKey};
 use crate::encoding_delta::{self, CLASSICAL_SIG_LEN, DELTA_LEN};
 use crate::{
     component::{ClassicalScheme, PqScheme},
     derive::derive_component_seeds,
     error::{Error, Result},
+    message::public_key_commitment,
     suite::DeltaSuite,
 };
 use subtle::Choice;
@@ -116,6 +120,53 @@ fn derive_components<S: DeltaSuite>(
     result
 }
 
+/// Check a key pair and return it as a [`SigningKey`].
+///
+/// `scratch` must hold at least [`DeltaSuite::PUBLIC_KEY_LEN`] bytes. It
+/// receives the derived public key, which is public data.
+///
+/// # Errors
+///
+/// [`Error::BadLength`] if `secret` or `public` has the wrong length,
+/// [`Error::OutputBufferTooSmall`] if `scratch` is too small, and
+/// [`Error::ComponentFailure`] if `secret` does not decode or `public` is not
+/// the public key derived from it.
+pub fn signing_key<'a, S: DeltaSuite>(
+    secret: &'a [u8],
+    public: &[u8],
+    scratch: &mut [u8],
+) -> Result<SigningKey<'a, S>> {
+    exact(public, S::PUBLIC_KEY_LEN)?;
+    let key = signing_key_from_secret::<S>(secret, scratch)?;
+    if scratch[..S::PUBLIC_KEY_LEN] != *public {
+        return Err(Error::ComponentFailure);
+    }
+    Ok(key)
+}
+
+/// Derive the public key of `secret` and return it as a [`SigningKey`].
+///
+/// `scratch` must hold at least [`DeltaSuite::PUBLIC_KEY_LEN`] bytes. It
+/// receives the derived public key, which is public data.
+///
+/// # Errors
+///
+/// [`Error::BadLength`] if `secret` has the wrong length,
+/// [`Error::OutputBufferTooSmall`] if `scratch` is too small, and
+/// [`Error::ComponentFailure`] if `secret` does not decode.
+pub fn signing_key_from_secret<'a, S: DeltaSuite>(
+    secret: &'a [u8],
+    scratch: &mut [u8],
+) -> Result<SigningKey<'a, S>> {
+    exact(secret, S::SECRET_KEY_LEN)?;
+    at_least(scratch, S::PUBLIC_KEY_LEN)?;
+    derived_signing_key::<S, S::Classical, S::Pq>(
+        secret,
+        &mut scratch[..S::PUBLIC_KEY_LEN],
+        S::LABEL,
+    )
+}
+
 /// Hedged composite signing. Returns the number of bytes written into
 /// `sig_out`, since the wire length varies with the post-quantum
 /// component's actual signature length.
@@ -127,14 +178,14 @@ fn derive_components<S: DeltaSuite>(
 /// component's actual signature length does not fit
 /// `S::MIN_PQ_SIG_LEN..=S::MIN_PQ_SIG_LEN + 255`.
 pub fn sign<S: DeltaSuite>(
-    sk: &[u8],
+    key: &SigningKey<'_, S>,
     msg: &[u8],
     ctx: &[u8],
     rng: &mut impl rand_core::CryptoRngCore,
     sig_out: &mut [u8],
 ) -> Result<usize> {
-    with_m_prime::<usize>(S::LABEL, msg, ctx, |m| {
-        let (sk_classical, sk_pq) = split_sk::<S>(sk)?;
+    with_m_prime::<usize>(S::LABEL, key.commitment(), msg, ctx, |m| {
+        let (sk_classical, sk_pq) = split_sk::<S>(key.secret())?;
         let (classical_slot, delta_slot, pq_slot) = split_sig_out::<S>(sig_out)?;
 
         <S::Classical as ClassicalScheme>::sign(sk_classical, m, S::LABEL, rng, classical_slot)?;
@@ -154,14 +205,14 @@ pub fn sign<S: DeltaSuite>(
 ///
 /// The same as [`sign`].
 pub fn sign_deterministic<S: DeltaSuite>(
-    sk: &[u8],
+    key: &SigningKey<'_, S>,
     msg: &[u8],
     ctx: &[u8],
     nonce: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize> {
-    with_m_prime::<usize>(S::LABEL, msg, ctx, |m| {
-        let (sk_classical, sk_pq) = split_sk::<S>(sk)?;
+    with_m_prime::<usize>(S::LABEL, key.commitment(), msg, ctx, |m| {
+        let (sk_classical, sk_pq) = split_sk::<S>(key.secret())?;
         let (classical_slot, delta_slot, pq_slot) = split_sig_out::<S>(sig_out)?;
 
         <S::Classical as ClassicalScheme>::sign_deterministic(
@@ -178,7 +229,8 @@ pub fn sign_deterministic<S: DeltaSuite>(
     })
 }
 
-/// Composite verification. Both components must accept.
+/// Composite verification. Both components must accept, over an `M'` that
+/// commits to the complete `pk`.
 ///
 /// The two component results combine with a bitwise `Choice` conjunction,
 /// never `&&`, mirroring [`crate::composite::verify`]: no short circuit, so
@@ -189,8 +241,9 @@ pub fn verify<S: DeltaSuite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> b
         return false;
     }
     let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
+    let commitment = public_key_commitment(S::LABEL, pk);
 
-    let outcome = with_m_prime::<Choice>(S::LABEL, msg, ctx, |m| {
+    let outcome = with_m_prime::<Choice>(S::LABEL, &commitment, msg, ctx, |m| {
         // Decoding rejects a bad length field, a truncated body and
         // trailing bytes before anything below reads the post-quantum
         // signature (`crate::encoding_delta`'s own decode order).

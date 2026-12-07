@@ -3,8 +3,14 @@
 //!
 //! ```text
 //! RotationPayload = RotationKind(1) || CurrentCommitment(32) || NextCommitment(32) || NextClassicalPK(32)   // 97 bytes fixed
-//! M'_rotation     = Prefix(0x01) || RotationLabel || len(ctx) || ctx || RotationPayload
+//! M'_rotation     = Prefix(0x02) || RotationLabel || C || len(ctx) || ctx || RotationPayload
 //! ```
+//!
+//! `C` is [`message::public_key_commitment`] of the complete current
+//! verify-form public key under the suite's ordinary label, so an
+//! authorization verifies only under the composite key that signed it: a
+//! classical co-signature from one key and a stateless co-signature from
+//! another do not verify together.
 //!
 //! `RotationKind` shares its two numeric values (`0x01`, `0x02`) with
 //! `encoding_path::PathSelector`, but the two are deliberately unrelated
@@ -34,9 +40,7 @@ use crate::{
 use crate::budget::{sign_rotation_after_charge, StatelessBudgetStore};
 #[cfg(feature = "alloc")]
 use crate::{
-    component::{
-        ClassicalScheme, PqStatefulScheme, PublicKeyFromSecret, StatefulVerifyKeyFromSecret,
-    },
+    component::{ClassicalScheme, PqStatefulScheme},
     encoding_path, stateful_composite,
 };
 
@@ -176,39 +180,51 @@ pub fn m_prime_rotation_len<S: StatefulSuite>(ctx: &[u8]) -> Result<usize> {
     message::m_prime_len(S::ROTATE_LABEL, ctx, &[0u8; ROTATION_PAYLOAD_LEN])
 }
 
-/// Write `M'_rotation = Prefix(0x01) || S::ROTATE_LABEL || len(ctx) || ctx
-/// || RotationPayload` into `out`.
+/// Write `M'_rotation = Prefix(0x02) || S::ROTATE_LABEL || C || len(ctx) ||
+/// ctx || RotationPayload` into `out`.
 ///
-/// Built entirely from [`RotationPayload::encode`] and
-/// [`message::write_m_prime`]: the payload goes into a stack buffer first,
-/// then the existing prefix/length-prefixed-context framing runs unchanged
-/// with [`StatefulSuite::ROTATE_LABEL`] in place of
-/// [`StatefulSuite::LABEL`]. No allocation, so this
-/// works without the `alloc` feature.
+/// `current_public_key` is the complete verify-form public key of the key
+/// that authorizes the rotation ([`StatefulSuite::VERIFY_PUBLIC_KEY_LEN`]
+/// bytes), and `C` is its commitment under [`StatefulSuite::LABEL`]. Built
+/// entirely from [`RotationPayload::encode`] and [`message::write_m_prime`]:
+/// the payload goes into a stack buffer first, then the ordinary framing
+/// runs with [`StatefulSuite::ROTATE_LABEL`] in place of
+/// [`StatefulSuite::LABEL`]. No allocation, so this works without the
+/// `alloc` feature.
 ///
 /// # Errors
 ///
-/// [`Error::ContextTooLong`] if `ctx` exceeds 255 bytes.
+/// [`Error::BadLength`] if `current_public_key` is not the verify-form
+/// length. [`Error::ContextTooLong`] if `ctx` exceeds 255 bytes.
 /// [`Error::OutputBufferTooSmall`] if `out` is too small for the result.
 pub fn write_m_prime_rotation<S: StatefulSuite>(
     out: &mut [u8],
+    current_public_key: &[u8],
     payload: &RotationPayload,
     ctx: &[u8],
 ) -> Result<usize> {
+    if current_public_key.len() != S::VERIFY_PUBLIC_KEY_LEN {
+        return Err(Error::BadLength {
+            expected: S::VERIFY_PUBLIC_KEY_LEN,
+            actual: current_public_key.len(),
+        });
+    }
     let mut payload_bytes = [0u8; ROTATION_PAYLOAD_LEN];
     payload.encode(&mut payload_bytes)?;
-    message::write_m_prime(out, S::ROTATE_LABEL, ctx, &payload_bytes)
+    let commitment = message::public_key_commitment(S::LABEL, current_public_key);
+    message::write_m_prime(out, S::ROTATE_LABEL, &commitment, ctx, &payload_bytes)
 }
 
 /// Allocating convenience wrapper around [`write_m_prime_rotation`].
 #[cfg(feature = "alloc")]
 pub fn m_prime_rotation<S: StatefulSuite>(
+    current_public_key: &[u8],
     payload: &RotationPayload,
     ctx: &[u8],
 ) -> Result<Vec<u8>> {
     let needed = m_prime_rotation_len::<S>(ctx)?;
     let mut out = alloc::vec![0u8; needed];
-    write_m_prime_rotation::<S>(&mut out, payload, ctx)?;
+    write_m_prime_rotation::<S>(&mut out, current_public_key, payload, ctx)?;
     Ok(out)
 }
 
@@ -267,8 +283,9 @@ pub fn rotation_signature_len<S: StatefulSuite>() -> usize {
 /// # Errors
 ///
 /// [`Error::OutputBufferTooSmall`] if `sig_out` is too small.
-/// [`Error::ContextTooLong`] if `ctx` exceeds 255 bytes. Any error the
-/// classical component reports while signing.
+/// [`Error::ContextTooLong`] if `ctx` exceeds 255 bytes.
+/// [`Error::ComponentFailure`] if `sk` does not match its own cached verify
+/// key. Any error the classical component reports while signing.
 #[cfg(feature = "alloc")]
 pub fn sign_rotation_classical_half<S: StatefulSuite>(
     sk: &stateful_composite::SecretKey<S>,
@@ -276,7 +293,8 @@ pub fn sign_rotation_classical_half<S: StatefulSuite>(
     payload: &RotationPayload,
     sig_out: &mut [u8],
 ) -> Result<usize> {
-    let m_prime_rotation = m_prime_rotation::<S>(payload, ctx)?;
+    let public = sk.validated_public_key()?;
+    let m_prime_rotation = m_prime_rotation::<S>(public.as_ref(), payload, ctx)?;
     write_classical_half::<S>(sk, ctx, &m_prime_rotation, sig_out)
 }
 
@@ -353,11 +371,20 @@ fn write_classical_half<S: StatefulSuite>(
 /// rather than starting a new one: the [`crate::budget::BudgetKey`] is a
 /// function of the material and of nothing else.
 ///
+/// # The current key is checked first
+///
+/// `M'_rotation` commits to the complete current public key, so this derives
+/// both public halves from `sk` and checks them against its cached verify
+/// key, and checks `payload.current_commitment` against that key, before
+/// anything is charged.
+///
 /// # Errors
 ///
 /// [`Error::OutputBufferTooSmall`] if `sig_out` is too small, checked before
-/// anything is charged. [`Error::ContextTooLong`] if `ctx` exceeds 255
-/// bytes. [`Error::StatelessBudgetExhausted`] if the pre-rotation material's
+/// anything is charged. [`Error::ComponentFailure`] if `sk` does not match
+/// its cached verify key or `payload.current_commitment` is not this key's,
+/// also before anything is charged. [`Error::ContextTooLong`] if `ctx`
+/// exceeds 255 bytes. [`Error::StatelessBudgetExhausted`] if the pre-rotation material's
 /// budget is spent; nothing is charged and neither half is signed.
 /// [`Error::BudgetStoreFailed`] if the charge could not be made durable;
 /// nothing is charged either. Any error either component reports while
@@ -369,9 +396,12 @@ pub fn sign_rotation<S: StatefulSuite>(
     ctx: &[u8],
     payload: &RotationPayload,
     sig_out: &mut [u8],
-) -> Result<usize> {
+) -> Result<usize>
+where
+    S::Pq: stateful_composite::CommittedVerifyKey,
+{
     let stateless_len = <S::Pq as PqStatefulScheme>::STATELESS_SIG_LEN;
-    let needed = encoding_path::CLASSICAL_SIG_LEN + stateless_len;
+    let needed = rotation_signature_len::<S>();
     if sig_out.len() < needed {
         return Err(Error::OutputBufferTooSmall {
             needed,
@@ -379,22 +409,12 @@ pub fn sign_rotation<S: StatefulSuite>(
         });
     }
 
-    let m_prime_rotation = m_prime_rotation::<S>(payload, ctx)?;
-
-    sign_rotation_frame::<S>(sk, budget, ctx, payload, sig_out, &m_prime_rotation)
-}
-
-#[cfg(feature = "alloc")]
-fn sign_rotation_frame<S: StatefulSuite>(
-    sk: &stateful_composite::SecretKey<S>,
-    budget: &mut impl StatelessBudgetStore,
-    ctx: &[u8],
-    payload: &RotationPayload,
-    sig_out: &mut [u8],
-    m_prime_rotation: &[u8],
-) -> Result<usize> {
-    let stateless_len = <S::Pq as PqStatefulScheme>::STATELESS_SIG_LEN;
-    let needed = rotation_signature_len::<S>();
+    let public = sk.validated_public_key()?;
+    <S::Pq as stateful_composite::CommittedVerifyKey>::verify_committed_key(
+        &payload.current_commitment,
+        public.pq_verify_key(),
+    )?;
+    let m_prime_rotation = m_prime_rotation::<S>(public.as_ref(), payload, ctx)?;
 
     // Everything that can fail without costing a unit of budget has now
     // run. `sign_rotation_after_charge` will not call the closure below
@@ -411,14 +431,14 @@ fn sign_rotation_frame<S: StatefulSuite>(
             write_classical_half::<S>(
                 sk,
                 ctx,
-                m_prime_rotation,
+                &m_prime_rotation,
                 &mut sig_out[..encoding_path::CLASSICAL_SIG_LEN],
             )?;
 
             let written = <S::Pq as PqStatefulScheme>::sign_stateless_rotation(
                 sk.pq_secret_key(),
                 payload,
-                m_prime_rotation,
+                &m_prime_rotation,
                 &mut sig_out[encoding_path::CLASSICAL_SIG_LEN..needed],
             )?;
             // The component contract is to fill exactly `STATELESS_SIG_LEN`
@@ -434,66 +454,6 @@ fn sign_rotation_frame<S: StatefulSuite>(
     )
 }
 
-/// Sign a v2 rotation authorization bound to the complete current public key.
-///
-/// The public components are derived from the secrets and the cached PQ key
-/// is checked before charging the same pre-rotation budget used by v1. The
-/// payload's current commitment must match that key. The signature encoding
-/// is unchanged, so the enclosing protocol must select v1 or v2 explicitly.
-/// Discard `sig_out` after any error.
-///
-/// # Errors
-/// Returns an error for invalid keys or payload, invalid context, a short
-/// output buffer, an exhausted or failed budget, or a component failure.
-#[cfg(feature = "alloc")]
-pub fn sign_rotation_v2<S: StatefulSuite>(
-    sk: &stateful_composite::SecretKey<S>,
-    budget: &mut impl StatelessBudgetStore,
-    ctx: &[u8],
-    payload: &RotationPayload,
-    sig_out: &mut [u8],
-) -> Result<usize>
-where
-    S::Classical: PublicKeyFromSecret,
-    S::Pq: StatefulVerifyKeyFromSecret + stateful_composite::CommittedVerifyKey,
-{
-    let needed = rotation_signature_len::<S>();
-    if sig_out.len() < needed {
-        return Err(Error::OutputBufferTooSmall {
-            needed,
-            actual: sig_out.len(),
-        });
-    }
-    let public = sk.validated_public_key_v2()?;
-    <S::Pq as stateful_composite::CommittedVerifyKey>::verify_committed_key(
-        &payload.current_commitment,
-        public.pq_verify_key(),
-    )?;
-    let frame = m_prime_rotation_v2::<S>(&public, payload, ctx)?;
-    sign_rotation_frame::<S>(sk, budget, ctx, payload, sig_out, &frame)
-}
-
-#[cfg(feature = "alloc")]
-fn m_prime_rotation_v2<S: StatefulSuite>(
-    public: &stateful_composite::PublicKey<S>,
-    payload: &RotationPayload,
-    ctx: &[u8],
-) -> Result<Vec<u8>> {
-    let mut payload_bytes = [0; ROTATION_PAYLOAD_LEN];
-    payload.encode(&mut payload_bytes)?;
-    let commitment = message::public_key_commitment_v2(S::LABEL, public.as_ref());
-    let len = message::m_prime_v2_len(S::ROTATE_LABEL, ctx, &payload_bytes)?;
-    let mut frame = alloc::vec![0; len];
-    message::write_m_prime_v2(
-        &mut frame,
-        S::ROTATE_LABEL,
-        &commitment,
-        ctx,
-        &payload_bytes,
-    )?;
-    Ok(frame)
-}
-
 /// Verify a rotation authorization and, on success, hand back the complete
 /// next stored public key ([`NextStoredPublicKey`]) atomically.
 ///
@@ -502,6 +462,11 @@ fn m_prime_rotation_v2<S: StatefulSuite>(
 /// combined with a bitwise `&` on `subtle::Choice` -- never `&&` -- so
 /// neither the result nor the running time reveals which half rejected.
 /// Mirrors `stateful_composite::verify`.
+///
+/// `current_pk` is the complete verify-form key, and `M'_rotation` commits
+/// to all of it. The caller must have authenticated the post-quantum verify
+/// bundle against the trusted stored key, for example with
+/// [`stateful_composite::PublicKey::from_stored_commitment_and_bundle`].
 ///
 /// Returns `None` on any rejection: a bad signature length, a `ctx` over 255
 /// bytes, a `current_commitment` that is not this key's, a failed gate, or a
@@ -558,46 +523,7 @@ where
         return None;
     }
 
-    let m_prime_rotation = m_prime_rotation::<S>(payload, ctx).ok()?;
-    verify_rotation_frame::<S>(current_pk, payload, sig, &m_prime_rotation)
-}
-
-/// Verify a v2 rotation against the complete authenticated current key.
-///
-/// The PQ verify bundle must be authenticated against the trusted stored key,
-/// for example with `PublicKey::from_stored_commitment_and_bundle`. This
-/// verifier never falls back to v1 and returns the next stored key only after
-/// both signatures, the current commitment, and the next classical key pass.
-#[cfg(feature = "alloc")]
-pub fn verify_rotation_v2<S: StatefulSuite>(
-    current_pk: &stateful_composite::PublicKey<S>,
-    ctx: &[u8],
-    payload: &RotationPayload,
-    sig: &[u8],
-) -> Option<NextStoredPublicKey>
-where
-    S::Pq: stateful_composite::CommittedVerifyKey,
-{
-    if sig.len() != rotation_signature_len::<S>() {
-        return None;
-    }
-    const { assert!(FIELD_LEN == <S::Pq as PqStatefulScheme>::PUBLIC_KEY_LEN) };
-    <S::Pq as stateful_composite::CommittedVerifyKey>::verify_committed_key(
-        &payload.current_commitment,
-        current_pk.pq_verify_key(),
-    )
-    .ok()?;
-    let frame = m_prime_rotation_v2::<S>(current_pk, payload, ctx).ok()?;
-    verify_rotation_frame::<S>(current_pk, payload, sig, &frame)
-}
-
-#[cfg(feature = "alloc")]
-fn verify_rotation_frame<S: StatefulSuite>(
-    current_pk: &stateful_composite::PublicKey<S>,
-    payload: &RotationPayload,
-    sig: &[u8],
-    m_prime_rotation: &[u8],
-) -> Option<NextStoredPublicKey> {
+    let m_prime_rotation = m_prime_rotation::<S>(current_pk.as_ref(), payload, ctx).ok()?;
     let (classical_sig, stateless_sig) = sig.split_at(encoding_path::CLASSICAL_SIG_LEN);
 
     // `S::ROTATE_LABEL`, matching `write_classical_half`: the classical
@@ -605,14 +531,14 @@ fn verify_rotation_frame<S: StatefulSuite>(
     // layer between a rotation co-signature and an ordinary signature.
     let classical_ok = <S::Classical as ClassicalScheme>::verify(
         current_pk.classical(),
-        m_prime_rotation,
+        &m_prime_rotation,
         S::ROTATE_LABEL,
         classical_sig,
     );
     let stateless_ok = <S::Pq as PqStatefulScheme>::verify_stateless_rotation(
         current_pk.pq_verify_key(),
         payload,
-        m_prime_rotation,
+        &m_prime_rotation,
         stateless_sig,
     );
 
@@ -698,6 +624,13 @@ mod tests {
         fn derive(seed: &[u8; 32], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()> {
             sk_out.fill(seed[0]);
             pk_out.fill(seed[0]);
+            Ok(())
+        }
+        fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
+            if secret.len() != Self::SECRET_KEY_LEN || out.len() != Self::PUBLIC_KEY_LEN {
+                return Err(Error::ComponentFailure);
+            }
+            out.copy_from_slice(secret);
             Ok(())
         }
         fn sign(
@@ -810,6 +743,13 @@ mod tests {
         }
         fn next_leaf(_sk: &Self::SecretKey) -> u32 {
             0
+        }
+        fn verify_key_from_secret(sk: &Self::SecretKey, out: &mut [u8]) -> Result<()> {
+            if out.len() != Self::VERIFY_KEY_LEN {
+                return Err(Error::ComponentFailure);
+            }
+            out.fill(sk.key);
+            Ok(())
         }
         fn export_secret_key(_sk: &Self::SecretKey, _out: &mut [u8]) -> Result<()> {
             Ok(())
@@ -1050,16 +990,21 @@ mod tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn m_prime_rotation_differs_from_m_prime_over_the_same_bytes() {
+        let (_sk, pk) = stateful_composite::keygen::<FakeH>(&[1u8; 32], 1).expect("keygen");
         let p = payload();
         let ctx = b"chain";
 
-        let rotation = m_prime_rotation::<FakeH>(&p, ctx).expect("m_prime_rotation");
+        let rotation = m_prime_rotation::<FakeH>(pk.as_ref(), &p, ctx).expect("m_prime_rotation");
 
         let mut payload_bytes = [0u8; ROTATION_PAYLOAD_LEN];
         p.encode(&mut payload_bytes).expect("encode");
 
-        let mut expected = alloc::vec![0x01u8];
+        // The commitment is over the ordinary label, so the rotation and the
+        // ordinary framing name one key; only the label in front differs.
+        let commitment = message::public_key_commitment(FakeH::LABEL, pk.as_ref());
+        let mut expected = alloc::vec![0x02u8];
         expected.extend_from_slice(FakeH::ROTATE_LABEL);
+        expected.extend_from_slice(&commitment);
         expected.push(ctx.len() as u8);
         expected.extend_from_slice(ctx);
         expected.extend_from_slice(&payload_bytes);
@@ -1068,7 +1013,8 @@ mod tests {
             "M'_rotation must match the specified layout"
         );
 
-        let ordinary = message::m_prime(FakeH::LABEL, ctx, &payload_bytes).expect("m_prime");
+        let ordinary =
+            message::m_prime(FakeH::LABEL, &commitment, ctx, &payload_bytes).expect("m_prime");
         assert_ne!(
             rotation, ordinary,
             "the rotate and ordinary labels differ, so the two M' encodings must differ too"
@@ -1179,8 +1125,9 @@ mod tests {
         // application message, signed under the ordinary label.
         let mut payload_bytes = [0u8; ROTATION_PAYLOAD_LEN];
         p.encode(&mut payload_bytes).expect("encode");
+        let commitment = message::public_key_commitment(FakeH::LABEL, pk.as_ref());
         let ordinary_m_prime =
-            message::m_prime(FakeH::LABEL, ctx, &payload_bytes).expect("m_prime");
+            message::m_prime(FakeH::LABEL, &commitment, ctx, &payload_bytes).expect("m_prime");
         let classical_len = encoding_path::CLASSICAL_SIG_LEN;
         FakeClassical::sign_deterministic(
             sk.classical_bytes(),
@@ -1225,7 +1172,8 @@ mod tests {
         sign_rotation_classical_half::<FakeH>(&sk, ctx, &p, &mut classical)
             .expect("classical sign");
 
-        let m_prime_rotation = m_prime_rotation::<FakeH>(&p, ctx).expect("m_prime_rotation");
+        let m_prime_rotation =
+            m_prime_rotation::<FakeH>(pk.as_ref(), &p, ctx).expect("m_prime_rotation");
 
         assert!(
             bool::from(FakeClassical::verify(
@@ -1272,7 +1220,8 @@ mod tests {
 
         // Same key, same signed bytes, same stateless half -- only the
         // classical component's label changes.
-        let m_prime_rotation = m_prime_rotation::<FakeH>(&p, ctx).expect("m_prime_rotation");
+        let m_prime_rotation =
+            m_prime_rotation::<FakeH>(pk.as_ref(), &p, ctx).expect("m_prime_rotation");
         FakeClassical::sign_deterministic(
             sk.classical_bytes(),
             &m_prime_rotation,
@@ -1365,22 +1314,32 @@ mod tests {
             "the honest rotation must still verify"
         );
 
-        // A payload whose current_commitment names some other key, re-signed
-        // so both halves are genuinely valid: the point is that valid
-        // signatures are not enough. A fresh store, because
-        // `FakePq::STATELESS_BUDGET` is 1 and the honest signature above
-        // already spent this key's whole budget.
+        // A payload whose current_commitment names some other key. The signer
+        // refuses it before charging anything.
         let mut forged = p;
         forged.current_commitment = [0x5au8; 32];
         let mut forged_sig = alloc::vec![0u8; rotation_signature_len::<FakeH>()];
-        sign_rotation::<FakeH>(
-            &sk,
-            &mut MemoryStore::default(),
-            ctx,
+        let mut fresh = MemoryStore::default();
+        assert_eq!(
+            sign_rotation::<FakeH>(&sk, &mut fresh, ctx, &forged, &mut forged_sig),
+            Err(Error::ComponentFailure),
+            "the signer must refuse a payload that names another current key"
+        );
+        assert_eq!(fresh.consumed_for(sk_material(&sk)), None);
+
+        // Both halves signed directly, so they are genuinely valid: the point
+        // is that valid signatures are not enough for the verifier either.
+        let frame = m_prime_rotation::<FakeH>(pk.as_ref(), &forged, ctx).expect("frame");
+        let classical_len = encoding_path::CLASSICAL_SIG_LEN;
+        write_classical_half::<FakeH>(&sk, ctx, &frame, &mut forged_sig[..classical_len])
+            .expect("classical half");
+        FakePq::sign_stateless_rotation(
+            sk.pq_secret_key(),
             &forged,
-            &mut forged_sig,
+            &frame,
+            &mut forged_sig[classical_len..],
         )
-        .expect("sign_rotation");
+        .expect("stateless half");
 
         assert!(
             verify_rotation::<FakeH>(&pk, ctx, &forged, &forged_sig).is_none(),
@@ -1400,7 +1359,7 @@ mod tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn the_rotation_authorization_itself_decrements_the_budget() {
-        let (sk, _pk) = stateful_composite::keygen::<FakeH>(&[10u8; 32], 1).expect("keygen");
+        let (sk, pk) = stateful_composite::keygen::<FakeH>(&[10u8; 32], 1).expect("keygen");
         let ctx = b"chain";
         let mut budget = MemoryStore::default();
         let material = sk_material(&sk);
@@ -1412,7 +1371,8 @@ mod tests {
         );
 
         let mut sig = alloc::vec![0u8; rotation_signature_len::<FakeH>()];
-        sign_rotation::<FakeH>(&sk, &mut budget, ctx, &payload(), &mut sig).expect("sign_rotation");
+        sign_rotation::<FakeH>(&sk, &mut budget, ctx, &payload_for(&pk), &mut sig)
+            .expect("sign_rotation");
 
         assert_eq!(
             budget.consumed_for(material),
@@ -1429,7 +1389,7 @@ mod tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn a_rotation_that_leaves_the_material_unchanged_does_not_reset_the_budget() {
-        let (sk, _pk) = stateful_composite::keygen::<FakeH>(&[11u8; 32], 1).expect("keygen");
+        let (sk, pk) = stateful_composite::keygen::<FakeH>(&[11u8; 32], 1).expect("keygen");
         let ctx = b"chain";
         let mut budget = MemoryStore::default();
         let material = sk_material(&sk);
@@ -1437,7 +1397,7 @@ mod tests {
         // First rotation: a stateful-only graft, which by definition leaves
         // the stateless material alone. It spends the whole budget of 1.
         let mut sig = alloc::vec![0u8; rotation_signature_len::<FakeH>()];
-        sign_rotation::<FakeH>(&sk, &mut budget, ctx, &payload(), &mut sig)
+        sign_rotation::<FakeH>(&sk, &mut budget, ctx, &payload_for(&pk), &mut sig)
             .expect("first rotation");
         assert_eq!(budget.consumed_for(material), Some(1));
 
@@ -1445,7 +1405,7 @@ mod tests {
         // commitment and next classical key -- everything a rotation can
         // change except the stateless material itself. It must be refused,
         // because the bound did not refill.
-        let mut swap = payload();
+        let mut swap = payload_for(&pk);
         swap.kind = RotationKind::FullSwap;
         swap.next_commitment = [0x99u8; 32];
         swap.next_classical_pk = [0x42u8; 32];
@@ -1468,8 +1428,10 @@ mod tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn the_budget_clears_only_when_the_material_actually_changes() {
-        let (old, _pk) = stateful_composite::keygen::<FakeH>(&[12u8; 32], 1).expect("keygen old");
-        let (new, _pk) = stateful_composite::keygen::<FakeH>(&[13u8; 32], 1).expect("keygen new");
+        let (old, old_pk) =
+            stateful_composite::keygen::<FakeH>(&[12u8; 32], 1).expect("keygen old");
+        let (new, new_pk) =
+            stateful_composite::keygen::<FakeH>(&[13u8; 32], 1).expect("keygen new");
         let ctx = b"chain";
         let mut budget = MemoryStore::default();
         assert_ne!(
@@ -1479,8 +1441,10 @@ mod tests {
         );
 
         let mut sig = alloc::vec![0u8; rotation_signature_len::<FakeH>()];
-        sign_rotation::<FakeH>(&old, &mut budget, ctx, &payload(), &mut sig).expect("old signs");
-        sign_rotation::<FakeH>(&new, &mut budget, ctx, &payload(), &mut sig).expect("new signs");
+        sign_rotation::<FakeH>(&old, &mut budget, ctx, &payload_for(&old_pk), &mut sig)
+            .expect("old signs");
+        sign_rotation::<FakeH>(&new, &mut budget, ctx, &payload_for(&new_pk), &mut sig)
+            .expect("new signs");
 
         assert_eq!(budget.consumed_for(sk_material(&old)), Some(1));
         assert_eq!(
@@ -1496,7 +1460,7 @@ mod tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn a_budget_store_failure_refuses_the_rotation_and_signs_nothing() {
-        let (sk, _pk) = stateful_composite::keygen::<FakeH>(&[14u8; 32], 1).expect("keygen");
+        let (sk, pk) = stateful_composite::keygen::<FakeH>(&[14u8; 32], 1).expect("keygen");
         let ctx = b"chain";
         let mut budget = MemoryStore::default();
         budget.fail = true;
@@ -1507,7 +1471,7 @@ mod tests {
         let mut sig = alloc::vec![0xEEu8; rotation_signature_len::<FakeH>()];
         let untouched = sig.clone();
         assert_eq!(
-            sign_rotation::<FakeH>(&sk, &mut budget, ctx, &payload(), &mut sig),
+            sign_rotation::<FakeH>(&sk, &mut budget, ctx, &payload_for(&pk), &mut sig),
             Err(Error::BudgetStoreFailed)
         );
         assert_eq!(budget.consumed_for(sk_material(&sk)), None);
@@ -1518,7 +1482,8 @@ mod tests {
 
         // Once the store recovers, the same unit is still available.
         budget.fail = false;
-        sign_rotation::<FakeH>(&sk, &mut budget, ctx, &payload(), &mut sig).expect("repaired");
+        sign_rotation::<FakeH>(&sk, &mut budget, ctx, &payload_for(&pk), &mut sig)
+            .expect("repaired");
         assert_eq!(budget.consumed_for(sk_material(&sk)), Some(1));
     }
 
@@ -1572,7 +1537,7 @@ mod tests {
             assert!(verify_rotation::<SrFakeH>(&pk, ctx, &p, &sig).is_some());
             p.next_classical_pk = [0; 32];
             sign_rotation::<SrFakeH>(&sk, &mut MemoryStore::default(), ctx, &p, &mut sig).unwrap();
-            let m = m_prime_rotation::<SrFakeH>(&p, ctx).unwrap();
+            let m = m_prime_rotation::<SrFakeH>(pk.as_ref(), &p, ctx).unwrap();
             // Authorization is valid for the exact identity target, so only
             // the replacement key's admission policy can refuse this rotation.
             assert!(bool::from(Sr25519::verify(
@@ -1613,7 +1578,7 @@ mod tests {
                 p.next_classical_pk = point.compress().to_bytes();
                 sign_rotation::<EdFakeH>(&sk, &mut MemoryStore::default(), ctx, &p, &mut sig)
                     .unwrap();
-                let m = m_prime_rotation::<EdFakeH>(&p, ctx).unwrap();
+                let m = m_prime_rotation::<EdFakeH>(pk.as_ref(), &p, ctx).unwrap();
                 // Both halves validly sign a payload naming the weak key, so
                 // only the admission rule rejects it.
                 assert!(bool::from(Ed25519::verify(

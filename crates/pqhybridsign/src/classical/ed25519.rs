@@ -24,7 +24,12 @@ use zeroize::Zeroizing;
 #[derive(Clone, Copy, Debug)]
 pub struct Ed25519;
 
-impl crate::component::PublicKeyFromSecret for Ed25519 {
+impl ClassicalScheme for Ed25519 {
+    const NAME: &'static str = "ed25519";
+    const PUBLIC_KEY_LEN: usize = 32;
+    const SECRET_KEY_LEN: usize = 64;
+    const SIGNATURE_LEN: usize = 64;
+
     fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
         check_len(secret, 64)?;
         check_len(out, 32)?;
@@ -38,13 +43,6 @@ impl crate::component::PublicKeyFromSecret for Ed25519 {
         out.copy_from_slice(&public);
         Ok(())
     }
-}
-
-impl ClassicalScheme for Ed25519 {
-    const NAME: &'static str = "ed25519";
-    const PUBLIC_KEY_LEN: usize = 32;
-    const SECRET_KEY_LEN: usize = 64;
-    const SIGNATURE_LEN: usize = 64;
 
     fn public_key_is_valid(pk: &[u8]) -> bool {
         let Ok(encoded) = <[u8; 32]>::try_from(pk) else {

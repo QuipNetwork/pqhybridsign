@@ -12,19 +12,6 @@ use zeroize::Zeroizing;
 #[derive(Clone, Copy, Debug)]
 pub struct MlDsa44;
 
-impl crate::component::PublicKeyFromSecret for MlDsa44 {
-    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
-        check_len(secret, Self::SECRET_KEY_LEN)?;
-        check_len(out, Self::PUBLIC_KEY_LEN)?;
-        let mut bytes = Zeroizing::new([0u8; ml_dsa_44::SK_LEN]);
-        bytes.copy_from_slice(secret);
-        let private =
-            ml_dsa_44::PrivateKey::try_from_bytes(*bytes).map_err(|_| Error::ComponentFailure)?;
-        out.copy_from_slice(&private.get_public_key().into_bytes());
-        Ok(())
-    }
-}
-
 /// The `ctx` argument to `fips204`. Always empty: the hybrid layer already
 /// binds every suite through its own message construction (`M'`), and using
 /// the fips204 ctx as well would add a second, unspecified separation layer
@@ -42,6 +29,17 @@ impl PqScheme for MlDsa44 {
     const SIGNATURE_LEN: usize = ml_dsa_44::SIG_LEN;
     const SEED_LEN: usize = 32;
     const IS_DETERMINISTIC: bool = true;
+
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
+        check_len(secret, Self::SECRET_KEY_LEN)?;
+        check_len(out, Self::PUBLIC_KEY_LEN)?;
+        let mut bytes = Zeroizing::new([0u8; ml_dsa_44::SK_LEN]);
+        bytes.copy_from_slice(secret);
+        let private =
+            ml_dsa_44::PrivateKey::try_from_bytes(*bytes).map_err(|_| Error::ComponentFailure)?;
+        out.copy_from_slice(&private.get_public_key().into_bytes());
+        Ok(())
+    }
 
     fn derive(seed: &[u8], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()> {
         let seed: &[u8; 32] = seed.try_into().map_err(|_| Error::BadLength {

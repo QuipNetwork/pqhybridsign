@@ -4,12 +4,19 @@
 //! A composite signature is the classical signature followed by the
 //! post-quantum signature, split at the constant offset [`Suite::SPLIT`],
 //! per specification section 6. Keys use the same order.
+//!
+//! Both halves sign one `M'` that commits to the complete composite public
+//! key (see [`crate::message`]), so a signer needs that public key. A
+//! [`SigningKey`] carries the secret together with a commitment to the public
+//! key derived from it, and every signing function takes one.
+
+use core::marker::PhantomData;
 
 use crate::{
     component::{ClassicalScheme, PqScheme},
     derive::derive_component_seeds,
     error::{Error, Result},
-    message::{m_prime_len, write_m_prime},
+    message::{m_prime_len, public_key_commitment, write_m_prime, KEY_COMMITMENT_LEN},
     suite::Suite,
 };
 use subtle::Choice;
@@ -20,10 +27,10 @@ use zeroize::{Zeroize, Zeroizing};
 ///
 /// 512 bytes is the largest buffer this crate is willing to place on the
 /// stack of an embedded or wasm target that has no allocator. `M'` is
-/// `0x01 || Label || len(ctx) || ctx || M`, so the space left for `M` is
-/// `512 - 1 - Label.len() - 1 - ctx.len()`. Both shipped suites carry a
-/// 26-byte label, which leaves 484 bytes for the message and the context
-/// together. Beyond that, and without the `alloc` feature, signing and
+/// `0x02 || Label || C || len(ctx) || ctx || M` with a 32-byte `C`, so the
+/// space left for `M` is `512 - 1 - Label.len() - 32 - 1 - ctx.len()`. The
+/// ML-DSA-44 suites carry a 26-byte label, which leaves 452 bytes for the
+/// message and the context together. Beyond that, and without the `alloc` feature, signing and
 /// verification return [`Error::OutputBufferTooSmall`]; nothing is
 /// truncated.
 const STACK_M_PRIME: usize = 512;
@@ -102,10 +109,103 @@ fn derive_components<S: Suite>(
     result
 }
 
+/// A borrowed composite secret key checked against its complete public key.
+///
+/// Every signing function in [`crate::composite`] and
+/// [`crate::composite_delta`] takes one. Build it with [`signing_key`] or
+/// [`signing_key_from_secret`] for a fixed-length suite, or with
+/// [`crate::composite_delta::signing_key`] or
+/// [`crate::composite_delta::signing_key_from_secret`] for a delta-length
+/// suite. Each constructor derives both public halves from the secret, so a
+/// secret whose halves come from two different keys, or a public key that
+/// does not belong to the secret, is refused before anything is signed.
+pub struct SigningKey<'a, S> {
+    secret: &'a [u8],
+    commitment: [u8; KEY_COMMITMENT_LEN],
+    suite: PhantomData<S>,
+}
+
+impl<S> SigningKey<'_, S> {
+    pub(crate) fn secret(&self) -> &[u8] {
+        self.secret
+    }
+
+    pub(crate) fn commitment(&self) -> &[u8; KEY_COMMITMENT_LEN] {
+        &self.commitment
+    }
+}
+
+/// Derive both public halves of `secret` into `public` and commit to them.
+///
+/// Shared with [`crate::composite_delta`], whose suites differ only in their
+/// signature encoding.
+pub(crate) fn derived_signing_key<'a, S, C: ClassicalScheme, P: PqScheme>(
+    secret: &'a [u8],
+    public: &mut [u8],
+    label: &[u8],
+) -> Result<SigningKey<'a, S>> {
+    let (classical_secret, pq_secret) = secret.split_at(C::SECRET_KEY_LEN);
+    let (classical, pq) = public.split_at_mut(C::PUBLIC_KEY_LEN);
+    C::public_key_from_secret(classical_secret, classical)?;
+    P::public_key_from_secret(pq_secret, pq)?;
+    Ok(SigningKey {
+        secret,
+        commitment: public_key_commitment(label, public),
+        suite: PhantomData,
+    })
+}
+
+/// Check a key pair and return it as a [`SigningKey`].
+///
+/// `scratch` must hold at least [`Suite::PUBLIC_KEY_LEN`] bytes. It receives
+/// the derived public key, which is public data.
+///
+/// # Errors
+///
+/// [`Error::BadLength`] if `secret` or `public` has the wrong length,
+/// [`Error::OutputBufferTooSmall`] if `scratch` is too small, and
+/// [`Error::ComponentFailure`] if `secret` does not decode or `public` is not
+/// the public key derived from it.
+pub fn signing_key<'a, S: Suite>(
+    secret: &'a [u8],
+    public: &[u8],
+    scratch: &mut [u8],
+) -> Result<SigningKey<'a, S>> {
+    exact(public, S::PUBLIC_KEY_LEN)?;
+    let key = signing_key_from_secret::<S>(secret, scratch)?;
+    if scratch[..S::PUBLIC_KEY_LEN] != *public {
+        return Err(Error::ComponentFailure);
+    }
+    Ok(key)
+}
+
+/// Derive the public key of `secret` and return it as a [`SigningKey`].
+///
+/// `scratch` must hold at least [`Suite::PUBLIC_KEY_LEN`] bytes. It receives
+/// the derived public key, which is public data.
+///
+/// # Errors
+///
+/// [`Error::BadLength`] if `secret` has the wrong length,
+/// [`Error::OutputBufferTooSmall`] if `scratch` is too small, and
+/// [`Error::ComponentFailure`] if `secret` does not decode.
+pub fn signing_key_from_secret<'a, S: Suite>(
+    secret: &'a [u8],
+    scratch: &mut [u8],
+) -> Result<SigningKey<'a, S>> {
+    exact(secret, S::SECRET_KEY_LEN)?;
+    at_least(scratch, S::PUBLIC_KEY_LEN)?;
+    derived_signing_key::<S, S::Classical, S::Pq>(
+        secret,
+        &mut scratch[..S::PUBLIC_KEY_LEN],
+        S::LABEL,
+    )
+}
+
 /// Hedged composite signing.
 ///
-/// Both components sign the same `M'`, which binds the suite label and the
-/// application context into the message.
+/// Both components sign the same `M'`, which binds the suite label, the
+/// complete public key and the application context into the message.
 ///
 /// `rng` supplies fresh randomness to every component that accepts it:
 /// sr25519 through schnorrkel, and ML-DSA-44 through the FIPS 204 hedged
@@ -114,9 +214,9 @@ fn derive_components<S: Suite>(
 /// the post-quantum half does not.
 ///
 /// Without the `alloc` feature, `M'` is built in a `STACK_M_PRIME`-byte
-/// stack buffer. `ctx.len() + msg.len()` above 484 bytes for the shipped
-/// 26-byte labels returns [`Error::OutputBufferTooSmall`]; the message is
-/// never truncated.
+/// stack buffer. `ctx.len() + msg.len()` above 452 bytes for the 26-byte
+/// ML-DSA-44 suite labels returns [`Error::OutputBufferTooSmall`]; the
+/// message is never truncated.
 ///
 /// `sig_out` must be at least [`Suite::SIGNATURE_LEN`] bytes; a larger
 /// buffer is accepted, with only the first `SIGNATURE_LEN` bytes written, so
@@ -127,14 +227,14 @@ fn derive_components<S: Suite>(
 /// context length in a single byte, so 255 is a hard ceiling rather than a
 /// buffer limit, and no feature or buffer size raises it.
 pub fn sign<S: Suite>(
-    sk: &[u8],
+    key: &SigningKey<'_, S>,
     msg: &[u8],
     ctx: &[u8],
     rng: &mut impl rand_core::CryptoRngCore,
     sig_out: &mut [u8],
 ) -> Result<()> {
-    with_m_prime::<()>(S::LABEL, msg, ctx, |m| {
-        let (sk_halves, sig_halves) = split::<S>(sk, sig_out)?;
+    with_m_prime::<()>(S::LABEL, &key.commitment, msg, ctx, |m| {
+        let (sk_halves, sig_halves) = split::<S>(key.secret, sig_out)?;
         // The label is the classical component's signing context. Dropping
         // it would leave sr25519 signatures unbound to the suite.
         <S::Classical as ClassicalScheme>::sign(sk_halves.0, m, S::LABEL, rng, sig_halves.0)?;
@@ -169,14 +269,14 @@ pub fn sign<S: Suite>(
 /// 255-byte context ceiling: [`Error::ContextTooLong`] above that, because
 /// `M'` carries the context length in a single byte.
 pub fn sign_deterministic<S: Suite>(
-    sk: &[u8],
+    key: &SigningKey<'_, S>,
     msg: &[u8],
     ctx: &[u8],
     nonce: &[u8],
     sig_out: &mut [u8],
 ) -> Result<()> {
-    with_m_prime::<()>(S::LABEL, msg, ctx, |m| {
-        let (sk_halves, sig_halves) = split::<S>(sk, sig_out)?;
+    with_m_prime::<()>(S::LABEL, &key.commitment, msg, ctx, |m| {
+        let (sk_halves, sig_halves) = split::<S>(key.secret, sig_out)?;
         <S::Classical as ClassicalScheme>::sign_deterministic(
             sk_halves.0,
             m,
@@ -190,6 +290,10 @@ pub fn sign_deterministic<S: Suite>(
 
 /// Composite verification. Both components must accept.
 ///
+/// `M'` commits to `pk` as a whole, so a signature only verifies under the
+/// complete public key that produced it: a classical half from one key and a
+/// post-quantum half from another fail.
+///
 /// The two component results combine with a bitwise `Choice` conjunction,
 /// never `&&`: there is no short circuit, so neither the result nor the
 /// running time reveals which component failed. Malformed input returns
@@ -202,8 +306,9 @@ pub fn verify<S: Suite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
     }
     let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
     let split = S::SPLIT;
+    let commitment = public_key_commitment(S::LABEL, pk);
 
-    let outcome = with_m_prime::<Choice>(S::LABEL, msg, ctx, |m| {
+    let outcome = with_m_prime::<Choice>(S::LABEL, &commitment, msg, ctx, |m| {
         let classical_ok =
             <S::Classical as ClassicalScheme>::verify(&pk[..c_pk], m, S::LABEL, &sig[..split]);
         let pq_ok = <S::Pq as PqScheme>::verify(&pk[c_pk..], m, &sig[split..]);
@@ -266,15 +371,16 @@ pub(crate) fn at_least(buf: &[u8], needed: usize) -> Result<()> {
     }
 }
 
-/// Build `M' = Prefix || Label || len(ctx) || ctx || M` for `label` and hand
-/// it to `f`, then wipe the buffer.
+/// Build `M' = Prefix || Label || C || len(ctx) || ctx || M` for `label` and
+/// the key commitment `C`, hand it to `f`, then wipe the buffer.
 ///
 /// `pub(crate)` so [`crate::composite_delta`] can share it: `M'` does not
-/// depend on how a suite's signature is split, only on its label, so the
-/// delta-length composite functions reuse this rather than duplicate the
+/// depend on how a suite's signature is split, only on its label and key, so
+/// the delta-length composite functions reuse this rather than duplicate the
 /// stack/alloc fallback.
 pub(crate) fn with_m_prime<T>(
     label: &'static [u8],
+    commitment: &[u8; KEY_COMMITMENT_LEN],
     msg: &[u8],
     ctx: &[u8],
     f: impl FnOnce(&[u8]) -> Result<T>,
@@ -282,13 +388,13 @@ pub(crate) fn with_m_prime<T>(
     let needed = m_prime_len(label, ctx, msg)?;
     if needed <= STACK_M_PRIME {
         let mut buf = Zeroizing::new([0u8; STACK_M_PRIME]);
-        let n = write_m_prime(&mut buf[..needed], label, ctx, msg)?;
+        let n = write_m_prime(&mut buf[..needed], label, commitment, ctx, msg)?;
         return f(&buf[..n]);
     }
     #[cfg(feature = "alloc")]
     {
         let mut buf = Zeroizing::new(alloc::vec![0u8; needed]);
-        let n = write_m_prime(&mut buf, label, ctx, msg)?;
+        let n = write_m_prime(&mut buf, label, commitment, ctx, msg)?;
         f(&buf[..n])
     }
     #[cfg(not(feature = "alloc"))]

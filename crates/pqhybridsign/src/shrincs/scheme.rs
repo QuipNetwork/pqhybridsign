@@ -120,28 +120,6 @@ impl Zeroize for ShrincsSecretKey {
     }
 }
 
-impl crate::component::StatefulVerifyKeyFromSecret for ShrincsScheme {
-    fn verify_key_from_secret(secret: &Self::SecretKey, out: &mut [u8]) -> Result<()> {
-        if out.len() != bundle::BUNDLE_LEN {
-            return Err(Error::BadLength {
-                expected: bundle::BUNDLE_LEN,
-                actual: out.len(),
-            });
-        }
-        let keys = secret.keys()?;
-        let stateful = keys.stateful().public_key().to_bytes();
-        let stateless = &keys.stateless().public_key;
-        let public = ShrincsBundlePublicKey {
-            stateful_public_key: stateful.to_vec(),
-            public_key_commitment: keys.public_key_commitment().as_bytes().to_vec(),
-            pk_seed: stateless.pk_seed.as_bytes().to_vec(),
-            hypertree_root: stateless.root.as_bytes().to_vec(),
-        };
-        write_bundle(&public, out);
-        Ok(())
-    }
-}
-
 impl PqStatefulScheme for ShrincsScheme {
     #[cfg(feature = "profile-256s")]
     const NAME: &'static str = "shrincs-256s";
@@ -169,6 +147,26 @@ impl PqStatefulScheme for ShrincsScheme {
     const STATELESS_BUDGET: u64 = 1 << 18;
 
     type SecretKey = ShrincsSecretKey;
+
+    fn verify_key_from_secret(secret: &Self::SecretKey, out: &mut [u8]) -> Result<()> {
+        if out.len() != bundle::BUNDLE_LEN {
+            return Err(Error::BadLength {
+                expected: bundle::BUNDLE_LEN,
+                actual: out.len(),
+            });
+        }
+        let keys = secret.keys()?;
+        let stateful = keys.stateful().public_key().to_bytes();
+        let stateless = &keys.stateless().public_key;
+        let public = ShrincsBundlePublicKey {
+            stateful_public_key: stateful.to_vec(),
+            public_key_commitment: keys.public_key_commitment().as_bytes().to_vec(),
+            pk_seed: stateless.pk_seed.as_bytes().to_vec(),
+            hypertree_root: stateless.root.as_bytes().to_vec(),
+        };
+        write_bundle(&public, out);
+        Ok(())
+    }
 
     fn keygen_from_seed(
         seed: &[u8],
