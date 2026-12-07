@@ -61,7 +61,15 @@ workflow:
 
 # Only the tag-only publish jobs still run on this image and its setup. Every
 # other job extends `.toolchain` below.
+#
+# Every job can be cancelled by a newer pipeline on the same ref, except the
+# publish jobs, which set `interruptible: false`. Jobs that set no timeout of
+# their own get the default, which the included dependency-gate jobs use.
+# The per-job timeouts are two to four times the longest successful run in
+# the sampled pipelines of August to December 2026.
 default:
+  interruptible: true
+  timeout: 15m
   image: rust:1.97.1
   before_script:
     - rustup component add clippy rustfmt
@@ -86,6 +94,7 @@ variables:
 # the script needs. Nothing watches this pin for updates.
 build-toolchain-image:
   stage: toolchain
+  timeout: 60m
   tags: [docker, amd64]
   image:
     name: ghcr.io/osscontainertools/kaniko:v1.29.2-debug@sha256:b3cadc638a5b0a7e8ae7b3b76704821b2b5f191163222da401283541c8fa2d41
@@ -134,12 +143,14 @@ build-toolchain-image:
 fmt:
   extends: [.everywhere, .toolchain]
   stage: check
+  timeout: 10m
   script:
     - cargo fmt --all -- --check
 
 clippy:
   extends: [.everywhere, .toolchain]
   stage: check
+  timeout: 15m
   script:
     - cargo clippy --locked --workspace --all-targets -- -D warnings
     # `vrf` is off by default, so the workspace run above never compiles the
@@ -149,6 +160,7 @@ clippy:
 deps:
   extends: [.everywhere, .toolchain]
   stage: check
+  timeout: 10m
   script:
     # All three component crates require rand_core ^0.6, and they must all
     # resolve to the same version so that they share one RngCore trait.
@@ -186,6 +198,7 @@ deps:
 cooldown:
   extends: [.everywhere, .toolchain]
   stage: check
+  timeout: 20m
   script:
     - python3 scripts/check-dependency-cooldown.py
 
@@ -203,6 +216,7 @@ cooldown:
 no-std:
   extends: [.everywhere, .toolchain]
   stage: check
+  timeout: 15m
   script:
     - cargo build --locked -p pqhybridsign --no-default-features --target thumbv7em-none-eabi
     - cargo build --locked -p pqhybridsign --no-default-features --features alloc --target thumbv7em-none-eabi
@@ -218,6 +232,7 @@ no-std:
 wasm:
   extends: [.everywhere, .toolchain]
   stage: check
+  timeout: 10m
   script:
     - cargo build --locked -p pqhybridsign --target wasm32-unknown-unknown --no-default-features
     - cargo build --locked -p pqhybridsign --target wasm32-unknown-unknown --no-default-features --features alloc
@@ -236,6 +251,7 @@ wasm:
 wasm-test:
   extends: [.everywhere, .toolchain]
   stage: test
+  timeout: 15m
   script:
     - |
       set -euo pipefail
@@ -252,6 +268,7 @@ wasm-test:
 cross-profile:
   extends: [.everywhere, .toolchain]
   stage: check
+  timeout: 15m
   script:
     # Exactly one profile-* feature compiles at a time, so no single build can
     # hold a key from another profile and check that it fails. This job
@@ -281,6 +298,7 @@ cross-profile:
 wasm-npm:
   extends: [.everywhere, .toolchain]
   stage: test
+  timeout: 20m
   script:
     # Node and wasm-pack come from the CI image.
     - |
@@ -297,6 +315,7 @@ wasm-npm:
 deny:
   extends: [.everywhere, .toolchain]
   stage: check
+  timeout: 10m
   script:
     # cargo-deny comes from the CI image.
     - cargo deny --version
@@ -305,12 +324,14 @@ deny:
 doc:
   extends: [.everywhere, .toolchain]
   stage: check
+  timeout: 10m
   script:
     - RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 
 msrv:
   extends: [.everywhere, .toolchain]
   stage: check
+  timeout: 15m
   script:
     # `rust-toolchain.toml` pins `stable`, and a toolchain file overrides
     # `rustup default`. Selecting the toolchain any other way leaves this job
@@ -328,6 +349,7 @@ msrv:
 test-debug:
   extends: [.everywhere, .toolchain]
   stage: test
+  timeout: 20m
   tags: [docker, amd64]
   script:
     - cargo test --locked --workspace
@@ -338,6 +360,7 @@ test-debug:
 test-release:
   extends: [.everywhere, .toolchain]
   stage: test
+  timeout: 20m
   tags: [docker, amd64]
   script:
     # subtle uses debug_assert with secret-dependent branches, so release
@@ -356,6 +379,7 @@ test-release:
 profile-matrix:
   extends: [.everywhere, .toolchain]
   stage: test
+  timeout: 20m
   tags: [docker, amd64]
   script:
     - |
@@ -419,6 +443,7 @@ mutants:
 smoke-128s-q18:
   extends: [.everywhere, .toolchain]
   stage: test
+  timeout: 20m
   script:
     - |
       cargo test --locked -p pqhybridsign --release --no-default-features \
@@ -520,6 +545,7 @@ regenerate-fixtures:
 # regenerate, and it records which profile made it.
 regenerate-fixtures-wasm:
   extends: .fixture-drift
+  timeout: 10m
   script:
     - |
       set -euo pipefail
@@ -544,6 +570,7 @@ regenerate-fixtures-wasm:
 c-abi:
   extends: [.everywhere, .toolchain]
   stage: test
+  timeout: 10m
   script:
     # Builds the cdylib/staticlib, then compiles and links tests/c/main.c
     # against the checked-in header and runs it: proof the header and the
@@ -553,6 +580,7 @@ c-abi:
 python:
   extends: [.everywhere, .toolchain]
   stage: test
+  timeout: 20m
   script:
     # Builds the pyo3 extension and runs the pytest suite, including the
     # copy, deepcopy and pickle guards on StatefulSecretKey. The C ABI has
@@ -644,7 +672,7 @@ release:validate:
     - job: c-abi
     - job: python
   dependencies: []
-  timeout: 60m
+  timeout: 20m
   script:
     # The C library tarball carries the tag in its name on a tag pipeline,
     # and the short SHA otherwise, so a branch artifact is never mistaken
@@ -680,7 +708,7 @@ release:validate:
       optional: true
     - job: release:validate
       artifacts: true
-  timeout: 30m
+  timeout: 15m
 
 # Builds against the PACKAGED crates, unpacked from the .crate tarballs,
 # rather than against crates/. [patch.crates-io] redirects the registry
@@ -746,6 +774,7 @@ smoke:typescript:
 
 release:npm:
   stage: release
+  interruptible: false
   <<: *on-release-tag
   needs:
     - job: dependency-gate
@@ -838,6 +867,7 @@ release:npm:
 
 release:pypi:
   stage: pypi
+  interruptible: false
   # A plain Python image, because this job builds nothing. It promotes the
   # wheel and sdist release:validate built and smoke:python installed and
   # ran.
@@ -906,6 +936,7 @@ release:pypi:
 # ever exercised.
 release:clib:
   stage: release
+  interruptible: false
   <<: *on-release-tag
   needs:
     - job: dependency-gate
@@ -929,6 +960,7 @@ release:clib:
 
 release:crates:
   stage: crates
+  interruptible: false
   <<: *on-release-tag
   # Depends on the other registries, not only on the gates. This is the
   # irreversible publish, so it must not run until the reversible ones have
@@ -986,6 +1018,7 @@ release:crates:
 # enough and a re-run does not error when the release already exists.
 release:notes:
   stage: notes
+  interruptible: false
   # v0.24.0, released 2025-06-02. Nothing watches this pin for updates.
   image: registry.gitlab.com/gitlab-org/release-cli:v0.24.0@sha256:3f52d526f48e8d10625c722fa6d6423ee82aadeae1b1aa91f07b62551d96dacf
   <<: *on-release-tag
