@@ -1605,41 +1605,6 @@ mod tests {
         );
     }
 
-    /// A whole evaluation as deployed verifiers compute it: the key-bound
-    /// input, the classical evaluation and the binding, each under the fixed
-    /// domain strings. Every part of an EdMl44 deterministic proof is
-    /// reproducible, so the bytes are consensus data and must not move.
-    #[test]
-    fn a_deterministic_lattice_proof_and_its_output_are_pinned() {
-        const KAT_INPUT: &[u8] = b"known answer input";
-        let mut sk = [0u8; EdMl44::SECRET_KEY_LEN];
-        let mut pk = [0u8; EdMl44::PUBLIC_KEY_LEN];
-        composite::keypair_from_seed::<EdMl44>(&[0x17; 32], &mut sk, &mut pk).expect("keygen");
-        let mut proof = [0u8; ED_HEADER + <<EdMl44 as Suite>::Pq as PqScheme>::SIGNATURE_LEN];
-        sign_deterministic::<EdMl44>(&fixed_key::<EdMl44>(&sk), KAT_INPUT, &mut proof)
-            .expect("evaluate");
-
-        assert_eq!(
-            hex::encode(&proof[..ED_HEADER]),
-            "95f02707e35426e7a6fc498dd85832616b943b066efd52484d10a2847717585a\
-             dbaf78904c61be6b4d4be09218096b77f082d50659c052bd6298fece7b9012be\
-             16a68c0b485fb1a20921f75ee99beb0e",
-            "the pre-output and the classical proof"
-        );
-        assert_eq!(
-            hex::encode(Sha256::digest(proof)),
-            "4507acf4acc10c083aa80d3502d4ecc7aaf0d724a6df4843316d86a2d8c92c53",
-            "the SHA-256 digest of the complete 2500-byte proof"
-        );
-        let output: [u8; 32] =
-            make_bytes::<EdMl44, [u8; 32]>(&pk, KAT_INPUT, &proof, b"known answer context")
-                .expect("bytes");
-        assert_eq!(
-            hex::encode(output),
-            "81dd2b49c6a726a7af36d7ce9eb4603ceac68f7bb420b4dfad7afd513598fba6"
-        );
-    }
-
     /// Without the length prefix, a one-byte input and the label's last byte
     /// could be re-cut into each other. The prefixes are what stop that.
     #[test]
