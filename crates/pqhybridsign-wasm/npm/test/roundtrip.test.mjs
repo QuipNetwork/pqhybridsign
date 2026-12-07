@@ -188,93 +188,55 @@ class MemoryStatelessBudget {
   }
 }
 
-// The standard all-zero-entropy BIP39 test vector.
-const PHRASE =
-  "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const VRF_INPUT = new TextEncoder().encode("epoch-7/slot-42/randomness");
 const VRF_CTX = new TextEncoder().encode("leadership-score");
 
-test("the standard BIP39 test vector produces a stable master seed", async () => {
-  const seed = await pqhs.masterSeedFromMnemonic(PHRASE);
-  assert.equal(seed.length, 32);
-  assert.notDeepEqual(seed, new Uint8Array(32));
-
-  const again = await pqhs.masterSeedFromMnemonic(PHRASE);
-  assert.deepEqual(seed, again);
-});
-
-test("an invalid recovery phrase is refused", async () => {
-  await assert.rejects(() => pqhs.masterSeedFromMnemonic("not a mnemonic at all"));
-});
-
-test("a password changes the master seed", async () => {
-  const without = await pqhs.masterSeedFromMnemonic(PHRASE);
-  const withPw = await pqhs.masterSeedFromMnemonic(PHRASE, "pw");
-  assert.notDeepEqual(without, withPw);
-});
-
-// QUIP HD: the core crate's KATs (crates/pqhybridsign/src/
-// quip_hd.rs, cross-checked by scripts/quip-hd-leaf-crosscheck.py).
+// Phrase seeds: core KATs through this binding. The core crate pins the rest.
 const LEGAL = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+const LEGAL_PQ_SR_FN_512 = "742631f4c9c30deeaa966c0e1a449be8b9c2466bd87f3b55d8076d713e32d9e4";
+const LEGAL_SUBSTRATE = "6fa2796b0071cac425d8a7851038318c2c37dcebfe4bae73197ce93e75909bd2";
+const LEGAL_LEDGER_1_7 = "906963256a91397f8846e3437b39db0da5a5c7f5472144fffe094b3fb927aa5c";
+// The polkadot.js sr25519 account for LEGAL.
+const LEGAL_SR_ACCOUNT = "625e25364c7b68e0a83065ccb40afed43f8fe933e669b24f3d69a57eddb3b715";
 const hex = (bytes) => Buffer.from(bytes).toString("hex");
 
-test("hybridLeaf reaches the core KATs and feeds keygenFromSeed", async () => {
-  const kats = [
-    ["ED-ML-44", "f5f4703d2e6926a78e1ee7fd916fcbd17f2b1652b5bfbac71f917a1fad5c869f"],
-    ["ED-FN-512", "ffca289f66e2473a3353d7f726f2bc45ec1d488570f78737361bae455b69a92c"],
-    ["SR-ML-44", "e76268538ea1d8aa6553daa3c559ea8e25102b5e7a228d1e6635f1af145bbcda"],
-    ["SR-FN-512", "6e1129fa46fceba24607c5b056e9a327d91b1390783c40786d86d405b0ed4dce"],
-  ];
-  for (const [suite, want] of kats) {
-    const leaf = await pqhs.hybridLeaf(suite, LEGAL);
-    assert.equal(hex(leaf), want, suite);
-    assert.deepEqual(await pqhs.hybridLeaf(suite, LEGAL, "", 0, 0), leaf);
-    const pair = await pqhs.keygenFromSeed(suite, leaf);
-    assert.ok(pair.publicKey.length > 0);
-  }
-  assert.equal(
-    hex(await pqhs.hybridLeaf("SR-FN-512", LEGAL, null, 1)),
-    "27e3e9e7815d8071d6d92e3c2df0411ad664923d04527d0958a41f8abc1059ce",
-  );
-  assert.equal(
-    hex(await pqhs.hybridLeaf("SR-FN-512", LEGAL, null, 0, 7)),
-    "9a50171dc4a2349ee7fa3aa2efb139f7e7236b8f4572461b957359f92cad77f4",
-  );
-  assert.deepEqual(
-    await pqhs.hybridLeaf("SR-FN-512", LEGAL, "caf\u00e9"),
-    await pqhs.hybridLeaf("SR-FN-512", LEGAL, "cafe\u0301"),
-  );
+test("phrase seeds reach the core KATs and feed keygenFromComponentSeeds", async () => {
+  const pq = await pqhs.pqSeed("SR-FN-512", LEGAL);
+  assert.equal(hex(pq), LEGAL_PQ_SR_FN_512);
+  assert.deepEqual(await pqhs.pqSeed("SR-FN-512", LEGAL, "", 0, 0), pq);
+  const classical = await pqhs.substrateSeed(LEGAL);
+  assert.equal(hex(classical), LEGAL_SUBSTRATE);
+  assert.equal(hex(await pqhs.ledgerSeed(LEGAL, null, 1, 7)), LEGAL_LEDGER_1_7);
+  const { publicKey } = await pqhs.keygenFromComponentSeeds("SR-FN-512", classical, pq);
+  assert.equal(hex(publicKey.subarray(0, 32)), LEGAL_SR_ACCOUNT);
+  await assert.rejects(() => pqhs.keygenFromComponentSeeds("SR-FN-512", classical.subarray(0, 31), pq));
 });
 
-test("hybridLeaf refuses stateful suites, bad levels and bad phrases", async () => {
-  await assert.rejects(() => pqhs.hybridLeaf("ED-SH", LEGAL), /does not accept this suite/);
-  await assert.rejects(() => pqhs.hybridLeaf("SR-SH", LEGAL), /does not accept this suite/);
-  await assert.rejects(() => pqhs.hybridLeaf("XX-YY", LEGAL), /unknown suite/);
+test("phrase seeds refuse stateful suites, bad levels and bad phrases", async () => {
+  await assert.rejects(() => pqhs.pqSeed("ED-SH", LEGAL), /does not accept this suite/);
+  await assert.rejects(() => pqhs.pqSeed("XX-YY", LEGAL), /unknown suite/);
   for (const bad of [-1, 2 ** 31, 2 ** 32 + 1, 1.5, Number.NaN]) {
-    await assert.rejects(() => pqhs.hybridLeaf("SR-FN-512", LEGAL, null, bad), /account/);
-    await assert.rejects(() => pqhs.hybridLeaf("SR-FN-512", LEGAL, null, 0, bad), /index/);
+    await assert.rejects(() => pqhs.pqSeed("SR-FN-512", LEGAL, null, bad), /account/);
+    await assert.rejects(() => pqhs.ledgerSeed(LEGAL, null, 0, bad), /index/);
   }
-  const badChecksum = Array(12).fill("abandon").join(" ");
-  for (const phrase of ["legal winner", badChecksum, LEGAL.replace("yellow", "yelow")]) {
-    await assert.rejects(() => pqhs.hybridLeaf("SR-FN-512", phrase), /not a valid English BIP39/);
+  for (const derive of [
+    () => pqhs.pqSeed("SR-FN-512", "legal winner"),
+    () => pqhs.substrateSeed("legal winner"),
+    () => pqhs.ledgerSeed("legal winner"),
+  ]) {
+    await assert.rejects(derive, /not a valid English BIP39/);
   }
 });
 
-test("hybridLeaf refuses wrong-typed arguments with a TypeError", async () => {
-  await assert.rejects(() => pqhs.hybridLeaf(42, LEGAL), TypeError);
-  await assert.rejects(() => pqhs.hybridLeaf("SR-FN-512", 42), TypeError);
-  await assert.rejects(() => pqhs.masterSeedFromMnemonic(42), TypeError);
-  await assert.rejects(() => pqhs.masterSeedFromMnemonic(PHRASE, 1234), TypeError);
-  await assert.rejects(() => pqhs.hybridLeaf("SR-FN-512", LEGAL, 1234), TypeError);
+test("phrase seeds refuse wrong-typed arguments with a TypeError", async () => {
+  await assert.rejects(() => pqhs.pqSeed(42, LEGAL), TypeError);
+  await assert.rejects(() => pqhs.pqSeed("SR-FN-512", 42), TypeError);
+  await assert.rejects(() => pqhs.pqSeed("SR-FN-512", LEGAL, 1234), TypeError);
+  await assert.rejects(() => pqhs.substrateSeed(LEGAL, 1234), TypeError);
   for (const bad of ["", "1", true]) {
-    await assert.rejects(() => pqhs.hybridLeaf("SR-FN-512", LEGAL, null, bad), TypeError);
-    await assert.rejects(() => pqhs.hybridLeaf("SR-FN-512", LEGAL, null, 0, bad), TypeError);
+    await assert.rejects(() => pqhs.pqSeed("SR-FN-512", LEGAL, null, bad), TypeError);
+    await assert.rejects(() => pqhs.ledgerSeed(LEGAL, null, 0, bad), TypeError);
   }
-  // The module survives: a later call still derives the KAT leaf.
-  assert.equal(
-    hex(await pqhs.hybridLeaf("SR-FN-512", LEGAL)),
-    "6e1129fa46fceba24607c5b056e9a327d91b1390783c40786d86d405b0ed4dce",
-  );
 });
 
 test("a junction child differs from its parent and its sibling", async () => {

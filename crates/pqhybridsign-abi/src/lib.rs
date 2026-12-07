@@ -82,7 +82,7 @@ mod vrf;
 pub use error::AbiError;
 pub use handle::{sign_stateful_with_handle, sign_stateless_with_handle, StatefulKeyHandle};
 pub use seed::{
-    derive_hard_junction, derive_hard_junction_path, hybrid_leaf, master_seed_from_mnemonic,
+    derive_hard_junction, derive_hard_junction_path, ledger_seed, pq_seed, substrate_seed,
     CHAIN_CODE_LEN, MASTER_SEED_LEN,
 };
 pub use sizes::{public_key_len, secret_key_len, signature_len, stored_public_key_len};
@@ -92,7 +92,9 @@ pub use stateful_suites::{
     verify_stateless, verify_with_stored_public_key_stateful,
     verify_with_stored_public_key_stateless,
 };
-pub use stateless_suites::{keygen_from_seed, sign, sign_deterministic};
+pub use stateless_suites::{
+    keygen_from_component_seeds, keygen_from_seed, sign, sign_deterministic,
+};
 pub use suite::Suite;
 pub use verify::verify;
 pub use vrf::{

@@ -9,10 +9,8 @@ version is the `rust-version` field in the workspace `Cargo.toml`.
 cargo fmt --all -- --check                                    # format
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p pqhybridsign --all-targets --features vrf -- -D warnings
-cargo clippy --locked -p pqhybridsign --all-targets --features quip-hd -- -D warnings
 cargo test --locked --workspace
 cargo test --locked -p pqhybridsign --features vrf
-cargo test --locked -p pqhybridsign --features quip-hd
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 ```
 

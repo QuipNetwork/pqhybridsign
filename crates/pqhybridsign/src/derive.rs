@@ -205,21 +205,6 @@ pub fn derive_stateless_vrf_seed(master: &[u8; 32], label: &[u8]) -> Result<[u8;
 /// a second host. A key pool spanning multiple nodes MUST give each node its
 /// own distinct junction, never the same junction re-derived on two hosts.
 pub fn derive_hard_junction(parent_master: &[u8; 32], chain_code: &[u8; 32]) -> Result<[u8; 32]> {
-    let mut child = Wiped([0u8; 32]);
-    derive_hard_junction_into(parent_master, chain_code, &mut child.0)?;
-    Ok(child.0)
-}
-
-/// [`derive_hard_junction`], written into `child` instead of returned, so the
-/// child seed exists only in storage the caller wipes.
-///
-/// The caller must guard and eventually erase `child`. On error its contents
-/// are erased. The output is identical to [`derive_hard_junction`].
-pub fn derive_hard_junction_into(
-    parent_master: &[u8; 32],
-    chain_code: &[u8; 32],
-    child: &mut [u8; 32],
-) -> Result<()> {
     let (mut prk, hk) = Hkdf::<Sha256>::extract(Some(SALT), parent_master);
     prk.as_mut_slice().zeroize();
 
@@ -227,11 +212,10 @@ pub fn derive_hard_junction_into(
     info[..JUNCTION_INFO_PREFIX.len()].copy_from_slice(JUNCTION_INFO_PREFIX);
     info[JUNCTION_INFO_PREFIX.len()..].copy_from_slice(chain_code);
 
-    if hk.expand(&info, child).is_err() {
-        child.zeroize();
-        return Err(Error::ComponentFailure);
-    }
-    Ok(())
+    let mut child = [0u8; 32];
+    hk.expand(&info, &mut child)
+        .map_err(|_| Error::ComponentFailure)?;
+    Ok(child)
 }
 
 /// Holds a master seed so its wipe happens on drop, exactly as
@@ -268,12 +252,10 @@ pub fn derive_hard_junction_path(
     chain_codes: &[[u8; 32]],
 ) -> Result<[u8; 32]> {
     let mut current = Wiped(*parent_master);
-    let mut next = Wiped([0u8; 32]);
     for chain_code in chain_codes {
-        derive_hard_junction_into(&current.0, chain_code, &mut next.0)?;
+        let next = derive_hard_junction(&current.0, chain_code)?;
         current.0.zeroize();
-        current.0.copy_from_slice(&next.0);
-        next.0.zeroize();
+        current.0 = next;
     }
     Ok(current.0)
 }
@@ -282,21 +264,16 @@ pub fn derive_hard_junction_path(
 mod tests {
     use super::*;
 
+    /// A fixed value, recomputed with Python `hmac` and `hashlib` as
+    /// HKDF-SHA256 (salt "hybrid-sig", info "junction/hard/" || chain code).
     #[test]
-    fn junction_output_buffer_matches_return_and_path_apis() {
-        let parent = [9u8; 32];
-        let codes = [[7u8; 32], [8u8; 32]];
-        let mut first = [0u8; 32];
-        let mut second = [0u8; 32];
-        derive_hard_junction_into(&parent, &codes[0], &mut first).expect("first");
+    fn the_hard_junction_matches_an_independent_hkdf() {
+        let mut chain_code = [0u8; 32];
+        chain_code[0] = 1;
+        let child = derive_hard_junction(&[0x2a; 32], &chain_code).expect("derive");
         assert_eq!(
-            first,
-            derive_hard_junction(&parent, &codes[0]).expect("first")
-        );
-        derive_hard_junction_into(&first, &codes[1], &mut second).expect("second");
-        assert_eq!(
-            second,
-            derive_hard_junction_path(&parent, &codes).expect("path")
+            hex::encode(child),
+            "ed1b2713b4b49b4f15d4ab3867b49ad980238d1294fa63ec25ec308e3b8ed185"
         );
     }
 

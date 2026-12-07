@@ -133,10 +133,11 @@ pub enum AbiError {
     /// the same terms: nothing was recorded, so the same unit of budget is
     /// still available once the storage fault is repaired.
     BudgetStoreFailed = 20,
-    /// A phrase passed to [`crate::master_seed_from_mnemonic`] was not a
-    /// valid English BIP39 mnemonic: a wrong word count, an unknown word, or
-    /// a bad checksum. The three are not distinguished, because telling an
-    /// attacker which part of a guessed phrase was wrong narrows the search.
+    /// A phrase passed to a phrase function such as [`crate::pq_seed`] was
+    /// not a valid English BIP39 mnemonic: a wrong word count, an unknown
+    /// word, or a bad checksum. The three are not distinguished, because
+    /// telling an attacker which part of a guessed phrase was wrong narrows
+    /// the search.
     /// Mirrors [`CoreError::InvalidMnemonic`].
     InvalidMnemonic = 21,
     /// A hybrid VRF proof did not verify under the public key and input it
@@ -151,11 +152,6 @@ pub enum AbiError {
     /// hardened, so a level names the child before the `2^31` offset.
     /// Mirrors [`CoreError::HdIndexOutOfRange`].
     HdIndexOutOfRange = 23,
-    /// A QUIP HD seed was shorter than 16 bytes. Mirrors
-    /// [`CoreError::HdSeedTooShort`]. No entry point of this crate returns
-    /// it, because [`crate::hybrid_leaf`] always derives a 64-byte BIP-39
-    /// seed. It has a code so that every core variant maps to its own.
-    HdSeedTooShort = 24,
 }
 
 impl AbiError {
@@ -201,7 +197,6 @@ impl fmt::Display for AbiError {
             Self::InvalidMnemonic => "not a valid English BIP39 mnemonic phrase",
             Self::InvalidProof => "hybrid VRF proof did not verify; no output derived",
             Self::HdIndexOutOfRange => "a QUIP HD account or index is not below 2^31",
-            Self::HdSeedTooShort => "a QUIP HD seed must be at least 16 bytes",
         };
         f.write_str(msg)
     }
@@ -226,7 +221,6 @@ impl From<CoreError> for AbiError {
             CoreError::InvalidMnemonic => Self::InvalidMnemonic,
             CoreError::InvalidProof => Self::InvalidProof,
             CoreError::HdIndexOutOfRange { .. } => Self::HdIndexOutOfRange,
-            CoreError::HdSeedTooShort { .. } => Self::HdSeedTooShort,
             // `CoreError` is `#[non_exhaustive]`: only a variant added after
             // this crate was written can reach this arm, since every
             // variant that exists today has its own arm above.
@@ -287,7 +281,6 @@ mod tests {
         assert_eq!(AbiError::InvalidMnemonic.code(), 21);
         assert_eq!(AbiError::InvalidProof.code(), 22);
         assert_eq!(AbiError::HdIndexOutOfRange.code(), 23);
-        assert_eq!(AbiError::HdSeedTooShort.code(), 24);
     }
 
     #[test]
@@ -358,10 +351,6 @@ mod tests {
         assert_eq!(
             AbiError::from(CoreError::HdIndexOutOfRange { index: 1 << 31 }),
             AbiError::HdIndexOutOfRange
-        );
-        assert_eq!(
-            AbiError::from(CoreError::HdSeedTooShort { actual: 15 }),
-            AbiError::HdSeedTooShort
         );
         assert_eq!(
             AbiError::from(CoreError::InvalidProof),

@@ -223,9 +223,15 @@ export interface RawModule {
   StatefulKey: {
     open(suite: string, secretKey: Uint8Array): RawStatefulKey;
   };
-  masterSeedFromMnemonic(phrase: string, password?: string | null): Uint8Array;
-  hybridLeaf(
+  pqSeed(
     suite: string,
+    phrase: string,
+    passphrase?: string | null,
+    account?: number | null,
+    index?: number | null,
+  ): Uint8Array;
+  substrateSeed(phrase: string, password?: string | null): Uint8Array;
+  ledgerSeed(
     phrase: string,
     passphrase?: string | null,
     account?: number | null,
@@ -249,6 +255,7 @@ export interface RawModule {
     master: Uint8Array,
   ): { key: RawVrfKey; publicKey: Uint8Array };
   keygenFromSeed(suite: string, seed: Uint8Array): RawKeyPair;
+  keygenFromComponentSeeds(suite: string, classicalSeed: Uint8Array, pqSeed: Uint8Array): RawKeyPair;
   keygenStatefulFromSeed(
     suite: string,
     seed: Uint8Array,
@@ -319,11 +326,11 @@ export interface RawModule {
  * except that a WebAssembly trap is rethrown as {@link PqHybridSignPanic}
  * and the cached instance is discarded.
  *
- * `masterSeedFromMnemonic`, `deriveHardJunction` and `deriveHardJunctionPath`
- * derive master seeds from a recovery phrase or an existing seed.
- * `masterSeedFromMnemonic` runs Substrate's derivation, not standard BIP39: a
- * caller that reproduces it with a stock BIP39 library gets a different seed,
- * and therefore a different key. **Deriving one child twice, on two
+ * A recovery phrase derives each half of a key on its own path:
+ * `pqSeed` the post-quantum seed, and `substrateSeed` (polkadot.js and
+ * `subkey`) or `ledgerSeed` (the Ledger Polkadot app) the classical seed.
+ * `keygenFromComponentSeeds` takes one of each. `deriveHardJunction` and
+ * `deriveHardJunctionPath` derive a master seed from an existing one. **Deriving one child twice, on two
  * different hosts, is the re-keygen hazard**: `deriveHardJunction` and
  * `deriveHardJunctionPath` are deterministic, so the same parent and the
  * same chain code reach the same child seed and therefore the same stateful
@@ -351,20 +358,30 @@ export interface RawModule {
  * caller passes have synchronous methods (see those types).
  */
 export interface PqHybridSignApi {
-  masterSeedFromMnemonic(phrase: string, password?: string | null): Promise<Uint8Array>;
   /**
-   * The 32-byte master seed of `suite`'s key for a recovery phrase, by QUIP
-   * HD v1: standard BIP-39 over the phrase text, then the hardened path
-   * m / 0x514E' / alg' / 20049' / account' / index' at the suite's level
-   * (ED-ML-44 0x100, ED-FN-512 0x200, SR-ML-44 0x300, SR-FN-512 0x400).
-   * Pass it to `keygenFromSeed` with the same suite. Not
-   * `masterSeedFromMnemonic` (Substrate's derivation): the same phrase gives
-   * a different key through the two. `account` and `index` default to 0 and
-   * must be integers in [0, 2^31). ED-SH and SR-SH are rejected. A
-   * wrong-typed argument rejects with a `TypeError`.
+   * The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
+   * QUIP HD v1. `account` and `index` default to 0 and must be integers in
+   * [0, 2^31). ED-SH and SR-SH are rejected. A wrong-typed argument rejects
+   * with a `TypeError`.
    */
-  hybridLeaf(
+  pqSeed(
     suite: string,
+    phrase: string,
+    passphrase?: string | null,
+    account?: number | null,
+    index?: number | null,
+  ): Promise<Uint8Array>;
+  /**
+   * The classical seed that polkadot.js and `subkey` derive from a BIP-39
+   * recovery phrase: the same sr25519 or ed25519 account as those wallets.
+   */
+  substrateSeed(phrase: string, password?: string | null): Promise<Uint8Array>;
+  /**
+   * The ed25519 seed of the Ledger Polkadot app at
+   * `m/44'/354'/account'/0'/index'`: the same ed25519 account as a Ledger
+   * device. `account` and `index` are as in `pqSeed`.
+   */
+  ledgerSeed(
     phrase: string,
     passphrase?: string | null,
     account?: number | null,
@@ -405,6 +422,15 @@ export interface PqHybridSignApi {
     master: Uint8Array,
   ): Promise<{ key: VrfKeyHandle; publicKey: Uint8Array }>;
   keygenFromSeed(suite: Suite, seed: Uint8Array): Promise<KeyPair>;
+  /**
+   * A keypair from a 32-byte classical seed (`substrateSeed` or
+   * `ledgerSeed`) and a 32-byte post-quantum seed (`pqSeed`).
+   */
+  keygenFromComponentSeeds(
+    suite: Suite,
+    classicalSeed: Uint8Array,
+    pqSeed: Uint8Array,
+  ): Promise<KeyPair>;
   sign(suite: Suite, secretKey: Uint8Array, msg: Uint8Array, ctx: Uint8Array): Promise<Uint8Array>;
   signDeterministic(
     suite: Suite,
@@ -516,20 +542,10 @@ function checkPhraseArgs(phrase: unknown, passphrase: unknown): void {
 }
 
 /**
- * Refuse a wrong-typed `hybridLeaf` argument. wasm-bindgen would otherwise
- * coerce `""` or `true` to an account number, or trap on a non-string.
+ * Refuse a wrong-typed `account` or `index`. wasm-bindgen would otherwise
+ * coerce `""` or `true` to an account number.
  */
-function checkHybridLeafArgs(
-  suite: unknown,
-  phrase: unknown,
-  passphrase: unknown,
-  account: unknown,
-  index: unknown,
-): void {
-  if (typeof suite !== "string") {
-    throw new TypeError("suite must be a string");
-  }
-  checkPhraseArgs(phrase, passphrase);
+function checkLevels(account: unknown, index: unknown): void {
   for (const [name, value] of [
     ["account", account],
     ["index", index],
@@ -581,14 +597,24 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
   }
 
   return {
-    async masterSeedFromMnemonic(phrase, password) {
-      checkPhraseArgs(phrase, password);
-      return guard((raw) => raw.masterSeedFromMnemonic(phrase, password));
+    async pqSeed(suite, phrase, passphrase, account, index) {
+      if (typeof suite !== "string") {
+        throw new TypeError("suite must be a string");
+      }
+      checkPhraseArgs(phrase, passphrase);
+      checkLevels(account, index);
+      return guard((raw) => raw.pqSeed(suite, phrase, passphrase, account, index));
     },
 
-    async hybridLeaf(suite, phrase, passphrase, account, index) {
-      checkHybridLeafArgs(suite, phrase, passphrase, account, index);
-      return guard((raw) => raw.hybridLeaf(suite, phrase, passphrase, account, index));
+    async substrateSeed(phrase, password) {
+      checkPhraseArgs(phrase, password);
+      return guard((raw) => raw.substrateSeed(phrase, password));
+    },
+
+    async ledgerSeed(phrase, passphrase, account, index) {
+      checkPhraseArgs(phrase, passphrase);
+      checkLevels(account, index);
+      return guard((raw) => raw.ledgerSeed(phrase, passphrase, account, index));
     },
 
     async deriveHardJunction(parentMaster, chainCode) {
@@ -680,6 +706,24 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
     async keygenFromSeed(suite, seed) {
       return guard((raw) => {
         const pair = raw.keygenFromSeed(suite, seed);
+        try {
+          // Copy both fields out before free(): free() releases the wasm
+          // memory the wasm-bindgen accessors view, and a caller holding
+          // on to either Uint8Array past that point would read freed
+          // memory.
+          return {
+            publicKey: pair.publicKey.slice(),
+            secretKey: pair.secretKey.slice(),
+          };
+        } finally {
+          pair.free();
+        }
+      });
+    },
+
+    async keygenFromComponentSeeds(suite, classicalSeed, pqSeed) {
+      return guard((raw) => {
+        const pair = raw.keygenFromComponentSeeds(suite, classicalSeed, pqSeed);
         try {
           // Copy both fields out before free(): free() releases the wasm
           // memory the wasm-bindgen accessors view, and a caller holding

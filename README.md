@@ -285,13 +285,15 @@ the SHRINCS stateless path, spending one unit of the few-time budget rather
 than a one-time leaf. That suits a low-frequency VRF such as epoch randomness,
 not per-slot leader election.
 
-### Mnemonic and junction derivation
+### Phrase and junction derivation
 
-Behind the non-default `mnemonic` feature, `master_seed_from_mnemonic` turns an
-English BIP39 phrase into the 32-byte master seed. It reproduces Substrate's
-derivation, which runs PBKDF2-HMAC-SHA512 over the mnemonic's entropy bytes
-rather than over the phrase text. The same phrase therefore yields the same key
-here and on chain. Golden vectors taken from the chain's own code hold that.
+Behind the default `phrase` feature, an English BIP-39 phrase derives each half
+of a key on its own path. `phrase::pq_seed` gives the post-quantum seed by QUIP
+HD v1. `phrase::substrate_seed` (polkadot.js and `subkey`) or
+`phrase::ledger_seed` (the Ledger Polkadot app) gives the classical seed, so
+the classical half is the same account those wallets hold.
+`keypair_from_component_seeds` takes one of each. DESIGN.md gives the
+derivations.
 
 `derive_hard_junction` derives a child master seed from a parent seed and a
 32-byte chain code, and both components are then re-derived from the child.

@@ -4,43 +4,50 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## 0.1.1 (unreleased)
 
-Adds QUIP HD v1 behind a new, off-by-default `quip-hd` feature. QUIP HD
-adds a way to derive a master seed from a recovery phrase. Every existing
-key, signature, verification result and wire format is unchanged.
+Adds phrase derivation, behind a new `phrase` feature that is on by default.
+A recovery phrase derives the classical and the post-quantum half of a key
+on separate paths. The classical half can then be an existing Polkadot or
+Ledger account, and it does not expose the post-quantum half. Every key from a raw
+master seed, signature, verification result and wire format is unchanged.
+
+### Removed
+
+- The `mnemonic` feature and `mnemonic::master_seed_from_mnemonic`, with
+  `pqhybridsign_abi::master_seed_from_mnemonic`, C
+  `pqhs_master_seed_from_mnemonic`, Python `master_seed_from_mnemonic` and
+  JavaScript `masterSeedFromMnemonic`. Its output was the Substrate secret
+  seed, which is also the classical key of an ordinary Substrate account
+  made from the same phrase. Used as a hybrid master seed, that classical
+  key gave every hybrid key, post-quantum half included. The same seed is
+  now `phrase::substrate_seed`, and it seeds only the classical half.
 
 ### Added
 
-- `quip_hd` (feature `quip-hd`): QUIP HD v1 as the QUIP EVM SDK's
-  `hd.ts` defines it. Standard BIP-39 (`mnemonic_to_seed`, with NFKD on the
-  phrase and the passphrase and hd.ts's whitespace rules), the master node
-  and hardened child derivation, `QuipHdPath` and `derive_quip_seed`. It
-  reproduces the fixed vectors in `hd.test.ts` and Trezor BIP-39 vector 1.
-- `quip_hd::hybrid_leaf(suite, phrase, passphrase, account, index)` and
-  `HybridSuite`: one 32-byte leaf per stateless suite at the algorithm
-  levels this crate assigns, `0x100` (EdMl44), `0x200` (EdFn512), `0x300`
-  (SrMl44) and `0x400` (SrFn512). It is the suite's seed for
-  `keypair_from_seed`. The level table is in DESIGN.md, "QUIP HD v1".
-- `Error::HdIndexOutOfRange` and `Error::HdSeedTooShort`, behind the
-  feature. The enum is `#[non_exhaustive]`. `Error::InvalidMnemonic` also
-  exists under `quip-hd`.
-- Bindings, through the ABI layer, which enables `quip-hd`:
-  - `pqhybridsign_abi::hybrid_leaf`, with `AbiError::HdIndexOutOfRange` (23)
-    and `AbiError::HdSeedTooShort` (24)
-  - C: `pqhs_hybrid_leaf`, with `PQHS_ERR_HD_INDEX_OUT_OF_RANGE` (23) and
-    `PQHS_ERR_HD_SEED_TOO_SHORT` (24)
-  - Python: `hybrid_leaf`, with `HdIndexOutOfRangeError` and
-    `HdSeedTooShortError`
-  - JavaScript: `hybridLeaf`, whose account and index must be integers in
-    [0, 2^31)
-- `scripts/quip-hd-leaf-crosscheck.py`, a standard-library recomputation of
-  the leaf KATs.
+- `phrase::pq_seed` and `HybridSuite`: the post-quantum seed of a stateless
+  suite's key from a BIP-39 phrase, by QUIP HD v1 as the QUIP EVM SDK's
+  `hd.ts` derives it. The algorithm levels are provisional.
+- `phrase::substrate_seed`: the classical seed of polkadot.js and `subkey`.
+- `phrase::ledger_seed`: the ed25519 seed of the Ledger Polkadot app at
+  `m/44'/354'/account'/0'/index'`, as polkadot.js `hdLedger` derives it.
+- `composite::keypair_from_component_seeds` and
+  `composite_delta::keypair_from_component_seeds`: a keypair from separate
+  classical and post-quantum seeds. See DESIGN.md, "Phrase derivation".
+- `Error::HdIndexOutOfRange`, behind the feature.
+- Bindings: `pq_seed`, `substrate_seed`, `ledger_seed`,
+  `keygen_from_component_seeds` and `AbiError::HdIndexOutOfRange` (23) in
+  the ABI, the same with a `pqhs_` prefix and `PQHS_ERR_HD_INDEX_OUT_OF_RANGE`
+  (23) in C, the same names and `HdIndexOutOfRangeError` in Python, and
+  `pqSeed`, `substrateSeed`, `ledgerSeed` and `keygenFromComponentSeeds` in
+  JavaScript.
 
 ### Dependencies
 
-- `quip-hd` enables `bip39/alloc`, which brings `unicode-normalization`
-  0.1.26 and `tinyvec` 1.13.3. BIP-39 requires NFKD, and `@scure/bip39`
-  applies it. The `mnemonic` feature does not use them. The ABI layer always
-  enables `quip-hd`, so the C, Python and npm packages include them.
+- The default `phrase` feature adds `bip39`, `unicode-normalization`
+  0.1.26 and `tinyvec` 1.13.3 to every default build, and makes `hmac` a
+  direct dependency. A build that never handles a recovery phrase can turn
+  default features off.
+- `pbkdf2` is no longer a dependency, and `sha2` gains its `compress`
+  feature. PBKDF2-HMAC-SHA512 runs in this crate so its state can be wiped.
 
 ## 0.1.0
 

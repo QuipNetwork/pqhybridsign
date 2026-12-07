@@ -310,7 +310,7 @@ fn stateful_suite(name: &str) -> Result<pqhybridsign_abi::Suite, String> {
 /// ED-SH/SR-SH. Eight entry points parse through here as of this writing:
 /// [`public_key_len`], [`secret_key_len`], [`signature_len`],
 /// [`stored_public_key_len`], [`verify`], [`vrf_proof_len`],
-/// [`vrf_verify`] and [`vrf_make_bytes`]. [`hybrid_leaf`] parses here too,
+/// [`vrf_verify`] and [`vrf_make_bytes`]. [`pq_seed`] parses here too,
 /// although it is not total: it lets the ABI refuse ED-SH and SR-SH with
 /// `WrongEntryPointForSuite`, whose text fits a seed derivation better than
 /// [`stateless_suite`]'s message about signing.
@@ -336,8 +336,8 @@ fn js_error(message: impl core::fmt::Display) -> JsValue {
 /// naming `what` and the length seen if `bytes` is not exactly `N` long.
 ///
 /// Used for the master-seed and chain-code parameters
-/// [`master_seed_from_mnemonic`], [`derive_hard_junction`],
-/// [`derive_hard_junction_path`] and [`derive_vrf_stateless_key`] take:
+/// [`derive_hard_junction`], [`derive_hard_junction_path`] and
+/// [`derive_vrf_stateless_key`] take:
 /// `pqhybridsign_abi`'s seed and VRF-key-derivation functions take fixed
 /// arrays rather than the runtime-checked slices most of this crate's
 /// other exports do, so this crate validates the length itself instead of
@@ -454,6 +454,46 @@ pub fn keygen_from_seed(suite: &str, seed: Vec<u8>) -> Result<KeyPair, JsValue> 
 
     let result = pqhybridsign_abi::keygen_from_seed(suite, &seed, &mut sk, &mut pk);
     seed.zeroize();
+
+    let pair = result.map(|()| KeyPair {
+        secret_key: Uint8Array::from(sk.as_slice()),
+        public_key: Uint8Array::from(pk.as_slice()),
+    });
+    sk.zeroize();
+
+    pair.map_err(js_error)
+}
+
+/// Derive a keypair for `suite` from separately derived component seeds:
+/// a 32-byte classical seed (`substrateSeed` or `ledgerSeed`) and a 32-byte
+/// post-quantum seed (`pqSeed`).
+///
+/// # Errors
+///
+/// A JavaScript `Error` if `suite` is not one of the four stateless
+/// suites, or if a seed is not exactly 32 bytes.
+#[wasm_bindgen(js_name = keygenFromComponentSeeds)]
+pub fn keygen_from_component_seeds(
+    suite: &str,
+    classical_seed: Vec<u8>,
+    pq_seed: Vec<u8>,
+) -> Result<KeyPair, JsValue> {
+    let (mut classical, mut pq) = (classical_seed, pq_seed);
+    let suite = match stateless_suite(suite) {
+        Ok(s) => s,
+        Err(e) => {
+            classical.zeroize();
+            pq.zeroize();
+            return Err(js_error(e));
+        }
+    };
+    let mut sk = vec![0u8; pqhybridsign_abi::secret_key_len(suite)];
+    let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
+
+    let result =
+        pqhybridsign_abi::keygen_from_component_seeds(suite, &classical, &pq, &mut sk, &mut pk);
+    classical.zeroize();
+    pq.zeroize();
 
     let pair = result.map(|()| KeyPair {
         secret_key: Uint8Array::from(sk.as_slice()),
@@ -1472,71 +1512,32 @@ impl StatefulKey {
 
 // ---- Master seed derivation: recovery phrases and hard junctions ----
 
-/// Turn an English BIP39 recovery phrase into a 32-byte master seed.
-///
-/// This is Substrate's derivation, not standard BIP39: see
-/// `pqhybridsign_abi::master_seed_from_mnemonic` for exactly which KDF runs
-/// and over what. `password` defaults to the empty string when omitted.
-///
-/// # Errors
-///
-/// A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic:
-/// a wrong word count, an unknown word, or a bad checksum. The three are
-/// not distinguished, because telling an attacker which part of a guessed
-/// phrase was wrong narrows the search.
-///
-/// # Secret copies
-///
-/// `phrase` and `password` arrive as owned `String`s in wasm linear memory
-/// and are wrapped in `Zeroizing` before anything else, so they are wiped on
-/// every path. See `hybridLeaf` for the host-side copies this function cannot
-/// reach, including the partial copy `passStringToWasm0` can leave when it
-/// reallocates for non-ASCII input.
-#[wasm_bindgen(js_name = masterSeedFromMnemonic)]
-pub fn master_seed_from_mnemonic(
-    phrase: String,
-    password: Option<String>,
+/// Wrap a 32-byte phrase seed in a `Uint8Array`, then wipe the Rust copy.
+fn seed_array(
+    derive: impl FnOnce(
+        &mut [u8; pqhybridsign_abi::MASTER_SEED_LEN],
+    ) -> Result<(), pqhybridsign_abi::AbiError>,
 ) -> Result<Uint8Array, JsValue> {
-    // First, before anything that can return: every path then wipes the copies.
-    let phrase = Zeroizing::new(phrase);
-    let password = password.map(Zeroizing::new);
     let mut out = [0u8; pqhybridsign_abi::MASTER_SEED_LEN];
-    let result = pqhybridsign_abi::master_seed_from_mnemonic(
-        &phrase,
-        password.as_deref().map(String::as_str),
-        &mut out,
-    );
-    let out_value = result.map(|()| Uint8Array::from(&out[..]));
+    let value = derive(&mut out).map(|()| Uint8Array::from(&out[..]));
     out.zeroize();
-    out_value.map_err(js_error)
+    value.map_err(js_error)
 }
 
-/// The 32-byte master seed of `suite`'s key for a recovery phrase, by QUIP
-/// HD v1: standard BIP-39 over the phrase text, then the hardened path
-/// `m / 0x514E' / alg' / 20049' / account' / index'` at the suite's
-/// algorithm level (ED-ML-44 `0x100`, ED-FN-512 `0x200`, SR-ML-44 `0x300`,
-/// SR-FN-512 `0x400`). Pass it to `keygenFromSeed` with the same suite.
-///
-/// Whitespace runs in `phrase` collapse, and the phrase and `passphrase`
-/// (the BIP-39 passphrase, empty when omitted) are NFKD-normalized. This is
-/// not `masterSeedFromMnemonic`, which is Substrate's derivation: the same
-/// phrase gives a different key through the two.
-///
-/// `account` and `index` default to 0. They are taken as JavaScript numbers
-/// and must be integers in `[0, 2^31)`: a wasm-bindgen `u32` parameter would
-/// wrap a negative or oversized number silently into another account.
+/// The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
+/// QUIP HD v1 (DESIGN.md, "Phrase derivation"). Pass it with a classical
+/// seed from `substrateSeed` or `ledgerSeed` to `keygenFromComponentSeeds`
+/// with the same suite. `account` and `index` default to 0. They are
+/// JavaScript numbers, because a wasm-bindgen `u32` would silently wrap a
+/// negative or oversized number into another account.
 ///
 /// # Secret copies
 ///
-/// `phrase` and `passphrase` arrive as owned `String`s in wasm linear memory.
-/// They are wrapped in `Zeroizing` before anything that can return early, so
-/// they are wiped on every path: an unknown suite, a bad `account` or
-/// `index`, an invalid phrase, and success. The leaf's own buffer is wiped
-/// after it is copied out. The JavaScript strings themselves and the returned
-/// `Uint8Array` are host-side copies this function cannot reach. So is one
-/// more: while wasm-bindgen's `passStringToWasm0` encodes a
-/// non-ASCII string it can `realloc` its buffer, which leaves the partial
-/// copy it outgrew in linear memory, unwiped.
+/// `phrase`, `passphrase` and the seed buffer are wiped on every path. This
+/// function cannot reach the JavaScript strings, the returned `Uint8Array`,
+/// or the partial copy that wasm-bindgen's `passStringToWasm0` can leave in
+/// linear memory when it reallocates for non-ASCII input. The same holds for
+/// `substrateSeed` and `ledgerSeed`.
 ///
 /// # Errors
 ///
@@ -1544,8 +1545,8 @@ pub fn master_seed_from_mnemonic(
 /// SR-SH ("this entry point does not accept this suite"), if `account` or
 /// `index` is not an integer in `[0, 2^31)`, or if `phrase` is not a valid
 /// English BIP39 mnemonic.
-#[wasm_bindgen(js_name = hybridLeaf)]
-pub fn hybrid_leaf(
+#[wasm_bindgen(js_name = pqSeed)]
+pub fn pq_seed(
     suite: &str,
     phrase: String,
     passphrase: Option<String>,
@@ -1561,18 +1562,61 @@ pub fn hybrid_leaf(
     let suite = any_suite(suite).map_err(js_error)?;
     let account = hd_level(account, "account")?;
     let index = hd_level(index, "index")?;
-    let mut out = [0u8; pqhybridsign_abi::MASTER_SEED_LEN];
-    let result = pqhybridsign_abi::hybrid_leaf(
-        suite,
-        &phrase,
-        passphrase.as_deref().map(String::as_str),
-        account,
-        index,
-        &mut out,
-    );
-    let out_value = result.map(|()| Uint8Array::from(&out[..]));
-    out.zeroize();
-    out_value.map_err(js_error)
+    seed_array(|out| {
+        pqhybridsign_abi::pq_seed(
+            suite,
+            &phrase,
+            passphrase.as_deref().map(String::as_str),
+            account,
+            index,
+            out,
+        )
+    })
+}
+
+/// The classical seed that polkadot.js and `subkey` derive from a BIP-39
+/// recovery phrase: the same sr25519 or ed25519 account as those wallets.
+///
+/// # Errors
+///
+/// A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic.
+#[wasm_bindgen(js_name = substrateSeed)]
+pub fn substrate_seed(phrase: String, password: Option<String>) -> Result<Uint8Array, JsValue> {
+    let phrase = Zeroizing::new(phrase);
+    let password = password.map(Zeroizing::new);
+    seed_array(|out| {
+        pqhybridsign_abi::substrate_seed(&phrase, password.as_deref().map(String::as_str), out)
+    })
+}
+
+/// The ed25519 seed of the Ledger Polkadot app at
+/// `m/44'/354'/account'/0'/index'`: the same ed25519 account as a Ledger
+/// device. `account` and `index` default to 0.
+///
+/// # Errors
+///
+/// A JavaScript `Error` if `account` or `index` is not an integer in
+/// `[0, 2^31)`, or if `phrase` is not a valid English BIP39 mnemonic.
+#[wasm_bindgen(js_name = ledgerSeed)]
+pub fn ledger_seed(
+    phrase: String,
+    passphrase: Option<String>,
+    account: Option<f64>,
+    index: Option<f64>,
+) -> Result<Uint8Array, JsValue> {
+    let phrase = Zeroizing::new(phrase);
+    let passphrase = passphrase.map(Zeroizing::new);
+    let account = hd_level(account, "account")?;
+    let index = hd_level(index, "index")?;
+    seed_array(|out| {
+        pqhybridsign_abi::ledger_seed(
+            &phrase,
+            passphrase.as_deref().map(String::as_str),
+            account,
+            index,
+            out,
+        )
+    })
 }
 
 /// A QUIP HD level from a JavaScript number: absent is 0; otherwise an

@@ -75,19 +75,50 @@ pub fn keypair_from_seed<S: DeltaSuite>(
             &mut classical_seed,
             &mut pq_seed[..pq_len],
         )?;
-        let c_sk = <S::Classical as ClassicalScheme>::SECRET_KEY_LEN;
-        let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
-        <S::Classical as ClassicalScheme>::derive(
-            &classical_seed,
-            &mut sk_out[..c_sk],
-            &mut pk_out[..c_pk],
-        )?;
-        <S::Pq as PqScheme>::derive(&pq_seed[..pq_len], &mut sk_out[c_sk..], &mut pk_out[c_pk..])
+        derive_components::<S>(&classical_seed, &pq_seed[..pq_len], sk_out, pk_out)
     })();
 
     classical_seed.zeroize();
     pq_seed.zeroize();
     result
+}
+
+/// Derive a composite keypair from separately derived component seeds.
+///
+/// A recovery phrase derives each half on its own path from the root seed,
+/// so neither half's secret reveals the other's. `pq_seed` must be the
+/// post-quantum scheme's seed length (32 bytes for every stateless suite).
+///
+/// # Errors
+///
+/// [`Error::BadLength`] if `pq_seed`, `sk_out` or `pk_out` has the wrong
+/// length.
+pub fn keypair_from_component_seeds<S: DeltaSuite>(
+    classical_seed: &[u8; 32],
+    pq_seed: &[u8],
+    sk_out: &mut [u8],
+    pk_out: &mut [u8],
+) -> Result<()> {
+    exact(sk_out, S::SECRET_KEY_LEN)?;
+    exact(pk_out, S::PUBLIC_KEY_LEN)?;
+    exact(pq_seed, <S::Pq as PqScheme>::SEED_LEN)?;
+    derive_components::<S>(classical_seed, pq_seed, sk_out, pk_out)
+}
+
+fn derive_components<S: DeltaSuite>(
+    classical_seed: &[u8; 32],
+    pq_seed: &[u8],
+    sk_out: &mut [u8],
+    pk_out: &mut [u8],
+) -> Result<()> {
+    let c_sk = <S::Classical as ClassicalScheme>::SECRET_KEY_LEN;
+    let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
+    <S::Classical as ClassicalScheme>::derive(
+        classical_seed,
+        &mut sk_out[..c_sk],
+        &mut pk_out[..c_pk],
+    )?;
+    <S::Pq as PqScheme>::derive(pq_seed, &mut sk_out[c_sk..], &mut pk_out[c_pk..])
 }
 
 /// Hedged composite signing. Returns the number of bytes written into

@@ -312,43 +312,6 @@ export function deriveHardJunctionPath(parent_master: Uint8Array, chain_codes: A
 export function deriveVrfStatelessKey(suite: string, master: Uint8Array): any;
 
 /**
- * The 32-byte master seed of `suite`'s key for a recovery phrase, by QUIP
- * HD v1: standard BIP-39 over the phrase text, then the hardened path
- * `m / 0x514E' / alg' / 20049' / account' / index'` at the suite's
- * algorithm level (ED-ML-44 `0x100`, ED-FN-512 `0x200`, SR-ML-44 `0x300`,
- * SR-FN-512 `0x400`). Pass it to `keygenFromSeed` with the same suite.
- *
- * Whitespace runs in `phrase` collapse, and the phrase and `passphrase`
- * (the BIP-39 passphrase, empty when omitted) are NFKD-normalized. This is
- * not `masterSeedFromMnemonic`, which is Substrate's derivation: the same
- * phrase gives a different key through the two.
- *
- * `account` and `index` default to 0. They are taken as JavaScript numbers
- * and must be integers in `[0, 2^31)`: a wasm-bindgen `u32` parameter would
- * wrap a negative or oversized number silently into another account.
- *
- * # Secret copies
- *
- * `phrase` and `passphrase` arrive as owned `String`s in wasm linear memory.
- * They are wrapped in `Zeroizing` before anything that can return early, so
- * they are wiped on every path: an unknown suite, a bad `account` or
- * `index`, an invalid phrase, and success. The leaf's own buffer is wiped
- * after it is copied out. The JavaScript strings themselves and the returned
- * `Uint8Array` are host-side copies this function cannot reach. So is one
- * more: while wasm-bindgen's `passStringToWasm0` encodes a
- * non-ASCII string it can `realloc` its buffer, which leaves the partial
- * copy it outgrew in linear memory, unwiped.
- *
- * # Errors
- *
- * A JavaScript `Error` if `suite` is not a suite name, or is ED-SH or
- * SR-SH ("this entry point does not accept this suite"), if `account` or
- * `index` is not an integer in `[0, 2^31)`, or if `phrase` is not a valid
- * English BIP39 mnemonic.
- */
-export function hybridLeaf(suite: string, phrase: string, passphrase?: string | null, account?: number | null, index?: number | null): Uint8Array;
-
-/**
  * The 32-byte identity of the key `public_key` describes, for a stateful
  * `suite` (`"ED-SH"` or `"SR-SH"`).
  *
@@ -380,6 +343,18 @@ export function keyIdentity(suite: string, public_key: Uint8Array): Uint8Array;
  * is not `secretKeyLen(suite)` bytes, or if the blob does not import.
  */
 export function keyIdentityFromSecretKey(suite: string, secret_key: Uint8Array): Uint8Array;
+
+/**
+ * Derive a keypair for `suite` from separately derived component seeds:
+ * a 32-byte classical seed (`substrateSeed` or `ledgerSeed`) and a 32-byte
+ * post-quantum seed (`pqSeed`).
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `suite` is not one of the four stateless
+ * suites, or if a seed is not exactly 32 bytes.
+ */
+export function keygenFromComponentSeeds(suite: string, classical_seed: Uint8Array, pq_seed: Uint8Array): KeyPair;
 
 /**
  * Derive a keypair for `suite` from a 32-byte master seed.
@@ -416,28 +391,41 @@ export function keygenFromSeed(suite: string, seed: Uint8Array): KeyPair;
 export function keygenStatefulFromSeed(suite: string, seed: Uint8Array, max_stateful_signatures: number): KeyPair;
 
 /**
- * Turn an English BIP39 recovery phrase into a 32-byte master seed.
- *
- * This is Substrate's derivation, not standard BIP39: see
- * `pqhybridsign_abi::master_seed_from_mnemonic` for exactly which KDF runs
- * and over what. `password` defaults to the empty string when omitted.
+ * The ed25519 seed of the Ledger Polkadot app at
+ * `m/44'/354'/account'/0'/index'`: the same ed25519 account as a Ledger
+ * device. `account` and `index` default to 0.
  *
  * # Errors
  *
- * A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic:
- * a wrong word count, an unknown word, or a bad checksum. The three are
- * not distinguished, because telling an attacker which part of a guessed
- * phrase was wrong narrows the search.
+ * A JavaScript `Error` if `account` or `index` is not an integer in
+ * `[0, 2^31)`, or if `phrase` is not a valid English BIP39 mnemonic.
+ */
+export function ledgerSeed(phrase: string, passphrase?: string | null, account?: number | null, index?: number | null): Uint8Array;
+
+/**
+ * The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
+ * QUIP HD v1 (DESIGN.md, "Phrase derivation"). Pass it with a classical
+ * seed from `substrateSeed` or `ledgerSeed` to `keygenFromComponentSeeds`
+ * with the same suite. `account` and `index` default to 0. They are
+ * JavaScript numbers, because a wasm-bindgen `u32` would silently wrap a
+ * negative or oversized number into another account.
  *
  * # Secret copies
  *
- * `phrase` and `password` arrive as owned `String`s in wasm linear memory
- * and are wrapped in `Zeroizing` before anything else, so they are wiped on
- * every path. See `hybridLeaf` for the host-side copies this function cannot
- * reach, including the partial copy `passStringToWasm0` can leave when it
- * reallocates for non-ASCII input.
+ * `phrase`, `passphrase` and the seed buffer are wiped on every path. This
+ * function cannot reach the JavaScript strings, the returned `Uint8Array`,
+ * or the partial copy that wasm-bindgen's `passStringToWasm0` can leave in
+ * linear memory when it reallocates for non-ASCII input. The same holds for
+ * `substrateSeed` and `ledgerSeed`.
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `suite` is not a suite name, or is ED-SH or
+ * SR-SH ("this entry point does not accept this suite"), if `account` or
+ * `index` is not an integer in `[0, 2^31)`, or if `phrase` is not a valid
+ * English BIP39 mnemonic.
  */
-export function masterSeedFromMnemonic(phrase: string, password?: string | null): Uint8Array;
+export function pqSeed(suite: string, phrase: string, passphrase?: string | null, account?: number | null, index?: number | null): Uint8Array;
 
 /**
  * The SHRINCS profile this build links against, for example
@@ -606,6 +594,16 @@ export function signatureLen(suite: string): number;
  * A JavaScript `Error` if `suite` is not one of `"ED-ML-44"` through `"SR-SH"`.
  */
 export function storedPublicKeyLen(suite: string): number;
+
+/**
+ * The classical seed that polkadot.js and `subkey` derive from a BIP-39
+ * recovery phrase: the same sr25519 or ed25519 account as those wallets.
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic.
+ */
+export function substrateSeed(phrase: string, password?: string | null): Uint8Array;
 
 /**
  * Verify `sig` over `msg` under `ctx` for `suite`, against `public_key`.

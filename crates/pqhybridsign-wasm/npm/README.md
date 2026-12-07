@@ -42,10 +42,11 @@ JavaScript secret key handle from forking its counter. A bare
 the key's post-quantum security. `verify`, `verifyWithStoredPublicKey` and
 the length accessors work as documented for every suite.
 
-`masterSeedFromMnemonic`, `deriveHardJunction` and `deriveHardJunctionPath`
-derive a 32-byte master seed from an English recovery phrase or from an
-existing master seed, using Substrate's key derivation rather than standard
-BIP39.
+A recovery phrase derives each half of a key on its own path. `pqSeed` gives
+the post-quantum seed by QUIP HD v1. `substrateSeed` (polkadot.js and
+`subkey`) or `ledgerSeed` (the Ledger Polkadot app) gives the classical seed.
+`keygenFromComponentSeeds` takes one of each. `deriveHardJunction` and
+`deriveHardJunctionPath` derive a master seed from an existing one.
 
 `vrfProofLen`, `vrfProve`, `vrfProveDeterministic`, `vrfVerify` and
 `vrfMakeBytes` cover the hybrid verifiable random function for ED-ML-44

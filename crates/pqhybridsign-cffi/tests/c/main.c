@@ -1083,11 +1083,11 @@ static int check_null_pointer_and_profile(void) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Mnemonic -> junction -> keypair -> VRF, end to end                  */
+/* Phrase -> junction -> keypair -> VRF, end to end                    */
 /* ------------------------------------------------------------------ */
 
-/* A fixed recovery phrase becomes a master seed, a hard junction derives a
- * child seed from it, an SR-ML-44 keypair is generated from that child, and the
+/* A fixed recovery phrase becomes an SR-ML-44 QUIP HD seed, a hard junction
+ * derives a child seed from it, an SR-ML-44 keypair is generated from that child, and the
  * VRF is evaluated, verified, and turned into output bytes. SR-ML-44 rather than
  * ED-SH/SR-SH: this path needs no stateless budget store, so it exercises the
  * seed and VRF entry points without dragging in the budget vtable checked
@@ -1105,8 +1105,8 @@ static int check_seed_and_vrf(void) {
     uint8_t *proof = NULL;
 
     uint8_t master[PQHS_MASTER_SEED_LEN];
-    int rc = pqhs_master_seed_from_mnemonic(phrase, NULL, master, sizeof(master));
-    if (rc != PQHS_OK) return fail("master_seed_from_mnemonic", rc);
+    int rc = pqhs_pq_seed(3, phrase, NULL, 0, 0, master, sizeof(master));
+    if (rc != PQHS_OK) return fail("pq_seed", rc);
 
     uint8_t chain_code[PQHS_CHAIN_CODE_LEN];
     memset(chain_code, 0x24, sizeof(chain_code));
@@ -1168,29 +1168,46 @@ done:
     return failures;
 }
 
-/* QUIP HD: pqhs_hybrid_leaf reaches the core KATs (crates/pqhybridsign
- * src/quip_hd.rs, cross-checked by scripts/quip-hd-leaf-crosscheck.py), the
- * leaf feeds pqhs_keygen_from_seed, and the refusals have their own codes. */
-static int check_hybrid_leaf(void) {
+/* Phrase seeds: each function reaches a core KAT, the component keygen
+ * gives the polkadot.js sr25519 account, and each refusal maps to its own
+ * code. The core crate pins the derivations themselves. */
+static int check_phrase_seeds(void) {
     const char *phrase =
         "legal winner thank year wave sausage worth useful legal winner thank yellow";
-    static const uint8_t want_sr_fn512[PQHS_MASTER_SEED_LEN] = {
-        0x6e, 0x11, 0x29, 0xfa, 0x46, 0xfc, 0xeb, 0xa2, 0x46, 0x07, 0xc5, 0xb0, 0x56, 0xe9, 0xa3, 0x27,
-        0xd9, 0x1b, 0x13, 0x90, 0x78, 0x3c, 0x40, 0x78, 0x6d, 0x86, 0xd4, 0x05, 0xb0, 0xed, 0x4d, 0xce,
+    static const uint8_t want_pq_sr_fn512[PQHS_MASTER_SEED_LEN] = {
+        0x74, 0x26, 0x31, 0xf4, 0xc9, 0xc3, 0x0d, 0xee, 0xaa, 0x96, 0x6c, 0x0e, 0x1a, 0x44, 0x9b, 0xe8,
+        0xb9, 0xc2, 0x46, 0x6b, 0xd8, 0x7f, 0x3b, 0x55, 0xd8, 0x07, 0x6d, 0x71, 0x3e, 0x32, 0xd9, 0xe4,
+    };
+    static const uint8_t want_ledger_1_7[PQHS_MASTER_SEED_LEN] = {
+        0x90, 0x69, 0x63, 0x25, 0x6a, 0x91, 0x39, 0x7f, 0x88, 0x46, 0xe3, 0x43, 0x7b, 0x39, 0xdb, 0x0d,
+        0xa5, 0xa5, 0xc7, 0xf5, 0x47, 0x21, 0x44, 0xff, 0xfe, 0x09, 0x4b, 0x3f, 0xb9, 0x27, 0xaa, 0x5c,
+    };
+    static const uint8_t want_sr_account[32] = {
+        0x62, 0x5e, 0x25, 0x36, 0x4c, 0x7b, 0x68, 0xe0, 0xa8, 0x30, 0x65, 0xcc, 0xb4, 0x0a, 0xfe, 0xd4,
+        0x3f, 0x8f, 0xe9, 0x33, 0xe6, 0x69, 0xb2, 0x4f, 0x3d, 0x69, 0xa5, 0x7e, 0xdd, 0xb3, 0xb7, 0x15,
     };
     int failures = 0;
-    uint8_t leaf[PQHS_MASTER_SEED_LEN];
-    int rc = pqhs_hybrid_leaf(4, phrase, NULL, 0, 0, leaf, sizeof(leaf));
-    if (rc != PQHS_OK) return fail("hybrid_leaf SR-FN-512", rc);
-    failures += expect_true("the SR-FN-512 leaf matches the core KAT",
-                            memcmp(leaf, want_sr_fn512, sizeof(leaf)) == 0);
+    uint8_t pq[PQHS_MASTER_SEED_LEN];
+    int rc = pqhs_pq_seed(4, phrase, NULL, 0, 0, pq, sizeof(pq));
+    if (rc != PQHS_OK) return fail("pq_seed SR-FN-512", rc);
+    failures += expect_true("the SR-FN-512 PQ seed matches the core KAT",
+                            memcmp(pq, want_pq_sr_fn512, sizeof(pq)) == 0);
 
     uint8_t again[PQHS_MASTER_SEED_LEN];
-    rc = pqhs_hybrid_leaf(4, phrase, "", 0, 0, again, sizeof(again));
-    failures += expect_rc("hybrid_leaf with an empty passphrase", rc, PQHS_OK);
+    rc = pqhs_pq_seed(4, phrase, "", 0, 0, again, sizeof(again));
+    failures += expect_rc("pq_seed with an empty passphrase", rc, PQHS_OK);
     failures += expect_true("a null and an empty passphrase agree",
-                            memcmp(leaf, again, sizeof(leaf)) == 0);
+                            memcmp(pq, again, sizeof(pq)) == 0);
 
+    uint8_t ledger[PQHS_MASTER_SEED_LEN];
+    rc = pqhs_ledger_seed(phrase, NULL, 1, 7, ledger, sizeof(ledger));
+    failures += expect_rc("ledger_seed", rc, PQHS_OK);
+    failures += expect_true("the Ledger seed matches the core KAT",
+                            memcmp(ledger, want_ledger_1_7, sizeof(ledger)) == 0);
+
+    uint8_t classical[PQHS_MASTER_SEED_LEN];
+    rc = pqhs_substrate_seed(phrase, NULL, classical, sizeof(classical));
+    if (rc != PQHS_OK) return fail("substrate_seed", rc);
     size_t sk_len, pk_len;
     if (pqhs_secret_key_len(4, &sk_len) != PQHS_OK) return fail("sr_fn512 secret_key_len", 1);
     if (pqhs_public_key_len(4, &pk_len) != PQHS_OK) return fail("sr_fn512 public_key_len", 1);
@@ -1199,43 +1216,38 @@ static int check_hybrid_leaf(void) {
     if (!sk || !pk) {
         free(sk);
         free(pk);
-        return fail("hybrid_leaf keypair allocation", 1);
+        return fail("phrase keygen allocation", 1);
     }
-    rc = pqhs_keygen_from_seed(4, leaf, sizeof(leaf), sk, sk_len, pk, pk_len);
-    failures += expect_rc("the leaf feeds keygen_from_seed", rc, PQHS_OK);
+    rc = pqhs_keygen_from_component_seeds(4, classical, sizeof(classical), pq, sizeof(pq), sk,
+                                          sk_len, pk, pk_len);
+    failures += expect_rc("keygen_from_component_seeds", rc, PQHS_OK);
+    failures += expect_true("the classical half is the polkadot.js account",
+                            memcmp(pk, want_sr_account, sizeof(want_sr_account)) == 0);
+    failures += expect_rc("a short classical seed",
+                          pqhs_keygen_from_component_seeds(4, classical, sizeof(classical) - 1, pq,
+                                                           sizeof(pq), sk, sk_len, pk, pk_len),
+                          PQHS_ERR_BAD_LENGTH);
     free(sk);
     free(pk);
 
     failures += expect_rc("ED-SH has no QUIP HD level",
-                          pqhs_hybrid_leaf(5, phrase, NULL, 0, 0, leaf, sizeof(leaf)),
-                          PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE);
-    failures += expect_rc("SR-SH has no QUIP HD level",
-                          pqhs_hybrid_leaf(6, phrase, NULL, 0, 0, leaf, sizeof(leaf)),
+                          pqhs_pq_seed(5, phrase, NULL, 0, 0, pq, sizeof(pq)),
                           PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE);
     failures += expect_rc("an unknown suite code",
-                          pqhs_hybrid_leaf(9, phrase, NULL, 0, 0, leaf, sizeof(leaf)),
+                          pqhs_pq_seed(9, phrase, NULL, 0, 0, pq, sizeof(pq)),
                           PQHS_ERR_INVALID_SUITE);
     failures += expect_rc("an account of 2^31",
-                          pqhs_hybrid_leaf(4, phrase, NULL, 0x80000000u, 0, leaf, sizeof(leaf)),
+                          pqhs_ledger_seed(phrase, NULL, 0x80000000u, 0, pq, sizeof(pq)),
                           PQHS_ERR_HD_INDEX_OUT_OF_RANGE);
-    failures += expect_rc("an index of 2^31",
-                          pqhs_hybrid_leaf(4, phrase, NULL, 0, 0x80000000u, leaf, sizeof(leaf)),
-                          PQHS_ERR_HD_INDEX_OUT_OF_RANGE);
-    failures += expect_rc("a bad checksum",
-                          pqhs_hybrid_leaf(4,
-                                           "abandon abandon abandon abandon abandon abandon "
-                                           "abandon abandon abandon abandon abandon abandon",
-                                           NULL, 0, 0, leaf, sizeof(leaf)),
-                          PQHS_ERR_INVALID_MNEMONIC);
     failures += expect_rc("an invalid phrase",
-                          pqhs_hybrid_leaf(4, "legal winner", NULL, 0, 0, leaf, sizeof(leaf)),
+                          pqhs_substrate_seed("legal winner", NULL, pq, sizeof(pq)),
                           PQHS_ERR_INVALID_MNEMONIC);
     failures += expect_rc("a short output buffer",
-                          pqhs_hybrid_leaf(4, phrase, NULL, 0, 0, leaf, sizeof(leaf) - 1),
+                          pqhs_pq_seed(4, phrase, NULL, 0, 0, pq, sizeof(pq) - 1),
                           PQHS_ERR_BAD_LENGTH);
-    failures += expect_rc("a null phrase", pqhs_hybrid_leaf(4, NULL, NULL, 0, 0, leaf, sizeof(leaf)),
+    failures += expect_rc("a null phrase", pqhs_pq_seed(4, NULL, NULL, 0, 0, pq, sizeof(pq)),
                           PQHS_ERR_NULL_POINTER);
-    failures += expect_rc("a null output", pqhs_hybrid_leaf(4, phrase, NULL, 0, 0, NULL, sizeof(leaf)),
+    failures += expect_rc("a null output", pqhs_pq_seed(4, phrase, NULL, 0, 0, NULL, sizeof(pq)),
                           PQHS_ERR_NULL_POINTER);
     return failures;
 }
@@ -1251,7 +1263,7 @@ int main(void) {
     failures += check_malformed_verify_input();
     failures += check_null_pointer_and_profile();
     failures += check_seed_and_vrf();
-    failures += check_hybrid_leaf();
+    failures += check_phrase_seeds();
 
     if (failures == 0) {
         printf("OK: all C ABI checks passed\n");

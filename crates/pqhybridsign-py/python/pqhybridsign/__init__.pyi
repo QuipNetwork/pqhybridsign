@@ -100,9 +100,6 @@ class InvalidMnemonicError(PqHybridSignError):
 class HdIndexOutOfRangeError(PqHybridSignError):
     """A QUIP HD account or index was 2**31 or more."""
 
-class HdSeedTooShortError(PqHybridSignError):
-    """A QUIP HD seed was shorter than 16 bytes."""
-
 class InvalidProofError(PqHybridSignError):
     """The hybrid VRF proof did not verify; no output bytes were derived.
 
@@ -231,6 +228,17 @@ def keygen_from_seed(suite: Suite, seed: ReadableBuffer) -> tuple[bytes, bytes]:
     Returns `(secret_key, public_key)`. The returned secret key is a
     Python `bytes` object and cannot be zeroized. Callers that need
     that guarantee should use `StatefulSecretKey` or the C ABI.
+    """
+
+def keygen_from_component_seeds(
+    suite: Suite, classical_seed: ReadableBuffer, pq_seed: ReadableBuffer
+) -> tuple[bytes, bytes]:
+    """Derive a keypair for `suite` (one of the four stateless suites) from a
+    32-byte classical seed (`substrate_seed` or `ledger_seed`) and a 32-byte
+    post-quantum seed (`pq_seed`).
+
+    Returns `(secret_key, public_key)`, with the caveat of
+    `keygen_from_seed`.
     """
 
 def sign(
@@ -452,39 +460,41 @@ def verify_with_stored_public_key_stateless(
     rotation and recovery authorizations, and for any other message
     deliberately signed on the few-time stateless path."""
 
-def master_seed_from_mnemonic(phrase: str, password: Optional[str] = None) -> bytes:
-    """Turn an English BIP39 recovery phrase into a master seed.
-
-    This is Substrate's seed derivation, not standard BIP39: PBKDF2-HMAC-
-    SHA512 runs over the mnemonic's entropy, not over the phrase text,
-    salted with `"mnemonic" || password`, for 2048 rounds. `password` is
-    the empty string when `None`.
-
-    Raises `InvalidMnemonicError` if `phrase` is not a valid English BIP39
-    mnemonic: a wrong word count, an unknown word, or a bad checksum."""
-
-def hybrid_leaf(
+def pq_seed(
     suite: Suite,
     phrase: str,
     passphrase: Optional[str] = None,
     account: int = 0,
     index: int = 0,
 ) -> bytes:
-    """The 32-byte master seed of `suite`'s key for a recovery phrase, by
-    QUIP HD v1: standard BIP-39 over the phrase text, then the hardened path
-    m / 0x514E' / alg' / 20049' / account' / index' at the suite's level
-    (ED_ML_44 0x100, ED_FN_512 0x200, SR_ML_44 0x300, SR_FN_512 0x400).
-    Pass it to `keygen_from_seed` with the same suite.
-
-    The phrase's whitespace collapses; phrase and passphrase are
-    NFKD-normalized. This is not `master_seed_from_mnemonic` (Substrate's
-    derivation): the same phrase gives a different key through the two.
+    """The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase,
+    by QUIP HD v1. Pass it with a classical seed to
+    `keygen_from_component_seeds` with the same suite.
 
     Raises `WrongEntryPointForSuiteError` for ED_SH and SR_SH,
     `HdIndexOutOfRangeError` if `account` or `index` is in [2**31, 2**32),
     `OverflowError` if `account` or `index` is negative or 2**32 or more
     (it does not fit the 32-bit level), and `InvalidMnemonicError` for an
     invalid phrase."""
+
+def substrate_seed(phrase: str, password: Optional[str] = None) -> bytes:
+    """The classical seed that polkadot.js and `subkey` derive from a BIP-39
+    recovery phrase: the same sr25519 or ed25519 account as those wallets.
+
+    Raises `InvalidMnemonicError` for an invalid phrase."""
+
+def ledger_seed(
+    phrase: str,
+    passphrase: Optional[str] = None,
+    account: int = 0,
+    index: int = 0,
+) -> bytes:
+    """The ed25519 seed of the Ledger Polkadot app at
+    `m/44'/354'/account'/0'/index'`: the same ed25519 account as a Ledger
+    device.
+
+    Raises `HdIndexOutOfRangeError`, `OverflowError` and
+    `InvalidMnemonicError` as `pq_seed` does."""
 
 def derive_hard_junction(
     parent_master: ReadableBuffer, chain_code: ReadableBuffer

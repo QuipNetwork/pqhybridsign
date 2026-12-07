@@ -25,20 +25,19 @@ fn-dsa.workspace = true
 # or downloads it or `sha3`.
 hashsigs-rs = { workspace = true, optional = true }
 sha3 = { version = "0.10", default-features = false, optional = true }
-# BIP39 mnemonic-to-master-seed derivation, behind the `mnemonic` feature.
-# Pinned to the same 2.x line quip-validator uses so entropy extraction is
-# bit-identical; `default-features = false` keeps English-only, no
-# unicode-normalization. `zeroize` makes `Mnemonic` wipe on drop, which
-# matters because the parsed value holds the word indices and the entropy --
-# and so the master seed -- is recoverable from them.
+# BIP-39 phrase checking for `phrase`. `default-features = false` keeps
+# English only and leaves NFKD to this crate. `zeroize` makes `Mnemonic` wipe
+# on drop, because the parsed value holds the word indices.
 bip39 = { version = "2.2", default-features = false, optional = true, features = [
     "zeroize",
 ] }
-# PBKDF2-HMAC-SHA512 for the Substrate seed derivation. Pinned to the 0.12
-# line (matching `substrate-bip39`'s own dependency) rather than the newer
-# 0.13, which depends on `digest` 0.11 and would pull a second `digest`
-# major version alongside the `sha2` 0.10 already in this workspace.
-pbkdf2 = { version = "0.12", default-features = false, optional = true }
+# NFKD for recovery phrases and passphrases. This crate normalizes into
+# storage it wipes, rather than through `bip39`'s `alloc` feature, which
+# normalizes into a `String` it never wipes. The version is the one that
+# `bip39`'s optional NFKD dependency resolved to.
+unicode-normalization = { version = "0.1.26", default-features = false, optional = true }
+# HMAC-SHA256 for the Ledger root chain code. Already in the tree through
+# `hkdf`.
 hmac = { version = "0.12", default-features = false, optional = true }
 # Transcripts for the hybrid VRF's DLEQ proof. Already in the tree as
 # schnorrkel's own dependency, and pinned to the same 3.0 line so the
@@ -65,6 +64,9 @@ pqhybridsign-test-support = { path = "../pqhybridsign-test-support" }
 subtle.workspace = true
 rand_core = { workspace = true, features = ["getrandom"] }
 hex.workspace = true
+# Reference implementation for the `SecretHmacSha512` tests. Already in the
+# tree through `hkdf`.
+hmac = { version = "0.12", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 # Property tests over the encoders and decoders, named as a requirement by
@@ -82,22 +84,16 @@ curve25519-dalek = { version = "4.1", default-features = false, features = [
 ] }
 
 [features]
-default = ["std", "stateful"]
+default = ["std", "stateful", "phrase"]
 std = ["alloc", "schnorrkel/std", "ed25519-zebra/std"]
 alloc = []
-# Chain-neutral BIP39 mnemonic-to-master-seed derivation. Off by default: it
-# is the one feature that pulls in `bip39`, `pbkdf2` and `hmac`, none of
-# which any suite needs. `zeroize/alloc` is enabled here, not by `alloc`
-# itself, because only this feature wipes a heap-allocated buffer (the
-# PBKDF2 salt); the plain `alloc` feature never touches `zeroize` at all.
-mnemonic = ["alloc", "dep:bip39", "dep:pbkdf2", "dep:hmac", "zeroize/alloc"]
-# QUIP HD v1 (`quip_hd`): standard BIP-39 seeds and hardened HMAC-SHA512
-# derivation, as the QUIP EVM SDK's `hd.ts`. Off by default. `bip39/alloc`
-# turns on `bip39`'s NFKD normalization of the phrase and the passphrase,
-# through `unicode-normalization`. Standard BIP-39 requires it, and
-# `@scure/bip39` (which `hd.ts` uses) applies it. The `mnemonic` feature
-# does not need it, because it parses with `parse_in_normalized`.
-quip-hd = ["alloc", "dep:bip39", "bip39/alloc", "dep:hmac", "zeroize/alloc"]
+# Component seeds from a recovery phrase (`phrase`): QUIP HD v1 for the
+# post-quantum half, and the polkadot.js and Ledger derivations for the
+# classical half. On by default. Standard BIP-39 needs NFKD of the phrase and
+# the passphrase, so this feature pulls in `bip39` and
+# `unicode-normalization`. Verifier and `no_std` builds that never see a
+# phrase turn default features off.
+phrase = ["alloc", "dep:bip39", "dep:unicode-normalization", "dep:hmac", "zeroize/alloc"]
 # ED-SH/SR-SH stateful hash-based suites, on by default. This is the friendly
 # on-switch: it selects the 256s profile. To use another profile, disable
 # default features and name it (each profile turns the suites on by itself).

@@ -816,110 +816,51 @@ def test_every_name_in_all_appears_in_the_type_stub():
     assert not stale, f"stub names with no runtime counterpart: {sorted(stale)}"
 
 
-# The standard all-zero-entropy BIP39 test vector, matching
-# pqhybridsign_abi::seed's own tests.
-BIP39_PHRASE = (
-    "abandon abandon abandon abandon abandon abandon abandon abandon "
-    "abandon abandon abandon about"
-)
-
-
-def test_master_seed_from_mnemonic_is_stable():
-    """The same phrase and password reach the same seed on every call: the
-    property a recovery flow depends on."""
-    seed = phs.master_seed_from_mnemonic(BIP39_PHRASE)
-    assert len(seed) == 32
-    assert seed != b"\x00" * 32
-    again = phs.master_seed_from_mnemonic(BIP39_PHRASE)
-    assert seed == again
-
-
-# `crates/pqhybridsign/src/mnemonic.rs`'s own `PHRASE_12` golden-vector
-# phrase, copied verbatim rather than retyped. The core crate pins that a
-# derivation over this phrase's entropy (not its text) matches
-# `quip-validator`'s own `master_seed_from_mnemonic`
-# (crates/transaction-crypto-core/src/lib.rs, on top of substrate-bip39
-# 0.6.1), generated 2026-08-21; this test pins that this binding's call
-# reaches that same derivation rather than mangling an argument along the
-# way (swapping `phrase`/`password`, truncating the result, or returning a
-# different call's output all satisfy "32 bytes, not all zeros, stable"
-# without this). Do not "fix" a failing assertion here by pasting in
-# whatever the code currently returns -- that is exactly the failure mode
-# a pinned vector exists to catch.
-PHRASE_12 = "bottom drive obey lake curtain smoke basket hold race lonely fit walk"
-
-
-def test_master_seed_from_mnemonic_matches_the_core_crates_golden_vector():
-    seed = phs.master_seed_from_mnemonic(PHRASE_12)
-    assert seed.hex() == "fac7959dbfe72f052e5a0c3c8d6530f202b02fd8f9f5ca3580ec8deb7797479e"
-
-
-# QUIP HD: the core crate's KATs (crates/pqhybridsign/src/
-# quip_hd.rs, cross-checked against scripts/quip-hd-leaf-crosscheck.py),
-# reached through this binding.
+# Phrase seeds: core KATs through this binding. The core crate pins the rest.
 LEGAL = "legal winner thank year wave sausage worth useful legal winner thank yellow"
-HYBRID_LEAF_KATS = [
-    (phs.Suite.ED_ML_44, "f5f4703d2e6926a78e1ee7fd916fcbd17f2b1652b5bfbac71f917a1fad5c869f"),
-    (phs.Suite.ED_FN_512, "ffca289f66e2473a3353d7f726f2bc45ec1d488570f78737361bae455b69a92c"),
-    (phs.Suite.SR_ML_44, "e76268538ea1d8aa6553daa3c559ea8e25102b5e7a228d1e6635f1af145bbcda"),
-    (phs.Suite.SR_FN_512, "6e1129fa46fceba24607c5b056e9a327d91b1390783c40786d86d405b0ed4dce"),
-]
 
 
-def test_hybrid_leaf_matches_the_core_kats_and_feeds_keygen():
-    for suite, want in HYBRID_LEAF_KATS:
-        leaf = phs.hybrid_leaf(suite, LEGAL)
-        assert leaf.hex() == want, suite
-        assert phs.hybrid_leaf(suite, LEGAL, "", 0, 0) == leaf
-        sk, pk = phs.keygen_from_seed(suite, leaf)
-        assert len(sk) > 0 and len(pk) > 0
+def test_phrase_seeds_match_the_core_kats_and_feed_keygen():
+    pq = phs.pq_seed(phs.Suite.SR_FN_512, LEGAL)
+    assert pq.hex() == "742631f4c9c30deeaa966c0e1a449be8b9c2466bd87f3b55d8076d713e32d9e4"
+    assert phs.pq_seed(phs.Suite.SR_FN_512, LEGAL, "", 0, 0) == pq
+    classical = phs.substrate_seed(LEGAL)
+    assert classical.hex() == "6fa2796b0071cac425d8a7851038318c2c37dcebfe4bae73197ce93e75909bd2"
+    ledger = phs.ledger_seed(LEGAL, None, 1, 7)
+    assert ledger.hex() == "906963256a91397f8846e3437b39db0da5a5c7f5472144fffe094b3fb927aa5c"
+    _sk, pk = phs.keygen_from_component_seeds(phs.Suite.SR_FN_512, classical, pq)
+    # The polkadot.js sr25519 account for the phrase.
+    assert pk[:32].hex() == "625e25364c7b68e0a83065ccb40afed43f8fe933e669b24f3d69a57eddb3b715"
+    with pytest.raises(phs.BadLengthError):
+        phs.keygen_from_component_seeds(phs.Suite.SR_FN_512, classical[:31], pq)
 
 
-def test_hybrid_leaf_account_index_and_nfkd():
-    suite = phs.Suite.SR_FN_512
-    assert phs.hybrid_leaf(suite, LEGAL, account=1).hex() == (
-        "27e3e9e7815d8071d6d92e3c2df0411ad664923d04527d0958a41f8abc1059ce"
-    )
-    assert phs.hybrid_leaf(suite, LEGAL, index=7).hex() == (
-        "9a50171dc4a2349ee7fa3aa2efb139f7e7236b8f4572461b957359f92cad77f4"
-    )
-    assert phs.hybrid_leaf(suite, LEGAL, "caf\u00e9") == phs.hybrid_leaf(suite, LEGAL, "cafe\u0301")
-    assert phs.hybrid_leaf(suite, PHRASE_12.replace("fit", "\ufb01t")) == phs.hybrid_leaf(
-        suite, PHRASE_12
-    )
-
-
-def test_hybrid_leaf_refusals():
+def test_phrase_seed_refusals():
     for suite in (phs.Suite.ED_SH, phs.Suite.SR_SH):
         with pytest.raises(phs.WrongEntryPointForSuiteError):
-            phs.hybrid_leaf(suite, LEGAL)
+            phs.pq_seed(suite, LEGAL)
     with pytest.raises(phs.InvalidMnemonicError):
-        phs.hybrid_leaf(phs.Suite.SR_FN_512, " ".join(["abandon"] * 12))
+        phs.pq_seed(phs.Suite.SR_FN_512, " ".join(["abandon"] * 12))
+    with pytest.raises(phs.InvalidMnemonicError):
+        phs.substrate_seed("legal winner")
+    with pytest.raises(phs.InvalidMnemonicError):
+        phs.ledger_seed("legal winner")
     with pytest.raises(phs.HdIndexOutOfRangeError):
-        phs.hybrid_leaf(phs.Suite.SR_FN_512, LEGAL, account=2**31)
-    with pytest.raises(phs.InvalidMnemonicError):
-        phs.hybrid_leaf(phs.Suite.SR_FN_512, "legal winner")
-    with pytest.raises(OverflowError):
-        phs.hybrid_leaf(phs.Suite.SR_FN_512, LEGAL, index=-1)
-    with pytest.raises(OverflowError):
-        phs.hybrid_leaf(phs.Suite.SR_FN_512, LEGAL, account=2**32)
+        phs.pq_seed(phs.Suite.SR_FN_512, LEGAL, account=2**31)
     with pytest.raises(phs.HdIndexOutOfRangeError):
-        phs.hybrid_leaf(phs.Suite.SR_FN_512, LEGAL, index=2**32 - 1)
+        phs.ledger_seed(LEGAL, index=2**32 - 1)
+    with pytest.raises(OverflowError):
+        phs.pq_seed(phs.Suite.SR_FN_512, LEGAL, index=-1)
+    with pytest.raises(OverflowError):
+        phs.ledger_seed(LEGAL, account=2**32)
 
 
-def test_master_seed_from_mnemonic_rejects_an_invalid_phrase():
-    with pytest.raises(phs.InvalidMnemonicError):
-        phs.master_seed_from_mnemonic("not a mnemonic at all")
-
-
-def test_master_seed_from_mnemonic_password_changes_the_seed():
-    without = phs.master_seed_from_mnemonic(BIP39_PHRASE)
-    with_password = phs.master_seed_from_mnemonic(BIP39_PHRASE, "pw")
-    assert without != with_password
+# Any 32 bytes are a valid parent master seed.
+PARENT = bytes([3]) * 32
 
 
 def test_a_junction_child_differs_from_its_parent_and_its_sibling():
-    parent = phs.master_seed_from_mnemonic(BIP39_PHRASE)
+    parent = PARENT
     a = phs.derive_hard_junction(parent, bytes([1]) * 32)
     b = phs.derive_hard_junction(parent, bytes([2]) * 32)
     assert a != parent
@@ -928,7 +869,7 @@ def test_a_junction_child_differs_from_its_parent_and_its_sibling():
 
 
 def test_a_junction_path_equals_the_stepwise_derivation():
-    parent = phs.master_seed_from_mnemonic(BIP39_PHRASE)
+    parent = PARENT
     first = bytes([1]) * 32
     second = bytes([2]) * 32
 
@@ -947,12 +888,12 @@ def test_an_empty_junction_path_returns_the_parent():
     """Documented, not accidental: a caller that parsed an empty path gets
     the parent key back rather than an error, and must check for that
     itself."""
-    parent = phs.master_seed_from_mnemonic(BIP39_PHRASE)
+    parent = PARENT
     assert phs.derive_hard_junction_path(parent, []) == parent
 
 
 def test_a_wrong_length_chain_code_raises_value_error_naming_the_index():
-    parent = phs.master_seed_from_mnemonic(BIP39_PHRASE)
+    parent = PARENT
     good = bytes([1]) * 32
     short = bytes([2]) * 31
     with pytest.raises(ValueError, match="index 1"):

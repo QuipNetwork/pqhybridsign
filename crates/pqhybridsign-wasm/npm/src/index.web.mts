@@ -59,8 +59,9 @@ export function __loadForTest(): Promise<RawModule> {
 const api = createApi(load);
 
 export const {
-  masterSeedFromMnemonic,
-  hybridLeaf,
+  ledgerSeed,
+  pqSeed,
+  substrateSeed,
   deriveHardJunction,
   deriveHardJunctionPath,
   /**
@@ -83,6 +84,7 @@ export const {
   vrfVerify,
   vrfMakeBytes,
   deriveVrfStatelessKey,
+  keygenFromComponentSeeds,
   keygenFromSeed,
   sign,
   signDeterministic,

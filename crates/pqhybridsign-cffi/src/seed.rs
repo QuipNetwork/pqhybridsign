@@ -11,7 +11,8 @@ use crate::ffi::{borrow_slice, borrow_slice_mut, guard};
 use crate::suite::suite_from_code;
 
 /// Width in bytes of a master seed, everywhere one crosses this boundary:
-/// [`pqhs_master_seed_from_mnemonic`]'s and [`pqhs_hybrid_leaf`]'s `out`,
+/// the `out` of [`pqhs_pq_seed`], [`pqhs_substrate_seed`] and
+/// [`pqhs_ledger_seed`],
 /// [`pqhs_derive_hard_junction`]'s `parent` and `out`, and
 /// [`pqhs_derive_hard_junction_path`]'s `parent` and `out`.
 ///
@@ -61,11 +62,9 @@ unsafe fn borrow_required_c_str<'a>(ptr: *const c_char) -> Result<&'a str, c_int
 }
 
 /// Borrow an optional NUL-terminated C string as `&str`. A null `ptr` reads
-/// as absent (`None`), matching
-/// [`pqhybridsign_abi::master_seed_from_mnemonic`]'s treatment of a missing
-/// password as the empty string -- the same null-means-absent convention
-/// this crate already uses for `ctx` and `nonce` elsewhere, extended to a
-/// parameter that is a C string rather than a length-paired buffer.
+/// as absent (`None`), which the phrase functions treat as an empty
+/// passphrase. This is the null-means-absent convention this crate
+/// uses for `ctx` and `nonce` elsewhere.
 ///
 /// # Safety
 ///
@@ -94,86 +93,40 @@ fn exact_mut<const N: usize>(slice: &mut [u8]) -> Result<&mut [u8; N], c_int> {
     slice.try_into().map_err(|_| PQHS_ERR_BAD_LENGTH)
 }
 
-/// Turn an English BIP39 recovery phrase into a `PQHS_MASTER_SEED_LEN`-byte
-/// master seed.
-///
-/// This is Substrate's seed derivation, not standard BIP39: PBKDF2-HMAC-
-/// SHA512 runs over the mnemonic's **entropy**, not over the phrase text,
-/// salted with `"mnemonic" || password`, for 2048 rounds, and the first
-/// `PQHS_MASTER_SEED_LEN` bytes are the master seed. A caller that
-/// reproduces this with a stock BIP39 library gets a different seed and
-/// therefore a different key.
-///
-/// `phrase` is a required NUL-terminated C string. `password` is optional:
-/// a null `password` is the empty string, matching Substrate's
-/// `Pair::from_phrase`.
-///
-/// `out` holds secret material. Wipe it when finished.
-///
-/// # Errors
-///
-/// `PQHS_ERR_INVALID_MNEMONIC` if `phrase` is not valid UTF-8, or is not a
-/// valid English BIP39 mnemonic: a wrong word count, an unknown word, or a
-/// bad checksum. `PQHS_ERR_INVALID_MNEMONIC` also if `password` is
-/// non-null and not valid UTF-8. None of these are distinguished, because
-/// telling an attacker which part of a guessed phrase was wrong narrows the
-/// search. `PQHS_ERR_BAD_LENGTH` if `out_len` is not
-/// `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `phrase` is null, or
-/// if `out` is null while `out_len` is nonzero.
+/// Borrow the phrase, the optional passphrase and the 32-byte output that
+/// every phrase function takes.
 ///
 /// # Safety
 ///
-/// `phrase` and `password`, if non-null, must each point at a byte sequence
-/// valid for reads up to and including its first NUL byte, for the
-/// duration of this call. `out`, if non-null, must be valid for a write of
-/// exactly `out_len` bytes for the duration of this call, and must not be
-/// aliased by another live pointer.
-#[no_mangle]
-pub unsafe extern "C" fn pqhs_master_seed_from_mnemonic(
+/// As the phrase functions below.
+unsafe fn phrase_args<'a>(
     phrase: *const c_char,
-    password: *const c_char,
+    passphrase: *const c_char,
     out: *mut u8,
     out_len: usize,
-) -> c_int {
-    guard(move || {
-        let phrase = match unsafe { borrow_required_c_str(phrase) } {
-            Ok(s) => s,
-            Err(e) => return e,
-        };
-        let password = match unsafe { borrow_optional_c_str(password) } {
-            Ok(p) => p,
-            Err(e) => return e,
-        };
-        let out = match unsafe { borrow_slice_mut(out, out_len) } {
-            Ok(s) => s,
-            Err(e) => return e,
-        };
-        let out = match exact_mut::<MASTER_SEED_LEN>(out) {
-            Ok(a) => a,
-            Err(e) => return e,
-        };
-        match pqhybridsign_abi::master_seed_from_mnemonic(phrase, password, out) {
-            Ok(()) => PQHS_OK,
-            Err(e) => code_of(e),
-        }
-    })
+) -> Result<(&'a str, Option<&'a str>, &'a mut [u8; MASTER_SEED_LEN]), c_int> {
+    // SAFETY: forwarded to the caller.
+    let phrase = unsafe { borrow_required_c_str(phrase) }?;
+    // SAFETY: forwarded to the caller.
+    let passphrase = unsafe { borrow_optional_c_str(passphrase) }?;
+    // SAFETY: forwarded to the caller.
+    let out = unsafe { borrow_slice_mut(out, out_len) }?;
+    Ok((phrase, passphrase, exact_mut::<MASTER_SEED_LEN>(out)?))
 }
 
-/// The `PQHS_MASTER_SEED_LEN`-byte master seed of `suite`'s key for a
-/// recovery phrase, by QUIP HD v1: standard BIP-39 over the phrase text,
-/// then the hardened path `m / 0x514E' / alg' / 20049' / account' / index'`
-/// at the suite's algorithm level (ED-ML-44 `0x100`, ED-FN-512 `0x200`,
-/// SR-ML-44 `0x300`, SR-FN-512 `0x400`). Pass `out` to
-/// `pqhs_keygen_from_seed` with the same `suite`.
-///
-/// This is not [`pqhs_master_seed_from_mnemonic`], which is Substrate's
-/// derivation: the same phrase gives a different key through the two.
-///
-/// `phrase` is a required NUL-terminated C string; whitespace runs collapse
-/// and the text is NFKD-normalized. `passphrase` is the BIP-39 passphrase,
-/// NFKD-normalized; a null `passphrase` is the empty string.
-///
-/// `out` holds secret material. Wipe it when finished.
+fn status(result: Result<(), AbiError>) -> c_int {
+    match result {
+        Ok(()) => PQHS_OK,
+        Err(e) => code_of(e),
+    }
+}
+
+/// The post-quantum seed of `suite`'s key for a BIP-39 recovery phrase, by
+/// QUIP HD v1 (DESIGN.md, "Phrase derivation"). Pass it with a classical
+/// seed from `pqhs_substrate_seed` or `pqhs_ledger_seed` to
+/// `pqhs_keygen_from_component_seeds` with the same `suite`. A null
+/// `passphrase` is the empty string. `out` holds secret material. Wipe it
+/// when finished.
 ///
 /// # Errors
 ///
@@ -194,7 +147,7 @@ pub unsafe extern "C" fn pqhs_master_seed_from_mnemonic(
 /// exactly `out_len` bytes for the duration of this call, and must not be
 /// aliased by another live pointer.
 #[no_mangle]
-pub unsafe extern "C" fn pqhs_hybrid_leaf(
+pub unsafe extern "C" fn pqhs_pq_seed(
     suite: u8,
     phrase: *const c_char,
     passphrase: *const c_char,
@@ -208,25 +161,79 @@ pub unsafe extern "C" fn pqhs_hybrid_leaf(
             Ok(s) => s,
             Err(e) => return e,
         };
-        let phrase = match unsafe { borrow_required_c_str(phrase) } {
-            Ok(s) => s,
-            Err(e) => return e,
-        };
-        let passphrase = match unsafe { borrow_optional_c_str(passphrase) } {
-            Ok(p) => p,
-            Err(e) => return e,
-        };
-        let out = match unsafe { borrow_slice_mut(out, out_len) } {
-            Ok(s) => s,
-            Err(e) => return e,
-        };
-        let out = match exact_mut::<MASTER_SEED_LEN>(out) {
-            Ok(a) => a,
-            Err(e) => return e,
-        };
-        match pqhybridsign_abi::hybrid_leaf(suite, phrase, passphrase, account, index, out) {
-            Ok(()) => PQHS_OK,
-            Err(e) => code_of(e),
+        // SAFETY: forwarded to the caller.
+        match unsafe { phrase_args(phrase, passphrase, out, out_len) } {
+            Ok((phrase, passphrase, out)) => status(pqhybridsign_abi::pq_seed(
+                suite, phrase, passphrase, account, index, out,
+            )),
+            Err(e) => e,
+        }
+    })
+}
+
+/// The classical seed that polkadot.js and `subkey` derive from a BIP-39
+/// recovery phrase. It gives the same sr25519 or ed25519 account as those
+/// wallets. A null `password` is the empty string. `out` holds secret
+/// material. Wipe it when finished.
+///
+/// # Errors
+///
+/// `PQHS_ERR_INVALID_MNEMONIC` if `phrase` (or a non-null `password`) is not
+/// valid UTF-8, or `phrase` is not a valid English BIP39 mnemonic.
+/// `PQHS_ERR_BAD_LENGTH` if `out_len` is not `PQHS_MASTER_SEED_LEN`.
+/// `PQHS_ERR_NULL_POINTER` if `phrase` is null, or if `out` is null while
+/// `out_len` is nonzero.
+///
+/// # Safety
+///
+/// As [`pqhs_pq_seed`].
+#[no_mangle]
+pub unsafe extern "C" fn pqhs_substrate_seed(
+    phrase: *const c_char,
+    password: *const c_char,
+    out: *mut u8,
+    out_len: usize,
+) -> c_int {
+    guard(move || {
+        // SAFETY: forwarded to the caller.
+        match unsafe { phrase_args(phrase, password, out, out_len) } {
+            Ok((phrase, password, out)) => {
+                status(pqhybridsign_abi::substrate_seed(phrase, password, out))
+            }
+            Err(e) => e,
+        }
+    })
+}
+
+/// The ed25519 seed of the Ledger Polkadot app at
+/// `m/44'/354'/account'/0'/index'`. It gives the same ed25519 account as a
+/// Ledger device. A null `passphrase` is the empty string. `out` holds
+/// secret material. Wipe it when finished.
+///
+/// # Errors
+///
+/// `PQHS_ERR_HD_INDEX_OUT_OF_RANGE` if `account` or `index` is `2^31` or
+/// more. Otherwise as [`pqhs_substrate_seed`].
+///
+/// # Safety
+///
+/// As [`pqhs_pq_seed`].
+#[no_mangle]
+pub unsafe extern "C" fn pqhs_ledger_seed(
+    phrase: *const c_char,
+    passphrase: *const c_char,
+    account: u32,
+    index: u32,
+    out: *mut u8,
+    out_len: usize,
+) -> c_int {
+    guard(move || {
+        // SAFETY: forwarded to the caller.
+        match unsafe { phrase_args(phrase, passphrase, out, out_len) } {
+            Ok((phrase, passphrase, out)) => status(pqhybridsign_abi::ledger_seed(
+                phrase, passphrase, account, index, out,
+            )),
+            Err(e) => e,
         }
     })
 }
@@ -404,45 +411,6 @@ mod tests {
     }
 
     #[test]
-    fn a_valid_phrase_produces_the_same_seed_the_abi_produces() {
-        let phrase = cstr(PHRASE);
-        let mut seed = [0u8; MASTER_SEED_LEN];
-        // SAFETY: `phrase.as_ptr()` is a live, NUL-terminated C string for
-        // the duration of this call; `password` is null with no paired
-        // length; `seed` is a live local buffer of exactly `MASTER_SEED_LEN`
-        // bytes.
-        let rc = unsafe {
-            pqhs_master_seed_from_mnemonic(
-                phrase.as_ptr(),
-                std::ptr::null(),
-                seed.as_mut_ptr(),
-                seed.len(),
-            )
-        };
-        assert_eq!(rc, PQHS_OK);
-
-        let mut reference = [0u8; MASTER_SEED_LEN];
-        pqhybridsign_abi::master_seed_from_mnemonic(PHRASE, None, &mut reference).unwrap();
-        assert_eq!(seed, reference);
-    }
-
-    #[test]
-    fn an_invalid_phrase_is_refused() {
-        let phrase = cstr("not a mnemonic at all");
-        let mut seed = [0u8; MASTER_SEED_LEN];
-        // SAFETY: as above.
-        let rc = unsafe {
-            pqhs_master_seed_from_mnemonic(
-                phrase.as_ptr(),
-                std::ptr::null(),
-                seed.as_mut_ptr(),
-                seed.len(),
-            )
-        };
-        assert_eq!(rc, crate::error::PQHS_ERR_INVALID_MNEMONIC);
-    }
-
-    #[test]
     fn a_non_utf8_phrase_is_refused() {
         // Not `main.c`-style: built directly from bytes, since a valid BIP39
         // phrase is ASCII and cannot exercise this path.
@@ -452,47 +420,17 @@ mod tests {
         // byte is `0x00`) for the duration of this call; `seed` is a live
         // local buffer of exactly `MASTER_SEED_LEN` bytes.
         let rc = unsafe {
-            pqhs_master_seed_from_mnemonic(
+            pqhs_pq_seed(
+                1,
                 bytes.as_ptr().cast(),
                 std::ptr::null(),
+                0,
+                0,
                 seed.as_mut_ptr(),
                 seed.len(),
             )
         };
         assert_eq!(rc, crate::error::PQHS_ERR_INVALID_MNEMONIC);
-    }
-
-    #[test]
-    fn a_null_password_is_the_empty_string() {
-        let phrase = cstr(PHRASE);
-        let empty_password = cstr("");
-        let mut with_null = [0u8; MASTER_SEED_LEN];
-        let mut with_empty = [0u8; MASTER_SEED_LEN];
-        // SAFETY: every pointer is either a live, NUL-terminated C string
-        // for the duration of the call, or null with no paired length; the
-        // seed buffers are live local buffers of exactly `MASTER_SEED_LEN`
-        // bytes.
-        unsafe {
-            assert_eq!(
-                pqhs_master_seed_from_mnemonic(
-                    phrase.as_ptr(),
-                    std::ptr::null(),
-                    with_null.as_mut_ptr(),
-                    with_null.len(),
-                ),
-                PQHS_OK
-            );
-            assert_eq!(
-                pqhs_master_seed_from_mnemonic(
-                    phrase.as_ptr(),
-                    empty_password.as_ptr(),
-                    with_empty.as_mut_ptr(),
-                    with_empty.len(),
-                ),
-                PQHS_OK
-            );
-        }
-        assert_eq!(with_null, with_empty);
     }
 
     #[test]
@@ -504,9 +442,12 @@ mod tests {
         // duration of each call.
         unsafe {
             assert_eq!(
-                pqhs_master_seed_from_mnemonic(
+                pqhs_pq_seed(
+                    1,
                     std::ptr::null(),
                     std::ptr::null(),
+                    0,
+                    0,
                     seed.as_mut_ptr(),
                     seed.len(),
                 ),
@@ -514,9 +455,12 @@ mod tests {
                 "null phrase"
             );
             assert_eq!(
-                pqhs_master_seed_from_mnemonic(
+                pqhs_pq_seed(
+                    1,
                     phrase.as_ptr(),
                     std::ptr::null(),
+                    0,
+                    0,
                     std::ptr::null_mut(),
                     seed.len(),
                 ),

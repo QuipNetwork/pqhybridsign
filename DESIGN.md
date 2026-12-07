@@ -798,9 +798,11 @@ Secret input to SHA-512 goes through `SecretSha512`, which drives the `sha2`
 compression function directly. It wipes its message buffer after each block
 and its chaining state once the digest is written. The deterministic RNG, the
 sr25519 and FN-DSA nonce seeds, and the Ed25519 VRF key expansion and nonce
-use it. `derive_hard_junction_into` writes a child seed into storage that the
-caller wipes. The crate cannot wipe the stack frames of `compress512` or of
-`curve25519-dalek` scalar arithmetic, and either can leave secret words there.
+use it. `SecretHmacSha512` and a PBKDF2-HMAC-SHA512 built on it keep the
+keyed ipad and opad states in `SecretSha512` values, so they are wiped too.
+The phrase derivations use them. The crate cannot wipe the stack
+frames of `compress512` or of `curve25519-dalek` scalar arithmetic, and either
+can leave secret words there.
 
 Junction derivation is hard only and applies to the whole suite. A junction
 derives a new master seed, and both components derive again from it. Soft
@@ -811,68 +813,66 @@ the profile and `maxSignatures`. `maxSignatures` is not seed derived, so all
 four values need a record. Never restore a signer by generating the key again
 from the seed. That resets the leaf counter to 1.
 
-### QUIP HD v1: seeds from a recovery phrase (the `quip-hd` feature)
+### Phrase derivation (the `phrase` feature)
 
-Behind the `quip-hd` feature, `quip_hd` reproduces QUIP HD v1, the
-derivation the QUIP EVM SDK ships (ethereum-sdk `src/v1/shrincs/hd.ts` at
-`77204ed8`). The section 9 split above applies to the result.
+A recovery phrase derives each half of a hybrid key on its own path from the
+root. The phrase path has no shared hybrid master seed and no section 9 HKDF
+split. A classical key can be the same account an existing wallet holds,
+and exposing it reveals neither the root nor the post-quantum seed. Exposing
+the post-quantum seed reveals neither the root nor the classical seed. Raw
+32-byte master seeds keep the section 9 split. The `phrase` feature is on by
+default.
+
+The post-quantum seed is QUIP HD v1 from the QUIP EVM SDK (ethereum-sdk
+`src/v1/shrincs/hd.ts` at `77204ed8`). The Quantum Alliance discussion paper
+"Hardened HD derivation for post-quantum keys" proposes this derivation as a
+standard. The paper leaves the master string, the network level, the
+algorithm registry and a recovery profile for stateful keys open.
 
 ```
-phrase   = NFKD(join(" ", split_js_whitespace(trim(input))))   -- English BIP-39, checksum checked
-seed64   = PBKDF2-HMAC-SHA512(phrase, "mnemonic" || NFKD(passphrase), 2048, 64)
-I        = HMAC-SHA512("QUIP seed", seed64);              k, c = I[0..32], I[32..64]
-child(i) = HMAC-SHA512(c, 0x00 || k || ser32BE(i + 2^31)) for i < 2^31
-leaf     = k at m / 0x514E' / alg' / 20049' / account' / index'
+phrase = NFKD(join(" ", split_js_whitespace(trim(input))))   -- English BIP-39, checksum checked
+seed64 = PBKDF2-HMAC-SHA512(phrase, "mnemonic" || NFKD(passphrase), 2048, 64)
+I      = HMAC-SHA512("QUIP seed", seed64)                    key, chain = I[..32], I[32..]
+I      = HMAC-SHA512(chain, 0x00 || key || ser32BE(level + 2^31))   for each level
+pq     = key at m / 0x514E' / algorithm' / 20049' / account' / index'
 ```
 
-- Whitespace is JavaScript's `\s`: Unicode White_Space without U+0085, plus
-  U+FEFF. A word that still contains U+0085 is refused, as `@scure/bip39`,
-  which splits on single spaces, refuses it.
-- The phrase and the passphrase are NFKD-normalized, so a ligature or a
-  fullwidth form of a word gives the ASCII key.
-- A seed under 16 bytes and any level of `2^31` or more are errors, never
-  masked.
-- There is no range or zero check on a child key. Every leaf goes to a
-  hash-based expansion, never to a scalar.
-
-This is not `mnemonic::master_seed_from_mnemonic`, which is Substrate's
-derivation over the mnemonic's entropy, truncated to 32 bytes. The same
-phrase gives a different seed through the two.
-
-`hybrid_leaf(suite, phrase, passphrase, account, index)` gives one 32-byte
-leaf per stateless suite. That leaf is the suite's master seed for
-`keypair_from_seed`. This crate assigns the algorithm levels. `hd.ts` defines
-only the experimental level `0x7FFF_FFFF`.
+Whitespace follows JavaScript's `\s`, which is Unicode White_Space without
+U+0085, plus U+FEFF. The crate refuses a word that still contains U+0085, as
+`@scure/bip39` does. The 32-byte seed is the ML-DSA or FN-DSA key
+generation seed. The algorithm levels below are provisional Quip assignments
+until the working group's registry exists. `hd.ts` uses only the experimental
+level `0x7FFF_FFFF`. The stateful suites have no level until the paper's
+recovery profile is settled.
 
 | Level | Suite |
 |---|---|
-| `0x100` | H1, EdMl44 (ed25519 + ML-DSA-44) |
-| `0x200` | H2, EdFn512 (ed25519 + FN-DSA-512) |
-| `0x300` | H3, SrMl44 (sr25519 + ML-DSA-44) |
-| `0x400` | H4, SrFn512 (sr25519 + FN-DSA-512) |
-| `0x0500`-`0x0FFF` | reserved for future hybrid suites |
-| `0x7FFF_FFFF` | experimental (hd.ts default, the EVM SDK's SHRINCS keys) |
+| `0x102` | H1, EdMl44 |
+| `0x202` | H2, EdFn512 |
+| `0x302` | H3, SrMl44 |
+| `0x402` | H4, SrFn512 |
 
-Each suite owns the 255 levels above its own, for example `0x101` to `0x1FF`
-for H1. The stateful suites have no level.
+The classical seed comes from one of two wallet derivations:
 
-The derivation has these properties:
-- Suites are separated twice: by the algorithm level, and by the suite
-  label in the section 9 `info`.
-- The classical and post-quantum halves come from the HKDF split, so
-  neither half's seed reveals the other's.
-- No step uses a classical secret scalar, so no classical secret key is
-  fed into hard derivation.
-- One phrase never shares a key between two suites.
-- Every level is hardened, so there is no public derivation.
+- `substrate_seed`: polkadot.js `mnemonicToMiniSecret` and `subkey`.
+  PBKDF2-HMAC-SHA512 over the phrase's entropy, salted with `"mnemonic" ||
+  password`, first 32 bytes. It seeds sr25519 and ed25519 keys, and Substrate
+  hard junctions such as `//Alice` apply to it in the integration.
+- `ledger_seed`: the Ledger Polkadot app, as polkadot.js `hdLedger`.
+  BIP32-Ed25519 from `seed64` at `m/44'/354'/account'/0'/index'`. Coin type
+  354 serves every network, so one phrase gives one account everywhere. Use it
+  for ed25519 keys only.
 
-The HMAC-SHA512 and PBKDF2 state in `hmac`, `sha2` and `bip39` is not wiped,
-so a derivation can leave the seed and node secrets in freed stack memory.
+The Substrate root is PBKDF2 over the entropy, and the BIP-39 root is PBKDF2
+over the phrase text. Neither reveals the other or the phrase. The Ledger
+seed and the QUIP HD seed share `seed64`, and each comes from it through
+hardened HMAC steps under different keys.
 
-The bindings expose the same function: `pqhybridsign_abi::hybrid_leaf`,
-`pqhs_hybrid_leaf`, Python `hybrid_leaf` and JavaScript `hybridLeaf`.
-`scripts/quip-hd-leaf-crosscheck.py` recomputes the KATs with the Python
-standard library only.
+The PBKDF2 and HMAC states, the NFKD copies of the phrase and the passphrase,
+and every node are wiped after use. `bip39`'s parser stack, the `compress512`
+stack frames, the `unicode-normalization` decomposition buffer and the
+`hmac` state of the Ledger root chain code can still hold secret data, and
+the crate cannot reach them.
 
 ## Error handling
 

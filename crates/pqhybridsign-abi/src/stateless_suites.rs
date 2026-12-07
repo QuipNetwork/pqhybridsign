@@ -49,6 +49,42 @@ pub fn keygen_from_seed(
     }
 }
 
+/// Derive a keypair for `suite` from separately derived component seeds:
+/// a 32-byte classical seed ([`crate::substrate_seed`] or
+/// [`crate::ledger_seed`]) and a 32-byte post-quantum seed
+/// ([`crate::pq_seed`]).
+///
+/// # Errors
+///
+/// [`AbiError::WrongEntryPointForSuite`] for EdSh or SrSh.
+/// [`AbiError::BadLength`] if a seed is not 32 bytes, or `sk_out`/`pk_out`
+/// are not exactly the suite's key lengths.
+pub fn keygen_from_component_seeds(
+    suite: Suite,
+    classical_seed: &[u8],
+    pq_seed: &[u8],
+    sk_out: &mut [u8],
+    pk_out: &mut [u8],
+) -> Result<(), AbiError> {
+    let classical: &[u8; 32] = classical_seed.try_into().map_err(|_| AbiError::BadLength)?;
+    match suite {
+        Suite::EdMl44 => {
+            composite::keypair_from_component_seeds::<EdMl44>(classical, pq_seed, sk_out, pk_out)
+        }
+        Suite::SrMl44 => {
+            composite::keypair_from_component_seeds::<SrMl44>(classical, pq_seed, sk_out, pk_out)
+        }
+        Suite::EdFn512 => composite_delta::keypair_from_component_seeds::<EdFn512>(
+            classical, pq_seed, sk_out, pk_out,
+        ),
+        Suite::SrFn512 => composite_delta::keypair_from_component_seeds::<SrFn512>(
+            classical, pq_seed, sk_out, pk_out,
+        ),
+        Suite::EdSh | Suite::SrSh => return Err(AbiError::WrongEntryPointForSuite),
+    }
+    .map_err(Into::into)
+}
+
 /// Hedged signing for `suite`. Returns the number of bytes written into
 /// `sig_out`.
 ///

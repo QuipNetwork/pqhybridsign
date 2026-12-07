@@ -64,11 +64,9 @@ pub mod encoding_delta;
 pub mod encoding_path;
 pub mod error;
 pub mod message;
-#[cfg(feature = "mnemonic")]
-pub mod mnemonic;
+#[cfg(feature = "phrase")]
+pub mod phrase;
 pub mod policy;
-#[cfg(feature = "quip-hd")]
-pub mod quip_hd;
 pub mod rotation;
 mod secret_sha512;
 mod seeded_rng;

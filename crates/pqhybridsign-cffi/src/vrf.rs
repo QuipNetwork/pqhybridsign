@@ -367,7 +367,7 @@ pub struct PqhsVrfKey {
 /// key into `pk_out` and returning an opaque handle through `out`.
 ///
 /// `master` is a `PQHS_MASTER_SEED_LEN`-byte master seed, the same one
-/// [`crate::pqhs_master_seed_from_mnemonic`] or
+/// [`crate::pqhs_pq_seed`] or
 /// [`crate::pqhs_derive_hard_junction`] produces. `pk_out` must be exactly
 /// [`crate::pqhs_public_key_len`] bytes for `suite`.
 ///

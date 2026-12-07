@@ -65,6 +65,59 @@ pub unsafe extern "C" fn pqhs_keygen_from_seed(
     })
 }
 
+/// Derive a stateless keypair for `suite` from separately derived
+/// component seeds: a 32-byte classical seed (`pqhs_substrate_seed` or
+/// `pqhs_ledger_seed`) and a 32-byte post-quantum seed (`pqhs_pq_seed`).
+///
+/// # Errors
+///
+/// As [`pqhs_keygen_from_seed`], with `PQHS_ERR_BAD_LENGTH` if either seed
+/// is not 32 bytes.
+///
+/// # Safety
+///
+/// As [`pqhs_keygen_from_seed`], for `classical_seed` and `pq_seed` in
+/// place of `seed`.
+#[no_mangle]
+pub unsafe extern "C" fn pqhs_keygen_from_component_seeds(
+    suite: u8,
+    classical_seed: *const u8,
+    classical_seed_len: usize,
+    pq_seed: *const u8,
+    pq_seed_len: usize,
+    sk_out: *mut u8,
+    sk_out_len: usize,
+    pk_out: *mut u8,
+    pk_out_len: usize,
+) -> c_int {
+    guard(move || {
+        let suite = match suite_from_code(suite) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let classical = match unsafe { borrow_slice(classical_seed, classical_seed_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let pq = match unsafe { borrow_slice(pq_seed, pq_seed_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let sk_out = match unsafe { borrow_slice_mut(sk_out, sk_out_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let pk_out = match unsafe { borrow_slice_mut(pk_out, pk_out_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        match pqhybridsign_abi::keygen_from_component_seeds(suite, classical, pq, sk_out, pk_out) {
+            Ok(()) => PQHS_OK,
+            Err(e) => crate::error::code_of(e),
+        }
+    })
+}
+
 /// Derive a stateful (ED-SH, SR-SH) keypair for `suite` from a 32-byte master
 /// `seed`, giving it a budget of `max_stateful_signatures` one-time leaves.
 ///

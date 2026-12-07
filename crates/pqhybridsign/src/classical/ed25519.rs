@@ -400,7 +400,6 @@ mod vrf_impl {
 
     /// RFC 9381 section 5.1, `ECVRF_prove`, writing `Gamma` and `c || s` into
     /// separate buffers.
-    #[expect(clippy::op_ref, reason = "borrow secret scalars to avoid extra copies")]
     fn prove(
         sk: &[u8],
         alpha: &[&[u8]],
@@ -426,17 +425,14 @@ mod vrf_impl {
 
         let h_point = encode_to_curve(&y_string, alpha).ok_or(Error::ComponentFailure)?;
         let h_string = h_point.compress().to_bytes();
-        let gamma = &h_point * &secret.0.x;
+        let gamma = h_point * secret.0.x;
 
         let k = Wiped(nonce(&secret.0.prefix, &h_string));
         let u_point = EdwardsPoint::mul_base(&k.0);
-        let v_point = &h_point * &k.0;
+        let v_point = h_point * k.0;
 
         let c = challenge([&y_point, &h_point, &gamma, &u_point, &v_point]);
-        // `c * x` is secret: keep it in `Wiped` so it is erased once `s` is formed.
-        let mut product = Wiped(challenge_scalar(&c));
-        product.0 *= &secret.0.x;
-        let s = &k.0 + &product.0;
+        let s = k.0 + challenge_scalar(&c) * secret.0.x;
 
         pre_output_out.copy_from_slice(&gamma.compress().to_bytes());
         proof_out[..C_LEN].copy_from_slice(&c);
