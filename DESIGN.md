@@ -275,13 +275,11 @@ SHA-256("pqhybridsign/hybrid-vrf-input/v2\0" || u64be(len(Label)) || Label
 and every suite evaluates the classical VRF under the domain
 `"pqhybridsign/hybrid-vrf/v2\0"`. A proof verifies under no key except the
 composite key that produced it, and the output changes when either half of
-the key changes. The rotation message `M'_rotation` uses the `M'` layout above
+the key changes. The published vectors in
+`crates/pqhybridsign/tests/vectors/vrf/` pin the VRF transcript for all six
+suites. The rotation message `M'_rotation` uses the `M'` layout above
 with `RotationLabel` in place of `Label`, and with `C` computed under the
 ordinary `Label` over the current verify-form key.
-
-Golden VRF vectors in `crates/pqhybridsign/tests/vectors/vrf/` pin this
-transcript for every suite. Each records `C`, the bound input, the binding
-message, a proof and its output. The `README.md` there specifies the files.
 
 ## Encodings
 

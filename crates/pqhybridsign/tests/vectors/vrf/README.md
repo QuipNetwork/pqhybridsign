@@ -33,6 +33,11 @@ post-quantum component signs `binding_message`. Each domain string is a
 constant. Each file records `key_commitment_hex`, `bound_input_hex`,
 `pre_output_hex` and `binding_message_hex`.
 
+A proof is the pre-output, then the classical proof, then the post-quantum
+signature. The classical proof is 48 bytes on the Ed25519 suites and 64 bytes
+on the sr25519 suites. On the FN-DSA suites, a one-byte length delta comes
+before the post-quantum signature.
+
 Verify `proof_hex` against `public_key_hex` and `input_hex`. Then derive 32
 bytes with `output_context_hex`. The result is `output_hex`.
 
@@ -41,9 +46,10 @@ bytes with `output_context_hex`. The result is `output_hex`.
 Derive the key pair from `root_seed_hex`. The public key is `public_key_hex`.
 The seed is the seed of the signature vectors in `tests/vectors/`.
 
-The deterministic prover reproduces `proof_hex` byte for byte. On the FN-DSA
-suites, the proof includes the one-byte length delta. A randomized prover can
-give different proof bytes, but the output stays `output_hex`.
+The deterministic prover reproduces `proof_hex` byte for byte. On ED-ML-44
+and ED-FN-512, the randomized prover gives the same bytes, because the Ed25519
+VRF ignores the randomness. On SR-ML-44 and SR-FN-512, the randomized prover
+gives a different classical proof. The output stays `output_hex`.
 
 ## H5 and H6
 
@@ -58,8 +64,13 @@ it before it verifies the proof.
 
 The generator seeds `rand_chacha::ChaCha20Rng` with `proof_rng_seed_hex` and
 calls `vrf::sign_stateless` one time with an empty budget. This call uses one
-budget unit. A prover with other randomness gives different proof bytes and
-the same output.
+budget unit.
+
+The H5 proof does not depend on the randomness. The Ed25519 VRF ignores the
+randomness, and the SHRINCS stateless signature uses none. Each ED-SH prover
+reproduces the H5 `proof_hex` byte for byte. The H6 classical proof depends on
+the randomness. An SR-SH prover with other randomness gives different proof
+bytes and the same output.
 
 ## Commands
 

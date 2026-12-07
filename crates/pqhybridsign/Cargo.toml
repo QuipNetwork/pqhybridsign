@@ -69,8 +69,9 @@ curve25519-dalek = { version = "4.1", default-features = false, features = [
 pqhybridsign-test-support = { path = "../pqhybridsign-test-support" }
 subtle.workspace = true
 rand_core = { workspace = true, features = ["getrandom"] }
-# Fixed prover randomness, so the SHRINCS VRF vector generator reproduces
-# the checked-in proof bytes.
+# The stateless VRF prover takes a `CryptoRngCore`, and the VRF vector
+# generator needs a seedable one to reproduce the H6 proof bytes. This is the
+# version that `rand` 0.8 already locks, so `Cargo.lock` gains no package.
 rand_chacha = { version = "0.3.1", default-features = false }
 hex.workspace = true
 # Reference implementation for the `SecretHmacSha512` tests. Already in the

@@ -52,8 +52,6 @@ functions are removed or changed, and every version field is 0.2.0.
 - New golden vectors `tests/vectors/h1.json` to `h4.json` and new stateless
   fixtures replace the old ones. The H5 and H6 vectors move to
   `tests/vectors/shrincs-<profile>/`, one pair per SHRINCS profile.
-- New golden VRF vectors in `tests/vectors/vrf/`, one per suite and SHRINCS
-  profile. `tests/vectors/vrf/README.md` specifies the files.
 - The 32-byte hybrid seed is now called the root seed, and the 64-byte
   BIP-39 output is the BIP-39 root seed. `MASTER_SEED_LEN` becomes
   `ROOT_SEED_LEN` (32) in the ABI, and C `PQHS_MASTER_SEED_LEN` becomes
