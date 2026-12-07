@@ -201,10 +201,7 @@ use zeroize::Zeroizing;
 /// Parse a suite name into the ABI's [`pqhybridsign_abi::Suite`],
 /// restricted to the four stateless suites this binding exposes.
 ///
-/// Returns a plain `String` message rather than a `JsValue` so this
-/// function -- and the suite-name validation logic it holds -- can be
-/// exercised by ordinary native `cargo test`, which cannot call into
-/// `js-sys` (there is no JavaScript engine to call into). Every call
+/// Returns a plain `String` message rather than a `JsValue`. Every call
 /// site wraps the error with [`js_error`] before it reaches
 /// `wasm-bindgen`.
 ///
@@ -1945,89 +1942,6 @@ pub fn derive_vrf_stateless_key(suite: &str, root: &[u8]) -> Result<JsValue, JsV
         &Uint8Array::from(pk.as_slice()),
     )?;
     Ok(out.into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stateless_suite_accepts_ed_ml_44_through_sr_fn_512() {
-        assert_eq!(
-            stateless_suite("ED-ML-44").unwrap(),
-            pqhybridsign_abi::Suite::EdMl44
-        );
-        assert_eq!(
-            stateless_suite("ED-FN-512").unwrap(),
-            pqhybridsign_abi::Suite::EdFn512
-        );
-        assert_eq!(
-            stateless_suite("SR-ML-44").unwrap(),
-            pqhybridsign_abi::Suite::SrMl44
-        );
-        assert_eq!(
-            stateless_suite("SR-FN-512").unwrap(),
-            pqhybridsign_abi::Suite::SrFn512
-        );
-    }
-
-    #[test]
-    fn stateless_suite_rejects_ed_sh_sr_sh_and_unknown_names() {
-        assert!(stateless_suite("ED-SH").is_err());
-        assert!(stateless_suite("SR-SH").is_err());
-        assert!(stateless_suite("ED-ML-45").is_err());
-        assert!(stateless_suite("").is_err());
-    }
-
-    #[test]
-    fn stateful_suite_accepts_ed_sh_and_sr_sh() {
-        assert_eq!(
-            stateful_suite("ED-SH").unwrap(),
-            pqhybridsign_abi::Suite::EdSh
-        );
-        assert_eq!(
-            stateful_suite("SR-SH").unwrap(),
-            pqhybridsign_abi::Suite::SrSh
-        );
-    }
-
-    #[test]
-    fn stateful_suite_rejects_ed_ml_44_through_sr_fn_512_and_unknown_names() {
-        assert!(stateful_suite("ED-ML-44").is_err());
-        assert!(stateful_suite("ED-FN-512").is_err());
-        assert!(stateful_suite("SR-ML-44").is_err());
-        assert!(stateful_suite("SR-FN-512").is_err());
-        assert!(stateful_suite("ED-ML-45").is_err());
-        assert!(stateful_suite("").is_err());
-    }
-
-    #[test]
-    fn any_suite_accepts_all_six() {
-        assert_eq!(
-            any_suite("ED-ML-44").unwrap(),
-            pqhybridsign_abi::Suite::EdMl44
-        );
-        assert_eq!(
-            any_suite("ED-FN-512").unwrap(),
-            pqhybridsign_abi::Suite::EdFn512
-        );
-        assert_eq!(
-            any_suite("SR-ML-44").unwrap(),
-            pqhybridsign_abi::Suite::SrMl44
-        );
-        assert_eq!(
-            any_suite("SR-FN-512").unwrap(),
-            pqhybridsign_abi::Suite::SrFn512
-        );
-        assert_eq!(any_suite("ED-SH").unwrap(), pqhybridsign_abi::Suite::EdSh);
-        assert_eq!(any_suite("SR-SH").unwrap(), pqhybridsign_abi::Suite::SrSh);
-    }
-
-    #[test]
-    fn any_suite_rejects_unknown_names() {
-        assert!(any_suite("ED-ML-45").is_err());
-        assert!(any_suite("").is_err());
-    }
 }
 
 /// Tests that call into a real JavaScript object through `JsJournal`.

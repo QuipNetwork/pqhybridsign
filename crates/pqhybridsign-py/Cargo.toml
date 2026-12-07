@@ -24,9 +24,8 @@ crate-type = ["cdylib", "rlib"]
 # abi3 portability the wheel exists to provide. The behaviour here is
 # covered by the pytest suite under `tests/`, which exercises the real
 # extension through the interpreter that will actually load it. That
-# suite includes `test_suite_round_trips_every_value`, the running pin
-# that `suite::tests::suite_round_trips_every_value` cannot provide
-# while this target stays disabled.
+# suite includes `test_suite_round_trips_every_value`, which pins the
+# conversion between the Python and ABI suite enums.
 test = false
 
 [dependencies]

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import ast
 import copy
+import json
 import pickle
 from pathlib import Path
 
@@ -677,18 +678,50 @@ def test_stateful_secret_key_refuses_pickle(suite):
         pickle.dumps(sk)
 
 
-def test_suite_round_trips_every_value():
-    """Pin PySuite names, integer codes, and from_code against the ABI.
+VECTORS = Path(__file__).resolve().parents[2] / "pqhybridsign" / "tests" / "vectors"
+GOLDEN_FILES = (
+    (phs.Suite.ED_ML_44, "h1.json"),
+    (phs.Suite.ED_FN_512, "h2.json"),
+    (phs.Suite.SR_ML_44, "h3.json"),
+    (phs.Suite.SR_FN_512, "h4.json"),
+)
+STATEFUL_FIXTURE_NAMES = ((phs.Suite.ED_SH, "ED-SH"), (phs.Suite.SR_SH, "SR-SH"))
 
-    This is the running replacement for suite::tests::suite_round_trips_every_value,
-    which cargo test --workspace cannot execute while the crate lib target
-    has test = false (the extension-module link does not provide libpython).
+
+def test_suite_round_trips_every_value():
+    """Pin PySuite names, integer codes, and from_code against the ABI, and
+    the conversion from PySuite to the ABI suite it dispatches to.
+
+    The crate's lib target has test = false (the extension-module link does
+    not provide libpython), so this is the only test of that conversion. An
+    enum round trip alone survives two suites swapped consistently in both
+    directions. The public-key bytes each suite derives from a checked-in
+    vector's seed do not.
     """
     for suite, code in SUITE_CODES:
         assert suite.value == code
         assert int(suite) == code
         assert phs.Suite.from_code(code) == suite
         assert phs.Suite.from_code(code).value == code
+
+    for suite, name in GOLDEN_FILES:
+        vector = json.loads((VECTORS / name).read_text())
+        _sk, pk = phs.keygen_from_seed(suite, bytes.fromhex(vector["root_seed_hex"]))
+        assert pk.hex() == vector["public_key_hex"], suite
+
+    profile = phs.profile_name().removeprefix("shrincs-")
+    fixture = json.loads((VECTORS / f"fixture-{profile}.json").read_text())
+    rows = {row["suite"]: row for row in fixture["suites"]}
+    for suite, name in STATEFUL_FIXTURE_NAMES:
+        row = rows[name]
+        _sk, pk = phs.keygen_stateful_from_seed(
+            suite,
+            bytes.fromhex(row["root_seed_hex"]),
+            row["max_signatures"],
+            MemoryJournal(),
+            MemoryBudget(),
+        )
+        assert pk.hex() == row["public_key_hex"], suite
 
 
 def test_suite_members_are_named_for_their_algorithms():

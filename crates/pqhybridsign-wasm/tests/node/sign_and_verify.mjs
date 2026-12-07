@@ -112,6 +112,24 @@ const STORED_CTX = hex(fixture.ctx);
 const STORED_SIG = hex(fixture.sig);
 const STORED_STATEFUL_SIG = hex(fixture.statefulSig);
 
+// The core crate's checked-in vectors. Each pins the public key a suite
+// derives from a fixed seed, so a suite name that dispatched to another
+// suite of the same sizes fails here, not only a name that is refused.
+const vectorsDir = new URL("../../../pqhybridsign/tests/vectors/", import.meta.url);
+const readVector = (name) => JSON.parse(readFileSync(new URL(name, vectorsDir), "utf8"));
+const GOLDEN = {
+    "ED-ML-44": readVector("h1.json"),
+    "ED-FN-512": readVector("h2.json"),
+    "SR-ML-44": readVector("h3.json"),
+    "SR-FN-512": readVector("h4.json"),
+};
+const PROFILE_FIXTURE = Object.fromEntries(
+    readVector(`fixture-${pqhs.profileName().replace(/^shrincs-/, "")}.json`).suites.map((row) => [
+        row.suite,
+        row,
+    ]),
+);
+
 check("verify_with_stored_public_key fixture matches the build's SHRINCS profile", () => {
     assert.equal(
         pqhs.profileName(),
@@ -137,6 +155,20 @@ for (const [i, suite] of SUITES.entries()) {
         assert.ok(sig.length <= pqhs.signatureLen(suite));
         assert.equal(pqhs.verify(suite, publicKey, MSG, CTX, sig), true);
 
+        // The name reaches its own suite, both for keygen and for verify.
+        const golden = GOLDEN[suite];
+        const { publicKey: goldenPk } = pqhs.keygenFromSeed(suite, hex(golden.root_seed_hex));
+        assert.equal(Buffer.from(goldenPk).toString("hex"), golden.public_key_hex);
+        assert.equal(
+            pqhs.verify(
+                suite,
+                goldenPk,
+                hex(golden.msg_hex),
+                hex(golden.ctx_hex),
+                hex(golden.signature_hex),
+            ),
+            true,
+        );
     });
 }
 
@@ -195,8 +227,14 @@ for (const suite of ["ED-SH", "SR-SH"]) {
     });
 }
 
-check("an unknown suite name is refused", () => {
-    assert.throws(() => pqhs.keygenFromSeed("ED-ML-45", seed(1)));
+check("an unknown or empty suite name is refused", () => {
+    for (const name of ["ED-ML-45", ""]) {
+        // The stateless, stateful and all-suite entry points each parse the
+        // name on their own.
+        assert.throws(() => pqhs.keygenFromSeed(name, seed(1)), /unknown suite/);
+        assert.throws(() => pqhs.keygenStatefulFromSeed(name, seed(1), 4), /unknown or unsupported suite/);
+        assert.throws(() => pqhs.publicKeyLen(name), /unknown suite/);
+    }
 });
 
 const MALFORMED = [
@@ -240,11 +278,15 @@ check("verifyWithStoredPublicKeyStateful and verifyWithStoredPublicKeyStateless 
     // `WrongEntryPointForSuiteError`: this is semantically a stateful
     // operation, unlike storedPublicKeyLen above.
     for (const suite of SUITES) {
-        assert.throws(() =>
-            pqhs.verifyWithStoredPublicKeyStateful(suite, STORED, BUNDLE, STORED_MSG, STORED_CTX, STORED_STATEFUL_SIG),
+        assert.throws(
+            () =>
+                pqhs.verifyWithStoredPublicKeyStateful(suite, STORED, BUNDLE, STORED_MSG, STORED_CTX, STORED_STATEFUL_SIG),
+            /expected "ED-SH" or "SR-SH"/,
         );
-        assert.throws(() =>
-            pqhs.verifyWithStoredPublicKeyStateless(suite, STORED, BUNDLE, STORED_MSG, STORED_CTX, STORED_SIG),
+        assert.throws(
+            () =>
+                pqhs.verifyWithStoredPublicKeyStateless(suite, STORED, BUNDLE, STORED_MSG, STORED_CTX, STORED_SIG),
+            /expected "ED-SH" or "SR-SH"/,
         );
     }
 });
@@ -363,6 +405,16 @@ for (const [i, suite] of STATEFUL_SUITES.entries()) {
         // refused by verifyStateless.
         assert.equal(pqhs.verifyStateful(suite, publicKey, MSG, CTX, signature), true);
         assert.equal(pqhs.verifyStateless(suite, publicKey, MSG, CTX, signature), false);
+
+        // The name reaches its own suite: ED-SH and SR-SH have equal sizes,
+        // so only the key bytes tell them apart.
+        const row = PROFILE_FIXTURE[suite];
+        const { publicKey: fixturePk } = pqhs.keygenStatefulFromSeed(
+            suite,
+            hex(row.root_seed_hex),
+            row.max_signatures,
+        );
+        assert.equal(Buffer.from(fixturePk).toString("hex"), row.public_key_hex);
     });
 
     check(`${suite}: keyIdentity and keyIdentityFromSecretKey name the same key`, () => {
