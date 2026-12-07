@@ -59,7 +59,7 @@ use std::cell::RefCell;
 
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use pqhybridsign_abi::{BudgetKey, KeyIdentity, LeafJournal, KEY_IDENTITY_LEN};
 
@@ -453,11 +453,12 @@ impl StatefulSecretKey {
     /// independent objects over the same leaf budget, the exact hazard
     /// `__copy__` and `__reduce__` refuse to hand out silently.
     fn export<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let mut sk_out = vec![0u8; pqhybridsign_abi::secret_key_len(self.handle.suite())];
+        let mut sk_out = Zeroizing::new(vec![
+            0u8;
+            pqhybridsign_abi::secret_key_len(self.handle.suite())
+        ]);
         let n = self.handle.export(&mut sk_out).map_err(to_py_err)?;
-        let out = PyBytes::new(py, &sk_out[..n]);
-        sk_out.zeroize();
-        Ok(out)
+        Ok(PyBytes::new(py, &sk_out[..n]))
     }
 
     fn __copy__(&self) -> PyResult<Py<Self>> {
@@ -650,7 +651,7 @@ fn keygen_stateful_from_seed(
     let abi_suite: pqhybridsign_abi::Suite = suite.into();
     let seed = extract_bytes(py, seed)?;
 
-    let mut sk = vec![0u8; pqhybridsign_abi::secret_key_len(abi_suite)];
+    let mut sk = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(abi_suite)]);
     let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(abi_suite)];
     pqhybridsign_abi::keygen_stateful_from_seed(
         abi_suite,
@@ -669,9 +670,7 @@ fn keygen_stateful_from_seed(
     );
     adopt_key(py, journal, identity.as_any())?;
 
-    let opened = pqhybridsign_abi::StatefulKeyHandle::open(abi_suite, &sk);
-    sk.zeroize();
-    let handle = opened.map_err(to_py_err)?;
+    let handle = pqhybridsign_abi::StatefulKeyHandle::open(abi_suite, &sk).map_err(to_py_err)?;
 
     Ok((
         StatefulSecretKey {

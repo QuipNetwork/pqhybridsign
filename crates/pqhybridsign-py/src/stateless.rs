@@ -8,7 +8,7 @@
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use rand_core::OsRng;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use crate::bytes_in::extract_bytes;
 use crate::errors::to_py_err;
@@ -39,17 +39,13 @@ pub(crate) fn keygen_from_seed(
     let suite: pqhybridsign_abi::Suite = suite.into();
     let seed = extract_bytes(py, seed)?;
 
-    let mut sk = vec![0u8; pqhybridsign_abi::secret_key_len(suite)];
+    let mut sk = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(suite)]);
     let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
-    let result = pqhybridsign_abi::keygen_from_seed(suite, &seed, &mut sk, &mut pk);
-    let pair = result.map(|()| {
-        (
-            PyBytes::new(py, &sk).unbind(),
-            PyBytes::new(py, &pk).unbind(),
-        )
-    });
-    sk.zeroize();
-    pair.map_err(to_py_err)
+    pqhybridsign_abi::keygen_from_seed(suite, &seed, &mut sk, &mut pk).map_err(to_py_err)?;
+    Ok((
+        PyBytes::new(py, &sk).unbind(),
+        PyBytes::new(py, &pk).unbind(),
+    ))
 }
 
 /// Derive a keypair for `suite` from separately derived component seeds:
@@ -73,18 +69,14 @@ pub(crate) fn keygen_from_component_seeds(
     let classical = extract_bytes(py, classical_seed)?;
     let pq = extract_bytes(py, pq_seed)?;
 
-    let mut sk = vec![0u8; pqhybridsign_abi::secret_key_len(suite)];
+    let mut sk = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(suite)]);
     let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
-    let result =
-        pqhybridsign_abi::keygen_from_component_seeds(suite, &classical, &pq, &mut sk, &mut pk);
-    let pair = result.map(|()| {
-        (
-            PyBytes::new(py, &sk).unbind(),
-            PyBytes::new(py, &pk).unbind(),
-        )
-    });
-    sk.zeroize();
-    pair.map_err(to_py_err)
+    pqhybridsign_abi::keygen_from_component_seeds(suite, &classical, &pq, &mut sk, &mut pk)
+        .map_err(to_py_err)?;
+    Ok((
+        PyBytes::new(py, &sk).unbind(),
+        PyBytes::new(py, &pk).unbind(),
+    ))
 }
 
 /// Hedged (randomized) signing for `suite`. Returns the signature as

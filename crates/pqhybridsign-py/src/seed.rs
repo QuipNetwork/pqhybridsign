@@ -4,7 +4,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use pqhybridsign_abi::{AbiError, CHAIN_CODE_LEN, MASTER_SEED_LEN, ROOT_SEED_LEN};
 
@@ -12,15 +12,14 @@ use crate::bytes_in::extract_bytes;
 use crate::errors::to_py_err;
 use crate::suite::PySuite;
 
-/// Wrap an `N`-byte seed in `bytes`, then wipe the Rust copy.
+/// Wrap an `N`-byte seed in `bytes`. The Rust copy is wiped on drop.
 fn seed_bytes<const N: usize>(
     py: Python<'_>,
     derive: impl FnOnce(&mut [u8; N]) -> Result<(), AbiError>,
 ) -> PyResult<Py<PyBytes>> {
-    let mut seed = [0u8; N];
-    let out = derive(&mut seed).map(|()| PyBytes::new(py, &seed).unbind());
-    seed.zeroize();
-    out.map_err(to_py_err)
+    let mut seed = Zeroizing::new([0u8; N]);
+    derive(&mut seed).map_err(to_py_err)?;
+    Ok(PyBytes::new(py, &*seed).unbind())
 }
 
 /// Borrow a 64-byte BIP-39 root seed. The Rust copy is wiped on drop.
@@ -193,11 +192,9 @@ fn derive_hard_junction(
             .map_err(|_| to_py_err(AbiError::BadLength))?,
     );
 
-    let mut out = [0u8; MASTER_SEED_LEN];
-    let result = pqhybridsign_abi::derive_hard_junction(&parent_master, &chain_code, &mut out);
-    let bytes = result.map(|()| PyBytes::new(py, &out).unbind());
-    out.zeroize();
-    bytes.map_err(to_py_err)
+    seed_bytes::<MASTER_SEED_LEN>(py, |out| {
+        pqhybridsign_abi::derive_hard_junction(&parent_master, &chain_code, out)
+    })
 }
 
 /// Apply a sequence of chain codes in order, each child becoming the next
@@ -244,11 +241,9 @@ fn derive_hard_junction_path(
         codes.push(code);
     }
 
-    let mut out = [0u8; MASTER_SEED_LEN];
-    let result = pqhybridsign_abi::derive_hard_junction_path(&parent_master, &codes, &mut out);
-    let bytes = result.map(|()| PyBytes::new(py, &out).unbind());
-    out.zeroize();
-    bytes.map_err(to_py_err)
+    seed_bytes::<MASTER_SEED_LEN>(py, |out| {
+        pqhybridsign_abi::derive_hard_junction_path(&parent_master, &codes, out)
+    })
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
