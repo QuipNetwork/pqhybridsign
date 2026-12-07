@@ -1590,8 +1590,7 @@ impl StatefulKey {
         msg: &[u8],
         ctx: &[u8],
     ) -> Result<Uint8Array, JsValue> {
-        let version = SignatureVersion::from_name(version)
-            .ok_or_else(|| js_error("version must be v1 or v2"))?;
+        let version = signature_version(version)?;
         let mut sig = vec![0u8; pqhybridsign_abi::signature_len(self.inner.suite())];
         let mut journal = JsJournal::new(journal);
 
@@ -1640,8 +1639,7 @@ impl StatefulKey {
         msg: &[u8],
         ctx: &[u8],
     ) -> Result<Uint8Array, JsValue> {
-        let version = SignatureVersion::from_name(version)
-            .ok_or_else(|| js_error("version must be v1 or v2"))?;
+        let version = signature_version(version)?;
         let mut sig = vec![0u8; pqhybridsign_abi::signature_len(self.inner.suite())];
         let mut budget = JsBudget::new(budget);
 

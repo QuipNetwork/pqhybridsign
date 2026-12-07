@@ -7,10 +7,10 @@
     feature = "profile-128s-q18",
     feature = "profile-128s-q20"
 ))]
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used, clippy::panic)]
 
 use pqhybridsign::{
-    component::{PqStatefulScheme, PublicKeyFromSecret},
+    component::{ClassicalScheme, PqStatefulScheme, PublicKeyFromSecret},
     encoding_path::{decode_path_selected, PathBody, PathProfile, TrustedMaxSignatures},
     message::{m_prime_v2_len, public_key_commitment_v2, write_m_prime_v2, KEY_COMMITMENT_LEN},
     shrincs::{keygen, EdSh, PublicKey, ShrincsScheme, SrSh},
@@ -194,16 +194,61 @@ where
         fixed_stateful_len: ShrincsScheme::FIXED_STATEFUL_SIG_LEN,
         stateless_len: ShrincsScheme::STATELESS_SIG_LEN,
     };
-    let decoded = decode_path_selected(
-        &stateful,
-        TrustedMaxSignatures::from_verified_bundle(max),
-        &profile,
-    )
-    .expect("decode stateful signature");
+    let decode = |sig| {
+        decode_path_selected(
+            sig,
+            TrustedMaxSignatures::from_verified_bundle(max),
+            &profile,
+        )
+        .expect("decode path-selected signature")
+    };
+    let decoded = decode(&stateful);
     assert_eq!(v.stateful_leaf_index, 1);
-    assert!(
-        matches!(decoded.body, PathBody::Stateful { leaf_count, .. } if leaf_count == v.stateful_leaf_index)
-    );
+    let PathBody::Stateful {
+        leaf_count,
+        signature: stateful_pq,
+    } = decoded.body
+    else {
+        panic!("H5/H6 stateful vector carries a stateless body");
+    };
+    assert_eq!(leaf_count, v.stateful_leaf_index);
+    let decoded_stateless = decode(&stateless);
+    let PathBody::Stateless {
+        signature: stateless_pq,
+    } = decoded_stateless.body
+    else {
+        panic!("H5/H6 stateless vector carries a stateful body");
+    };
+
+    // The composite verifiers build their own transcript, so each half is
+    // also checked against the checked-in `transcript_hex` bytes. The
+    // SHRINCS verifier derives its action context from the transcript it is
+    // given, so passing the vector's bytes pins that derivation's input too.
+    let stateful_transcript = hex::decode(&v.stateful.transcript_hex).expect("transcript");
+    let stateless_transcript = hex::decode(&v.stateless.transcript_hex).expect("transcript");
+    let classical_signs = |transcript: &[u8], sig: &[u8]| {
+        bool::from(S::Classical::verify(
+            pk.classical(),
+            transcript,
+            S::LABEL,
+            sig,
+        ))
+    };
+    assert!(classical_signs(&stateful_transcript, decoded.classical));
+    assert!(classical_signs(
+        &stateless_transcript,
+        decoded_stateless.classical
+    ));
+    assert!(bool::from(ShrincsScheme::verify_stateful(
+        pk.pq_verify_key(),
+        &stateful_transcript,
+        stateful_pq
+    )));
+    assert!(bool::from(ShrincsScheme::verify_stateless(
+        pk.pq_verify_key(),
+        &stateless_transcript,
+        stateless_pq
+    )));
 
     assert!(verify_stateful_v2(
         &pk,

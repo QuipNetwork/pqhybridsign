@@ -35,8 +35,8 @@
 // Adding external or cross-implementation vectors is Cycle 2 work.
 use pqhybridsign::composite::{keypair_from_seed, sign_deterministic, verify};
 use pqhybridsign::{
-    component::PublicKeyFromSecret,
-    composite_delta, composite_v2, message,
+    component::{ClassicalScheme, PqScheme, PublicKeyFromSecret},
+    composite_delta, composite_v2, encoding_delta, message,
     suite::{DeltaSuite, Suite},
 };
 use pqhybridsign::{EdFn512, EdMl44, SrFn512, SrMl44};
@@ -85,6 +85,33 @@ impl V2Vector {
         assert_eq!(hex::encode(&transcript[..n]), self.transcript_hex);
         hex::decode(&self.vector.signature_hex).expect("v2 signature")
     }
+
+    /// The checked-in `M'_v2` bytes. The composite v2 functions build their
+    /// transcript internally, so the vector pins the format only if each
+    /// signature half also verifies over these exact bytes.
+    fn transcript(&self) -> Vec<u8> {
+        hex::decode(&self.transcript_hex).expect("v2 transcript")
+    }
+}
+
+/// Verify each half of a v2 signature directly over `transcript` with the
+/// component schemes, bypassing the composite layer's own transcript.
+fn assert_halves_sign_transcript<C: ClassicalScheme, P: PqScheme>(
+    label: &'static [u8],
+    pk: &[u8],
+    transcript: &[u8],
+    classical_sig: &[u8],
+    pq_sig: &[u8],
+) {
+    let (classical_pk, pq_pk) = pk.split_at(C::PUBLIC_KEY_LEN);
+    assert!(
+        bool::from(C::verify(classical_pk, transcript, label, classical_sig)),
+        "classical half does not sign the vector transcript"
+    );
+    assert!(
+        bool::from(P::verify(pq_pk, transcript, pq_sig)),
+        "post-quantum half does not sign the vector transcript"
+    );
 }
 
 fn check<S: Suite>(legacy: &Vector, v2: &V2Vector)
@@ -149,6 +176,14 @@ where
     let mut signed = vec![0; S::SIGNATURE_LEN];
     composite_v2::sign_fixed(&key, &msg, &ctx, &nonce, &mut signed).expect("v2 sign");
     assert_eq!(signed, expected);
+    let (classical_sig, pq_sig) = expected.split_at(S::SPLIT);
+    assert_halves_sign_transcript::<S::Classical, S::Pq>(
+        S::LABEL,
+        &pk,
+        &v2.transcript(),
+        classical_sig,
+        pq_sig,
+    );
     assert!(composite_v2::verify_fixed::<S>(&pk, &msg, &ctx, &expected));
     assert!(!verify::<S>(&pk, &msg, &ctx, &expected));
     assert!(!composite_v2::verify_fixed::<S>(&pk, &msg, &ctx, &sig));
@@ -216,6 +251,14 @@ where
     let mut signed = vec![0; S::MAX_SIGNATURE_LEN];
     let written = composite_v2::sign_delta(&key, &msg, &ctx, &nonce, &mut signed).expect("v2 sign");
     assert_eq!(&signed[..written], expected);
+    let decoded = encoding_delta::decode_delta(&expected, S::MIN_PQ_SIG_LEN).expect("decode v2");
+    assert_halves_sign_transcript::<S::Classical, S::Pq>(
+        S::LABEL,
+        &pk,
+        &v2.transcript(),
+        decoded.classical,
+        decoded.pq,
+    );
     assert!(composite_v2::verify_delta::<S>(&pk, &msg, &ctx, &expected));
     assert!(!composite_delta::verify::<S>(&pk, &msg, &ctx, &expected));
     assert!(!composite_v2::verify_delta::<S>(&pk, &msg, &ctx, &sig));

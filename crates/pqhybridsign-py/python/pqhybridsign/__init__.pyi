@@ -5,7 +5,9 @@ ReadableBuffer = Union[bytes, bytearray]
 _SignatureVersion = Literal["v1", "v2"]
 
 class PqHybridSignError(Exception):
-    """Base class for every exception this module raises."""
+    """Base class for every error the library reports. An argument rejected
+    before it reaches the library, such as a `version` other than 'v1' or
+    'v2', raises `ValueError` instead."""
 
 class BadLengthError(PqHybridSignError):
     """A byte string had the wrong length."""

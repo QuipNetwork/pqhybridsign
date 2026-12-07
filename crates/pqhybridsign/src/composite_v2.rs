@@ -13,7 +13,6 @@
 use core::marker::PhantomData;
 
 use subtle::Choice;
-use zeroize::Zeroize;
 
 use crate::{
     component::{ClassicalScheme, PqScheme, PublicKeyFromSecret},
@@ -170,22 +169,14 @@ fn with_message<T>(
     let needed = m_prime_v2_len(label, ctx, msg)?;
     if needed <= STACK_M_PRIME {
         let mut buffer = [0u8; STACK_M_PRIME];
-        let result = match write_m_prime_v2(&mut buffer[..needed], label, commitment, ctx, msg) {
-            Ok(n) => f(&buffer[..n]),
-            Err(e) => Err(e),
-        };
-        buffer.zeroize();
-        return result;
+        let n = write_m_prime_v2(&mut buffer[..needed], label, commitment, ctx, msg)?;
+        return f(&buffer[..n]);
     }
     #[cfg(feature = "alloc")]
     {
         let mut buffer = alloc::vec![0u8; needed];
-        let result = match write_m_prime_v2(&mut buffer, label, commitment, ctx, msg) {
-            Ok(n) => f(&buffer[..n]),
-            Err(e) => Err(e),
-        };
-        buffer.zeroize();
-        result
+        let n = write_m_prime_v2(&mut buffer, label, commitment, ctx, msg)?;
+        f(&buffer[..n])
     }
     #[cfg(not(feature = "alloc"))]
     {

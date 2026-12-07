@@ -3,14 +3,34 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use pqhybridsign::{
-    component::{ClassicalScheme, PublicKeyFromSecret},
+    component::{ClassicalScheme, PqScheme, PublicKeyFromSecret},
     composite, composite_delta, composite_v2,
+    encoding_delta::{self, DeltaSig, CLASSICAL_SIG_LEN},
+    message,
     suite::{DeltaSuite, Suite},
     EdFn512, EdMl44, SrFn512, SrMl44,
 };
 
 const MESSAGE: &[u8] = b"the same message";
 const CONTEXT: &[u8] = b"key binding";
+
+/// The v2 transcript a verifier builds for `public`. An attacker who holds
+/// one component secret signs this for the spliced key, so a splice test
+/// that only pastes an honest half cannot tell a full-key commitment from
+/// one that covers a single half.
+fn v2_transcript(label: &[u8], public: &[u8]) -> Vec<u8> {
+    let commitment = message::public_key_commitment_v2(label, public);
+    let mut transcript = vec![0; message::m_prime_v2_len(label, CONTEXT, MESSAGE).unwrap()];
+    message::write_m_prime_v2(&mut transcript, label, &commitment, CONTEXT, MESSAGE).unwrap();
+    transcript
+}
+
+/// `owner`'s classical key followed by `other`'s post-quantum key.
+fn splice(owner: &[u8], other: &[u8], classical_pk_len: usize) -> Vec<u8> {
+    let mut spliced = owner[..classical_pk_len].to_vec();
+    spliced.extend_from_slice(&other[classical_pk_len..]);
+    spliced
+}
 
 fn fixed_v1_accepts_spliced_identity<S: Suite>() {
     let mut sk_a = vec![0; S::SECRET_KEY_LEN];
@@ -133,10 +153,51 @@ where
         &legacy_sig
     ));
 
-    pk_a[classical_pk_len..].copy_from_slice(&pk_b[classical_pk_len..]);
-    sig_a[S::SPLIT..].copy_from_slice(&sig_b[S::SPLIT..]);
+    // The attacker holds B's secret and re-signs B's half over the
+    // transcript of the spliced key. The victim A's half is A's honest v2
+    // signature. First the attacker owns the post-quantum half, then the
+    // classical half.
+    let classical_sk_len = <S::Classical as ClassicalScheme>::SECRET_KEY_LEN;
+    let (classical_sk_b, pq_sk_b) = sk_b.split_at(classical_sk_len);
+
+    let spliced = splice(&pk_a, &pk_b, classical_pk_len);
+    let transcript = v2_transcript(S::LABEL, &spliced);
+    let mut forged = sig_a.clone();
+    <S::Pq as PqScheme>::sign_deterministic(
+        pq_sk_b,
+        &transcript,
+        b"nonce",
+        &mut forged[S::SPLIT..],
+    )
+    .unwrap();
+    assert!(bool::from(<S::Pq as PqScheme>::verify(
+        &spliced[classical_pk_len..],
+        &transcript,
+        &forged[S::SPLIT..]
+    )));
     assert!(!composite_v2::verify_fixed::<S>(
-        &pk_a, MESSAGE, CONTEXT, &sig_a
+        &spliced, MESSAGE, CONTEXT, &forged
+    ));
+
+    let spliced = splice(&pk_b, &pk_a, classical_pk_len);
+    let transcript = v2_transcript(S::LABEL, &spliced);
+    let mut forged = sig_a.clone();
+    <S::Classical as ClassicalScheme>::sign_deterministic(
+        classical_sk_b,
+        &transcript,
+        b"nonce",
+        S::LABEL,
+        &mut forged[..S::SPLIT],
+    )
+    .unwrap();
+    assert!(bool::from(<S::Classical as ClassicalScheme>::verify(
+        &spliced[..classical_pk_len],
+        &transcript,
+        S::LABEL,
+        &forged[..S::SPLIT]
+    )));
+    assert!(!composite_v2::verify_fixed::<S>(
+        &spliced, MESSAGE, CONTEXT, &forged
     ));
 }
 
@@ -207,12 +268,60 @@ where
         &legacy_sig[..legacy_len]
     ));
 
-    pk_a[classical_pk_len..].copy_from_slice(&pk_b[classical_pk_len..]);
-    let classical_sig_len = <S::Classical as ClassicalScheme>::SIGNATURE_LEN;
-    sig_a.truncate(classical_sig_len);
-    sig_a.extend_from_slice(&sig_b[classical_sig_len..]);
+    // Same attacker as in `fixed_v2_rejects_splicing`: B's half is re-signed
+    // over the spliced key's transcript, in both directions.
+    let honest_a = encoding_delta::decode_delta(&sig_a, S::MIN_PQ_SIG_LEN).unwrap();
+    let classical_sk_len = <S::Classical as ClassicalScheme>::SECRET_KEY_LEN;
+    let (classical_sk_b, pq_sk_b) = sk_b.split_at(classical_sk_len);
+
+    let spliced = splice(&pk_a, &pk_b, classical_pk_len);
+    let transcript = v2_transcript(S::LABEL, &spliced);
+    let mut pq = vec![0; <S::Pq as PqScheme>::SIGNATURE_LEN];
+    <S::Pq as PqScheme>::sign_deterministic(pq_sk_b, &transcript, b"nonce", &mut pq).unwrap();
+    assert!(bool::from(<S::Pq as PqScheme>::verify(
+        &spliced[classical_pk_len..],
+        &transcript,
+        &pq
+    )));
+    let forged = encoding_delta::encode_delta(
+        &DeltaSig {
+            classical: honest_a.classical,
+            pq: &pq,
+        },
+        S::MIN_PQ_SIG_LEN,
+    )
+    .unwrap();
     assert!(!composite_v2::verify_delta::<S>(
-        &pk_a, MESSAGE, CONTEXT, &sig_a
+        &spliced, MESSAGE, CONTEXT, &forged
+    ));
+
+    let spliced = splice(&pk_b, &pk_a, classical_pk_len);
+    let transcript = v2_transcript(S::LABEL, &spliced);
+    let mut classical = [0; CLASSICAL_SIG_LEN];
+    <S::Classical as ClassicalScheme>::sign_deterministic(
+        classical_sk_b,
+        &transcript,
+        b"nonce",
+        S::LABEL,
+        &mut classical,
+    )
+    .unwrap();
+    assert!(bool::from(<S::Classical as ClassicalScheme>::verify(
+        &spliced[..classical_pk_len],
+        &transcript,
+        S::LABEL,
+        &classical
+    )));
+    let forged = encoding_delta::encode_delta(
+        &DeltaSig {
+            classical: &classical,
+            pq: honest_a.pq,
+        },
+        S::MIN_PQ_SIG_LEN,
+    )
+    .unwrap();
+    assert!(!composite_v2::verify_delta::<S>(
+        &spliced, MESSAGE, CONTEXT, &forged
     ));
 }
 
