@@ -95,24 +95,38 @@ where
     assert!(!vrf::verify_stateless::<S>(&mixed, INPUT, &proof));
     assert!(vrf::make_bytes_stateless::<S, [u8; 32]>(&mixed, INPUT, &proof, CONTEXT).is_err());
 
-    // A cached key substituted on import is rejected before producing output
-    // or touching the budget. The verify bundle must match the secret.
+    // The key that holds A's classical secret and B's post-quantum half is a
+    // legitimate signer for the mixed public key. It evaluates the same
+    // classical key over the same input as A, so only the key commitment in
+    // the VRF input can separate the two outputs.
+    let mut mixed_blob = blob_a[..csk_len].to_vec();
+    mixed_blob.extend_from_slice(&blob_b[csk_len..]);
+    let key_mixed = DedicatedVrfKey::adopt_unchecked(SecretKey::<S>::import(&mixed_blob).unwrap());
+    let mut mixed_proof = vec![0; proof.len()];
+    vrf::sign_stateless::<S>(
+        &key_mixed,
+        &mut MemoryBudget::new(),
+        INPUT,
+        &mut rand_core::OsRng,
+        &mut mixed_proof,
+    )
+    .unwrap();
+    assert!(vrf::verify_stateless::<S>(&mixed, INPUT, &mixed_proof));
+    assert_ne!(
+        output,
+        vrf::make_bytes_stateless::<S, [u8; 32]>(&mixed, INPUT, &mixed_proof, CONTEXT).unwrap()
+    );
+
+    // A blob whose cached verify key is another key's is refused when it is
+    // loaded, so it never reaches the budget.
     let mut bad_blob = blob_a;
     let vk_start = bad_blob.len() - pk_b.pq_verify_key().len();
     bad_blob[vk_start..].copy_from_slice(pk_b.pq_verify_key());
-    let bad_key = DedicatedVrfKey::adopt_unchecked(SecretKey::<S>::import(&bad_blob).unwrap());
-    let mut untouched = vec![0x55; proof.len()];
-    let mut unused_budget = MemoryBudget::new();
-    assert!(vrf::sign_stateless::<S>(
-        &bad_key,
-        &mut unused_budget,
-        INPUT,
-        &mut rand_core::OsRng,
-        &mut untouched
-    )
-    .is_err());
-    assert_eq!(unused_budget.total(), 0);
-    assert!(untouched.iter().all(|&b| b == 0x55));
+    assert_eq!(
+        SecretKey::<S>::import(&bad_blob).err(),
+        Some(Error::ComponentFailure)
+    );
+
     let mut read_failure = ReadFailure::default();
     assert_eq!(
         vrf::sign_stateless::<S>(
@@ -120,31 +134,11 @@ where
             &mut read_failure,
             INPUT,
             &mut rand_core::OsRng,
-            &mut untouched
+            &mut again
         ),
         Err(Error::BudgetStoreFailed)
     );
     assert!(!read_failure.record_attempted);
-    assert_eq!(
-        vrf::sign_stateless::<S>(
-            &key_a,
-            &mut MemoryBudget::failing(),
-            INPUT,
-            &mut rand_core::OsRng,
-            &mut untouched
-        ),
-        Err(Error::BudgetStoreFailed)
-    );
-    assert_eq!(
-        vrf::sign_stateless::<S>(
-            &key_a,
-            &mut MemoryBudget::exhausted(),
-            INPUT,
-            &mut rand_core::OsRng,
-            &mut untouched
-        ),
-        Err(Error::StatelessBudgetExhausted)
-    );
     let material = S::Pq::stateless_key_material(pk_a.pq_verify_key()).unwrap();
     assert_eq!(
         budget

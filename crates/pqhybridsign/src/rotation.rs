@@ -373,19 +373,22 @@ fn write_classical_half<S: StatefulSuite>(
 ///
 /// # The current key is checked first
 ///
-/// `M'_rotation` commits to the complete current public key, so this derives
-/// both public halves from `sk` and checks them against its cached verify
-/// key, and checks `payload.current_commitment` against that key, before
-/// anything is charged.
+/// `M'_rotation` commits to the complete current public key, so this checks
+/// `sk` against its cached verify key, and checks
+/// `payload.current_commitment` against that key, before anything is
+/// charged. It also refuses a `payload.next_classical_pk` that fails
+/// [`ClassicalScheme::public_key_is_valid`], because [`verify_rotation`]
+/// refuses every authorization that names one.
 ///
 /// # Errors
 ///
 /// [`Error::OutputBufferTooSmall`] if `sig_out` is too small, checked before
 /// anything is charged. [`Error::ComponentFailure`] if `sk` does not match
-/// its cached verify key or `payload.current_commitment` is not this key's,
-/// also before anything is charged. [`Error::ContextTooLong`] if `ctx`
-/// exceeds 255 bytes. [`Error::StatelessBudgetExhausted`] if the pre-rotation material's
-/// budget is spent; nothing is charged and neither half is signed.
+/// its cached verify key, `payload.current_commitment` is not this key's, or
+/// `payload.next_classical_pk` is not a valid classical public key, also
+/// before anything is charged. [`Error::ContextTooLong`] if `ctx` exceeds
+/// 255 bytes. [`Error::StatelessBudgetExhausted`] if the pre-rotation
+/// material's budget is spent; nothing is charged and neither half is signed.
 /// [`Error::BudgetStoreFailed`] if the charge could not be made durable;
 /// nothing is charged either. Any error either component reports while
 /// signing, in which case the unit is already spent.
@@ -401,7 +404,7 @@ where
     S::Pq: stateful_composite::CommittedVerifyKey,
 {
     let stateless_len = <S::Pq as PqStatefulScheme>::STATELESS_SIG_LEN;
-    let needed = rotation_signature_len::<S>();
+    let needed = encoding_path::CLASSICAL_SIG_LEN + stateless_len;
     if sig_out.len() < needed {
         return Err(Error::OutputBufferTooSmall {
             needed,
@@ -414,6 +417,11 @@ where
         &payload.current_commitment,
         public.pq_verify_key(),
     )?;
+    // The verifier refuses a successor key that fails admission, so an
+    // authorization that names one could never be installed.
+    if !<S::Classical as ClassicalScheme>::public_key_is_valid(&payload.next_classical_pk) {
+        return Err(Error::ComponentFailure);
+    }
     let m_prime_rotation = m_prime_rotation::<S>(public.as_ref(), payload, ctx)?;
 
     // Everything that can fail without costing a unit of budget has now
@@ -1487,6 +1495,31 @@ mod tests {
         assert_eq!(budget.consumed_for(sk_material(&sk)), Some(1));
     }
 
+    /// `sign_rotation` checks the key for itself and does not rely on import.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_key_whose_cached_verify_key_is_not_its_own_charges_nothing() {
+        let (mut sk, pk) = stateful_composite::keygen::<FakeH>(&[15u8; 32], 1).expect("keygen");
+        let (_other, other_pk) =
+            stateful_composite::keygen::<FakeH>(&[16u8; 32], 1).expect("keygen");
+        assert_ne!(pk.pq_verify_key(), other_pk.pq_verify_key());
+        let own_material = sk_material(&sk).to_vec();
+        sk.set_cached_verify_key(other_pk.pq_verify_key());
+
+        let mut budget = MemoryStore::default();
+        let mut sig = alloc::vec![0xEEu8; rotation_signature_len::<FakeH>()];
+        let untouched = sig.clone();
+        for payload in [payload_for(&pk), payload_for(&other_pk)] {
+            assert_eq!(
+                sign_rotation::<FakeH>(&sk, &mut budget, b"chain", &payload, &mut sig),
+                Err(Error::ComponentFailure)
+            );
+        }
+        assert_eq!(budget.consumed_for(&own_material), None);
+        assert_eq!(budget.consumed_for(sk_material(&sk)), None);
+        assert_eq!(sig, untouched);
+    }
+
     /// The stateless material `sign_rotation` charges against, read the same
     /// way it reads it: out of the key's own cached verify key.
     #[cfg(feature = "alloc")]
@@ -1519,6 +1552,43 @@ mod tests {
         rotate_label_len = 30,
     }
 
+    /// `sign_rotation` refuses `payload`, whose next classical key fails
+    /// admission, and charges nothing. Then both halves are signed directly,
+    /// so the verifier tests below still hold a valid authorization for it.
+    #[cfg(feature = "alloc")]
+    fn refused_by_the_signer_then_signed_directly<S>(
+        sk: &stateful_composite::SecretKey<S>,
+        pk: &stateful_composite::PublicKey<S>,
+        ctx: &[u8],
+        payload: &RotationPayload,
+        sig: &mut [u8],
+    ) where
+        S: StatefulSuite<Pq = FakePq>,
+    {
+        let mut budget = MemoryStore::default();
+        let mut untouched = alloc::vec![0xEEu8; sig.len()];
+        assert_eq!(
+            sign_rotation::<S>(sk, &mut budget, ctx, payload, &mut untouched),
+            Err(Error::ComponentFailure),
+            "the signer must refuse a successor key the verifier refuses"
+        );
+        let material = FakePq::stateless_key_material(sk.pq_verify_key()).expect("material");
+        assert_eq!(budget.consumed_for(material), None, "nothing is charged");
+        assert!(untouched.iter().all(|byte| *byte == 0xEE));
+
+        let frame = m_prime_rotation::<S>(pk.as_ref(), payload, ctx).expect("frame");
+        let classical_len = encoding_path::CLASSICAL_SIG_LEN;
+        write_classical_half::<S>(sk, ctx, &frame, &mut sig[..classical_len])
+            .expect("classical half");
+        FakePq::sign_stateless_rotation(
+            sk.pq_secret_key(),
+            payload,
+            &frame,
+            &mut sig[classical_len..],
+        )
+        .expect("stateless half");
+    }
+
     #[cfg(feature = "alloc")]
     #[test]
     fn valid_authorization_cannot_install_an_identity_sr25519_key() {
@@ -1536,7 +1606,7 @@ mod tests {
             sign_rotation::<SrFakeH>(&sk, &mut MemoryStore::default(), ctx, &p, &mut sig).unwrap();
             assert!(verify_rotation::<SrFakeH>(&pk, ctx, &p, &sig).is_some());
             p.next_classical_pk = [0; 32];
-            sign_rotation::<SrFakeH>(&sk, &mut MemoryStore::default(), ctx, &p, &mut sig).unwrap();
+            refused_by_the_signer_then_signed_directly::<SrFakeH>(&sk, &pk, ctx, &p, &mut sig);
             let m = m_prime_rotation::<SrFakeH>(pk.as_ref(), &p, ctx).unwrap();
             // Authorization is valid for the exact identity target, so only
             // the replacement key's admission policy can refuse this rotation.
@@ -1576,8 +1646,7 @@ mod tests {
             p.kind = kind;
             for point in EIGHT_TORSION {
                 p.next_classical_pk = point.compress().to_bytes();
-                sign_rotation::<EdFakeH>(&sk, &mut MemoryStore::default(), ctx, &p, &mut sig)
-                    .unwrap();
+                refused_by_the_signer_then_signed_directly::<EdFakeH>(&sk, &pk, ctx, &p, &mut sig);
                 let m = m_prime_rotation::<EdFakeH>(pk.as_ref(), &p, ctx).unwrap();
                 // Both halves validly sign a payload naming the weak key, so
                 // only the admission rule rejects it.

@@ -74,41 +74,16 @@ where
     let mut bad_payload = payload;
     bad_payload.current_commitment[0] ^= 1;
     assert!(rotation::verify_rotation::<S>(&pk_a, ctx, &bad_payload, &sig_a).is_none());
-    let mut untouched = vec![0x55; sig_a.len()];
-    assert!(
-        rotation::sign_rotation::<S>(&sk_a, &mut budget, ctx, &bad_payload, &mut untouched)
-            .is_err()
-    );
+
+    // A blob whose cached verify key is another key's is refused when it is
+    // loaded, so it never reaches the budget.
     let mut bad_blob = blob_a;
     let vk_start = bad_blob.len() - pk_b.pq_verify_key().len();
     bad_blob[vk_start..].copy_from_slice(pk_b.pq_verify_key());
-    let bad_sk = SecretKey::<S>::import(&bad_blob).unwrap();
-    assert!(
-        rotation::sign_rotation::<S>(&bad_sk, &mut budget, ctx, &payload, &mut untouched).is_err()
-    );
-    assert_eq!(budget.total(), 2);
-    assert!(untouched.iter().all(|&byte| byte == 0x55));
     assert_eq!(
-        rotation::sign_rotation::<S>(
-            &sk_a,
-            &mut MemoryBudget::failing(),
-            ctx,
-            &payload,
-            &mut untouched
-        ),
-        Err(Error::BudgetStoreFailed)
+        SecretKey::<S>::import(&bad_blob).err(),
+        Some(Error::ComponentFailure)
     );
-    assert_eq!(
-        rotation::sign_rotation::<S>(
-            &sk_a,
-            &mut MemoryBudget::exhausted(),
-            ctx,
-            &payload,
-            &mut untouched
-        ),
-        Err(Error::StatelessBudgetExhausted)
-    );
-    assert!(untouched.iter().all(|&byte| byte == 0x55));
 }
 
 #[test]

@@ -517,7 +517,7 @@ impl<S: StatefulSuite> SecretKey<S> {
     /// single-holder token: import it once, and destroy the blob (or keep it
     /// only as a backup that is never imported while another holder is live).
     ///
-    /// Validation has two layers. The component validates its own half (see
+    /// Validation has three layers. The component validates its own half (see
     /// [`PqStatefulScheme::import_secret_key`]: for a real component this
     /// re-derives the public part from the private part, so a tampered or
     /// spliced blob and an out-of-range counter are rejected). This function
@@ -525,15 +525,19 @@ impl<S: StatefulSuite> SecretKey<S> {
     /// component key actually holds, so a blob whose recorded state disagrees
     /// with its key material is refused rather than restored.
     ///
-    /// The cached verify key is public data and is taken as given: pairing a
-    /// valid secret key with a different key's verify key produces a signer
-    /// whose signatures do not verify, but it cannot cause leaf reuse.
+    /// Last, the blob's public parts are checked against its secret parts
+    /// ([`Self::validated_public_key`]): the cached verify key must be the
+    /// one the post-quantum secret holds, and the classical secret must
+    /// decode to a public key that verification admits. A blob that pairs a
+    /// secret key with another key's verify key is refused here, while the
+    /// operator who loads it is watching, and not at the first signature.
     ///
     /// # Errors
     ///
     /// [`Error::BadLength`] if `bytes` is not [`SecretKey::exported_len`]
     /// bytes. [`Error::ComponentFailure`] if the component rejects its half,
-    /// or if the counter field disagrees with it.
+    /// if the counter field disagrees with it, or if the cached verify key or
+    /// the classical half does not belong to the secret.
     pub fn import(bytes: &[u8]) -> Result<Self> {
         let expected = Self::exported_len();
         if bytes.len() != expected {
@@ -546,11 +550,16 @@ impl<S: StatefulSuite> SecretKey<S> {
         let pq_len = <S::Pq as PqStatefulScheme>::SECRET_KEY_LEN;
         let counter_at = classical_len + pq_len;
 
-        // Built before the counter check, so a refused blob drops a whole
-        // `SecretKey` and its `Drop` wipes both halves.
+        // Held in a wiping guard from allocation, so a blob whose
+        // post-quantum half is refused does not drop this copy unwiped.
+        let mut classical = Zeroizing::new(bytes[..classical_len].to_vec());
+        let pq = <S::Pq as PqStatefulScheme>::import_secret_key(&bytes[classical_len..][..pq_len])?;
+        // Built before the checks below, so a refused blob drops a whole
+        // `SecretKey` and its `Drop` wipes both halves. The move leaves the
+        // guard an empty `Vec`.
         let key = Self {
-            classical: bytes[..classical_len].to_vec(),
-            pq: <S::Pq as PqStatefulScheme>::import_secret_key(&bytes[classical_len..][..pq_len])?,
+            classical: core::mem::take(&mut *classical),
+            pq,
             pq_verify_key: bytes[counter_at + COUNTER_FIELD_LEN..].to_vec(),
         };
 
@@ -562,7 +571,18 @@ impl<S: StatefulSuite> SecretKey<S> {
         if recorded != <S::Pq as PqStatefulScheme>::next_leaf(&key.pq) {
             return Err(Error::ComponentFailure);
         }
+        key.validated_public_key()?;
         Ok(key)
+    }
+}
+
+#[cfg(test)]
+impl<S: StatefulSuite> SecretKey<S> {
+    /// Replace the cached verify key. No public constructor yields a key
+    /// whose cached verify key is not its own, so a test uses this to reach
+    /// the check that each signer makes for itself.
+    pub(crate) fn set_cached_verify_key(&mut self, verify_key: &[u8]) {
+        self.pq_verify_key = verify_key.to_vec();
     }
 }
 
@@ -664,12 +684,14 @@ fn encode_signature<S: StatefulSuite>(
 }
 
 impl<S: StatefulSuite> SecretKey<S> {
-    /// Derive the complete verify-form public key from the secret halves.
+    /// The complete verify-form public key that belongs to the secret halves.
     ///
-    /// Signing commits to this key, so both signing paths call this first.
-    /// The cached post-quantum verify key must match the one derived from the
-    /// component secret, which is checked before any leaf or stateless budget
-    /// is spent, including for secrets restored through [`Self::import`].
+    /// The classical half is derived from the classical secret and the
+    /// post-quantum half is the verify key the component secret holds. That
+    /// verify key must equal the cached one. [`Self::import`] makes this
+    /// check when it restores a key, and both signing paths make it again
+    /// before any leaf or stateless budget is spent, because signing commits
+    /// to this key.
     ///
     /// # Errors
     ///
@@ -698,13 +720,21 @@ impl<S: StatefulSuite> SecretKey<S> {
             .map_err(|_| StatefulSignError::SigningFailed)?;
         transcript::<S>(&public, msg, ctx).map_err(|_| StatefulSignError::SigningFailed)
     }
+}
 
-    fn sign_stateful_with_transcript(
-        sk: &mut Self,
+impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
+    type PublicKey = PublicKey<S>;
+    type SecretKey = SecretKey<S>;
+    type Signature = Vec<u8>;
+
+    fn sign_stateful(
+        sk: &mut Self::SecretKey,
         journal: &mut impl LeafJournal,
+        msg: &[u8],
         ctx: &[u8],
-        m_prime: Vec<u8>,
-    ) -> core::result::Result<Vec<u8>, StatefulSignError> {
+    ) -> core::result::Result<Self::Signature, StatefulSignError> {
+        let m_prime = sk.signing_transcript(msg, ctx)?;
+
         // No message validation runs here, deliberately. Every attempt to
         // sign burns a leaf, including an attempt that the component will
         // refuse. A signing path that can return without advancing the
@@ -797,12 +827,13 @@ impl<S: StatefulSuite> SecretKey<S> {
         )
     }
 
-    fn sign_stateless_with_transcript(
-        sk: &Self,
+    fn sign_stateless(
+        sk: &Self::SecretKey,
         budget: &mut impl StatelessBudgetStore,
+        msg: &[u8],
         ctx: &[u8],
-        m_prime: Vec<u8>,
-    ) -> core::result::Result<Vec<u8>, StatefulSignError> {
+    ) -> core::result::Result<Self::Signature, StatefulSignError> {
+        let m_prime = sk.signing_transcript(msg, ctx)?;
         if !<S::Pq as PqStatefulScheme>::precheck(&m_prime) {
             return Err(StatefulSignError::SigningFailed);
         }
@@ -839,32 +870,6 @@ impl<S: StatefulSuite> SecretKey<S> {
                 signature: &sig_out,
             },
         )
-    }
-}
-
-impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
-    type PublicKey = PublicKey<S>;
-    type SecretKey = SecretKey<S>;
-    type Signature = Vec<u8>;
-
-    fn sign_stateful(
-        sk: &mut Self::SecretKey,
-        journal: &mut impl LeafJournal,
-        msg: &[u8],
-        ctx: &[u8],
-    ) -> core::result::Result<Self::Signature, StatefulSignError> {
-        let transcript = sk.signing_transcript(msg, ctx)?;
-        SecretKey::<S>::sign_stateful_with_transcript(sk, journal, ctx, transcript)
-    }
-
-    fn sign_stateless(
-        sk: &Self::SecretKey,
-        budget: &mut impl StatelessBudgetStore,
-        msg: &[u8],
-        ctx: &[u8],
-    ) -> core::result::Result<Self::Signature, StatefulSignError> {
-        let transcript = sk.signing_transcript(msg, ctx)?;
-        SecretKey::<S>::sign_stateless_with_transcript(sk, budget, ctx, transcript)
     }
 
     fn verify_stateful(
@@ -936,20 +941,6 @@ fn decode_for_verify<'a, S: StatefulSuite>(
     sig: &'a [u8],
 ) -> Option<(Vec<u8>, PathSelectedSig<'a>)> {
     let m_prime = transcript::<S>(pk, msg, ctx).ok()?;
-    decode_transcript_for_verify::<S>(pk, m_prime, sig)
-}
-
-/// `M'` over `msg` and `ctx`, committing to the complete verify-form `pk`.
-fn transcript<S: StatefulSuite>(pk: &PublicKey<S>, msg: &[u8], ctx: &[u8]) -> Result<Vec<u8>> {
-    let commitment = public_key_commitment(S::LABEL, pk.as_ref());
-    m_prime(S::LABEL, &commitment, ctx, msg)
-}
-
-fn decode_transcript_for_verify<'a, S: StatefulSuite>(
-    pk: &PublicKey<S>,
-    m_prime: Vec<u8>,
-    sig: &'a [u8],
-) -> Option<(Vec<u8>, PathSelectedSig<'a>)> {
     if !<S::Pq as PqStatefulScheme>::precheck(&m_prime) {
         return None;
     }
@@ -975,6 +966,12 @@ fn decode_transcript_for_verify<'a, S: StatefulSuite>(
     let decoded =
         encoding_path::decode_path_selected(sig, trusted_max, &path_profile::<S>()).ok()?;
     Some((m_prime, decoded))
+}
+
+/// `M'` over `msg` and `ctx`, committing to the complete verify-form `pk`.
+fn transcript<S: StatefulSuite>(pk: &PublicKey<S>, msg: &[u8], ctx: &[u8]) -> Result<Vec<u8>> {
+    let commitment = public_key_commitment(S::LABEL, pk.as_ref());
+    m_prime(S::LABEL, &commitment, ctx, msg)
 }
 
 /// Verify the classical half of `decoded` against `m_prime`, and the
@@ -1841,6 +1838,53 @@ mod tests {
             SecretKey::<FakeH>::import(&blob).err(),
             Some(Error::ComponentFailure)
         );
+    }
+
+    /// The cached verify key closes the blob. One that is not the verify key
+    /// of the component secret names another identity, so the blob is
+    /// refused when it is loaded.
+    #[test]
+    fn import_rejects_a_cached_verify_key_that_is_not_the_secrets() {
+        let (sk, _pk) = keygen::<FakeH>(&[8u8; 32], 4).expect("keygen");
+        let (_other, other_pk) = keygen::<FakeH>(&[9u8; 32], 4).expect("keygen");
+        assert_ne!(sk.pq_verify_key(), other_pk.pq_verify_key());
+
+        let mut blob = sk.export().expect("export");
+        let trailer = blob.len() - other_pk.pq_verify_key().len();
+        blob[trailer..].copy_from_slice(other_pk.pq_verify_key());
+        assert_eq!(
+            SecretKey::<FakeH>::import(&blob).err(),
+            Some(Error::ComponentFailure)
+        );
+    }
+
+    /// Signing makes the key check for itself and does not rely on import.
+    /// The journal is bound to the key's identity and in step with its
+    /// counter, so the key check is the only thing that can refuse.
+    #[test]
+    fn a_key_whose_cached_verify_key_is_not_its_own_spends_nothing() {
+        let (mut sk, _pk) = keygen::<FakeH>(&[8u8; 32], 4).expect("keygen");
+        let (_other, other_pk) = keygen::<FakeH>(&[9u8; 32], 4).expect("keygen");
+        sk.set_cached_verify_key(other_pk.pq_verify_key());
+
+        let state = Rc::new(RefCell::new(JournalState::default()));
+        let mut journal = adopted_journal(&state, &sk);
+        let leaf_before = sk.next_leaf();
+        assert_eq!(
+            FakeH::sign_stateful(&mut sk, &mut journal, b"ok", b""),
+            Err(StatefulSignError::SigningFailed)
+        );
+        assert_eq!(journal.next_leaf(), leaf_before, "no leaf was committed");
+        assert_eq!(sk.next_leaf(), leaf_before, "the key did not advance");
+
+        let mut budget = MemoryStore::default();
+        assert_eq!(
+            FakeH::sign_stateless(&sk, &mut budget, b"ok", b""),
+            Err(StatefulSignError::SigningFailed)
+        );
+        let material = <FakePq as PqStatefulScheme>::stateless_key_material(sk.pq_verify_key())
+            .expect("material");
+        assert_eq!(budget.consumed_for(material), None, "nothing was charged");
     }
 
     #[test]

@@ -30,9 +30,9 @@ use zeroize::{Zeroize, Zeroizing};
 /// `0x02 || Label || C || len(ctx) || ctx || M` with a 32-byte `C`, so the
 /// space left for `M` is `512 - 1 - Label.len() - 32 - 1 - ctx.len()`. The
 /// ML-DSA-44 suites carry a 26-byte label, which leaves 452 bytes for the
-/// message and the context together. Beyond that, and without the `alloc` feature, signing and
-/// verification return [`Error::OutputBufferTooSmall`]; nothing is
-/// truncated.
+/// message and the context together. Beyond that, and without the `alloc`
+/// feature, signing and verification return [`Error::OutputBufferTooSmall`];
+/// nothing is truncated.
 const STACK_M_PRIME: usize = 512;
 
 /// Largest post-quantum seed this crate expands from the root seed.
@@ -109,16 +109,21 @@ fn derive_components<S: Suite>(
     result
 }
 
-/// A borrowed composite secret key checked against its complete public key.
+/// A borrowed composite secret key together with a commitment to the
+/// complete public key derived from it.
 ///
 /// Every signing function in [`crate::composite`] and
 /// [`crate::composite_delta`] takes one. Build it with [`signing_key`] or
 /// [`signing_key_from_secret`] for a fixed-length suite, or with
 /// [`crate::composite_delta::signing_key`] or
 /// [`crate::composite_delta::signing_key_from_secret`] for a delta-length
-/// suite. Each constructor derives both public halves from the secret, so a
-/// secret whose halves come from two different keys, or a public key that
-/// does not belong to the secret, is refused before anything is signed.
+/// suite. Each constructor derives both public halves from the secret and
+/// commits to them.
+///
+/// `signing_key` also takes the public key, and refuses one that differs from
+/// the derived key. `signing_key_from_secret` has nothing to compare the
+/// derived key with: it accepts a secret assembled from the halves of two
+/// keys, and commits to that composite identity.
 pub struct SigningKey<'a, S> {
     secret: &'a [u8],
     commitment: [u8; KEY_COMMITMENT_LEN],
@@ -137,6 +142,10 @@ impl<S> SigningKey<'_, S> {
 
 /// Derive both public halves of `secret` into `public` and commit to them.
 ///
+/// The derived classical key must pass the admission rule that verification
+/// applies, so a secret whose signatures every verifier would refuse is
+/// refused here.
+///
 /// Shared with [`crate::composite_delta`], whose suites differ only in their
 /// signature encoding.
 pub(crate) fn derived_signing_key<'a, S, C: ClassicalScheme, P: PqScheme>(
@@ -147,6 +156,9 @@ pub(crate) fn derived_signing_key<'a, S, C: ClassicalScheme, P: PqScheme>(
     let (classical_secret, pq_secret) = secret.split_at(C::SECRET_KEY_LEN);
     let (classical, pq) = public.split_at_mut(C::PUBLIC_KEY_LEN);
     C::public_key_from_secret(classical_secret, classical)?;
+    if !C::public_key_is_valid(classical) {
+        return Err(Error::ComponentFailure);
+    }
     P::public_key_from_secret(pq_secret, pq)?;
     Ok(SigningKey {
         secret,
@@ -164,8 +176,9 @@ pub(crate) fn derived_signing_key<'a, S, C: ClassicalScheme, P: PqScheme>(
 ///
 /// [`Error::BadLength`] if `secret` or `public` has the wrong length,
 /// [`Error::OutputBufferTooSmall`] if `scratch` is too small, and
-/// [`Error::ComponentFailure`] if `secret` does not decode or `public` is not
-/// the public key derived from it.
+/// [`Error::ComponentFailure`] if `secret` is refused as
+/// [`signing_key_from_secret`] refuses it, or `public` is not the public key
+/// derived from it.
 pub fn signing_key<'a, S: Suite>(
     secret: &'a [u8],
     public: &[u8],
@@ -188,7 +201,9 @@ pub fn signing_key<'a, S: Suite>(
 ///
 /// [`Error::BadLength`] if `secret` has the wrong length,
 /// [`Error::OutputBufferTooSmall`] if `scratch` is too small, and
-/// [`Error::ComponentFailure`] if `secret` does not decode.
+/// [`Error::ComponentFailure`] if a half of `secret` does not decode, is
+/// inconsistent with itself, or gives a classical public key that
+/// verification refuses.
 pub fn signing_key_from_secret<'a, S: Suite>(
     secret: &'a [u8],
     scratch: &mut [u8],

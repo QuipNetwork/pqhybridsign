@@ -311,6 +311,10 @@ pub enum StatefulSignError {
     BudgetStoreFailed,
     /// A genuinely internal or transient failure inside the signing
     /// primitive, including rejected inputs.
+    ///
+    /// Also what a key that fails its own consistency check reports, before
+    /// any leaf or budget is spent. That case is permanent. Only a wiped key
+    /// reaches it, because import refuses a key whose parts disagree.
     SigningFailed,
 }
 

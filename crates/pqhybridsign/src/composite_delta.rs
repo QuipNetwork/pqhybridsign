@@ -129,8 +129,9 @@ fn derive_components<S: DeltaSuite>(
 ///
 /// [`Error::BadLength`] if `secret` or `public` has the wrong length,
 /// [`Error::OutputBufferTooSmall`] if `scratch` is too small, and
-/// [`Error::ComponentFailure`] if `secret` does not decode or `public` is not
-/// the public key derived from it.
+/// [`Error::ComponentFailure`] if `secret` is refused as
+/// [`signing_key_from_secret`] refuses it, or `public` is not the public key
+/// derived from it.
 pub fn signing_key<'a, S: DeltaSuite>(
     secret: &'a [u8],
     public: &[u8],
@@ -153,7 +154,9 @@ pub fn signing_key<'a, S: DeltaSuite>(
 ///
 /// [`Error::BadLength`] if `secret` has the wrong length,
 /// [`Error::OutputBufferTooSmall`] if `scratch` is too small, and
-/// [`Error::ComponentFailure`] if `secret` does not decode.
+/// [`Error::ComponentFailure`] if a half of `secret` does not decode, is
+/// inconsistent with itself, or gives a classical public key that
+/// verification refuses.
 pub fn signing_key_from_secret<'a, S: DeltaSuite>(
     secret: &'a [u8],
     scratch: &mut [u8],

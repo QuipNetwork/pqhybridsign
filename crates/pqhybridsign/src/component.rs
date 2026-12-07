@@ -207,9 +207,9 @@ pub trait PqStatefulScheme {
     /// Write the verify key (`VERIFY_KEY_LEN` bytes) of `sk` into `out`.
     ///
     /// The result is the complete verify form for this exact key and does not
-    /// depend on the leaf counter. Signing derives it so that a cached verify
-    /// key that disagrees with the secret is refused before a leaf or any
-    /// stateless budget is spent.
+    /// depend on the leaf counter. Signing takes it from the secret so that a
+    /// cached verify key that disagrees with the secret is refused before a
+    /// leaf or any stateless budget is spent.
     ///
     /// # Errors
     ///

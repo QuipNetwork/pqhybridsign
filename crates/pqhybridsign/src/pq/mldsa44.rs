@@ -5,6 +5,10 @@ use crate::{
 };
 use fips204::ml_dsa_44;
 use fips204::traits::{KeyGen, SerDes, Signer, Verifier};
+use sha3::{
+    digest::{ExtendableOutput, Update, XofReader},
+    Shake256,
+};
 use subtle::Choice;
 use zeroize::Zeroizing;
 
@@ -22,6 +26,10 @@ const EMPTY_CTX: &[u8] = &[];
 /// place of the random bit generator output (section 5.5, step 5).
 const ZERO_SEED: [u8; 32] = [0u8; 32];
 
+/// Where the FIPS 204 secret key encoding, `rho || K || tr || s1 || s2 ||
+/// t0`, holds `tr`, the 64-byte SHAKE256 hash of the encoded public key.
+const TR: core::ops::Range<usize> = 64..128;
+
 impl PqScheme for MlDsa44 {
     const NAME: &'static str = "mldsa44";
     const PUBLIC_KEY_LEN: usize = ml_dsa_44::PK_LEN;
@@ -30,6 +38,12 @@ impl PqScheme for MlDsa44 {
     const SEED_LEN: usize = 32;
     const IS_DETERMINISTIC: bool = true;
 
+    /// The secret key encoding repeats two values that the rest of it
+    /// determines. This checks one of them: `tr`, the hash of the public key
+    /// that every signature absorbs, must be the hash of the derived public
+    /// key, or the key is refused, because its signatures would not verify.
+    /// The other, the low-order part `t0` of the public vector, is not
+    /// checked, so a secret with an inconsistent `t0` is not detected here.
     fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
         check_len(secret, Self::SECRET_KEY_LEN)?;
         check_len(out, Self::PUBLIC_KEY_LEN)?;
@@ -37,7 +51,18 @@ impl PqScheme for MlDsa44 {
         bytes.copy_from_slice(secret);
         let private =
             ml_dsa_44::PrivateKey::try_from_bytes(*bytes).map_err(|_| Error::ComponentFailure)?;
-        out.copy_from_slice(&private.get_public_key().into_bytes());
+        let public = private.get_public_key().into_bytes();
+
+        // Public data on both sides: `tr` is a hash of the public key.
+        let mut tr = [0u8; 64];
+        let mut hasher = Shake256::default();
+        hasher.update(&public);
+        hasher.finalize_xof().read(&mut tr);
+        if tr[..] != secret[TR] {
+            return Err(Error::ComponentFailure);
+        }
+
+        out.copy_from_slice(&public);
         Ok(())
     }
 
@@ -165,6 +190,27 @@ mod tests {
         let mut deterministic = [0u8; MlDsa44::SIGNATURE_LEN];
         MlDsa44::sign_deterministic(&sk, b"m", b"n", &mut deterministic).expect("sign");
         assert_ne!(a, deterministic, "hedged must not equal the zero-rnd form");
+    }
+
+    #[test]
+    fn a_secret_whose_public_key_hash_is_altered_is_refused() {
+        let (mut sk, pk) = keypair(5);
+        let mut derived = [0u8; MlDsa44::PUBLIC_KEY_LEN];
+        MlDsa44::public_key_from_secret(&sk, &mut derived).expect("consistent key");
+        assert_eq!(derived, pk);
+
+        sk[TR.start] ^= 1;
+        // The altered key still decodes and still signs, and the signature
+        // does not verify under the public key it encodes. That is why the
+        // key must be refused before it signs.
+        let mut sig = [0u8; MlDsa44::SIGNATURE_LEN];
+        MlDsa44::sign_deterministic(&sk, b"msg", b"", &mut sig).expect("sign");
+        assert!(!bool::from(MlDsa44::verify(&pk, b"msg", &sig)));
+
+        assert_eq!(
+            MlDsa44::public_key_from_secret(&sk, &mut derived),
+            Err(Error::ComponentFailure)
+        );
     }
 
     #[test]

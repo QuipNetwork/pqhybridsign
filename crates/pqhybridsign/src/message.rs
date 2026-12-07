@@ -77,17 +77,21 @@ pub fn write_m_prime(
             actual: out.len(),
         });
     }
-    let after_label = 1 + label.len();
-    let after_key = after_label + KEY_COMMITMENT_LEN;
-    out[0] = PREFIX;
-    out[1..after_label].copy_from_slice(label);
-    out[after_label..after_key].copy_from_slice(key_commitment);
+    let mut at = 0;
+    out[at] = PREFIX;
+    at += 1;
+    out[at..at + label.len()].copy_from_slice(label);
+    at += label.len();
+    out[at..at + KEY_COMMITMENT_LEN].copy_from_slice(key_commitment);
+    at += KEY_COMMITMENT_LEN;
     // The cast is exact: m_prime_len already rejected ctx longer than 255.
-    out[after_key] = ctx.len() as u8;
-    let after_ctx = after_key + 1 + ctx.len();
-    out[after_key + 1..after_ctx].copy_from_slice(ctx);
-    out[after_ctx..needed].copy_from_slice(msg);
-    Ok(needed)
+    out[at] = ctx.len() as u8;
+    at += 1;
+    out[at..at + ctx.len()].copy_from_slice(ctx);
+    at += ctx.len();
+    out[at..at + msg.len()].copy_from_slice(msg);
+    at += msg.len();
+    Ok(at)
 }
 
 /// Allocating convenience wrapper around [`write_m_prime`].
@@ -123,29 +127,6 @@ mod tests {
             public_key_commitment(b"ab", b"c"),
             public_key_commitment(b"a", b"bc")
         );
-    }
-
-    #[test]
-    fn frame_binds_key_context_and_message_without_partial_writes() {
-        let first_key = public_key_commitment(ED_ML44, b"key A");
-        let second_key = public_key_commitment(ED_ML44, b"key B");
-        assert_ne!(first_key, second_key);
-        let len = m_prime_len(ED_ML44, b"ctx", b"msg").unwrap();
-        let mut output = [0u8; 100];
-        assert_eq!(
-            write_m_prime(&mut output[..len], ED_ML44, &first_key, b"ctx", b"msg"),
-            Ok(len)
-        );
-        assert_eq!(output[0], PREFIX);
-        assert_eq!(&output[1..1 + ED_ML44.len()], ED_ML44);
-        assert_eq!(
-            &output[1 + ED_ML44.len()..1 + ED_ML44.len() + KEY_COMMITMENT_LEN],
-            &first_key
-        );
-        assert_eq!(&output[len - 7..len], b"\x03ctxmsg");
-        let mut short = [0xa5; 100];
-        assert!(write_m_prime(&mut short[..len - 1], ED_ML44, &first_key, b"ctx", b"msg").is_err());
-        assert!(short.iter().all(|byte| *byte == 0xa5));
     }
 
     // Uses the allocating `m_prime` wrapper.

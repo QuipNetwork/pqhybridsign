@@ -8,6 +8,7 @@ use pqhybridsign::{
     component::{ClassicalScheme, PqScheme},
     composite, composite_delta,
     encoding_delta::{self, DeltaSig},
+    error::Error,
     message,
     suite::{DeltaSuite, Suite},
     SrFn512, SrMl44,
@@ -22,6 +23,15 @@ fn identity_forgeries() -> [[u8; 64]; 2] {
     one[..32].copy_from_slice(RISTRETTO_BASEPOINT_COMPRESSED.as_bytes());
     one[32] = 1; // R = B, s = 1: a check that rejects only an identity R accepts this.
     [zero, one]
+}
+
+/// `M'` for `pk` over the message and context these tests sign, built in a
+/// buffer the test owns so this file also builds without the `alloc` feature.
+fn transcript(label: &[u8], pk: &[u8]) -> Vec<u8> {
+    let commitment = message::public_key_commitment(label, pk);
+    let mut m = vec![0; message::m_prime_len(label, b"context", b"message").unwrap()];
+    message::write_m_prime(&mut m, label, &commitment, b"context", b"message").unwrap();
+    m
 }
 
 fn keypair() -> ([u8; 64], [u8; 32]) {
@@ -92,8 +102,7 @@ fn fixed_and_delta_suites_reject_identity_with_a_valid_pq_signature() {
     // `M'` commits to the whole key, so the PQ half is re-signed for the
     // identity key. It stays valid, and only the classical key check can
     // reject the composite.
-    let commitment = message::public_key_commitment(SrMl44::LABEL, &pk);
-    let m = message::m_prime(SrMl44::LABEL, &commitment, b"context", b"message").unwrap();
+    let m = transcript(SrMl44::LABEL, &pk);
     <<SrMl44 as Suite>::Pq as PqScheme>::sign_deterministic(&sk[64..], &m, b"", &mut sig[64..])
         .unwrap();
     assert!(bool::from(<<SrMl44 as Suite>::Pq as PqScheme>::verify(
@@ -124,22 +133,19 @@ fn fixed_and_delta_suites_reject_identity_with_a_valid_pq_signature() {
     ));
     pk[..32].fill(0);
     // As above, the PQ half is re-signed for the identity key.
-    let commitment = message::public_key_commitment(SrFn512::LABEL, &pk);
-    let m = message::m_prime(SrFn512::LABEL, &commitment, b"context", b"message").unwrap();
+    let m = transcript(SrFn512::LABEL, &pk);
     let mut pq = vec![0; <<SrFn512 as DeltaSuite>::Pq as PqScheme>::SIGNATURE_LEN];
     <<SrFn512 as DeltaSuite>::Pq as PqScheme>::sign_deterministic(&sk[64..], &m, b"", &mut pq)
         .unwrap();
     assert!(bool::from(
         <<SrFn512 as DeltaSuite>::Pq as PqScheme>::verify(&pk[32..], &m, &pq)
     ));
-    let mut sig = encoding_delta::encode_delta(
-        &DeltaSig {
-            classical: &sig[..64].try_into().unwrap(),
-            pq: &pq,
-        },
-        SrFn512::MIN_PQ_SIG_LEN,
-    )
-    .unwrap();
+    let honest = DeltaSig {
+        classical: &sig[..64].try_into().unwrap(),
+        pq: &pq,
+    };
+    let mut sig = vec![0; encoding_delta::delta_encoded_len(pq.len())];
+    encoding_delta::write_delta(&mut sig, &honest, SrFn512::MIN_PQ_SIG_LEN).unwrap();
     for forged in identity_forgeries() {
         sig[..64].copy_from_slice(&forged);
         assert!(!composite_delta::verify::<SrFn512>(
@@ -148,10 +154,39 @@ fn fixed_and_delta_suites_reject_identity_with_a_valid_pq_signature() {
     }
 }
 
+/// The zero scalar is a canonical sr25519 secret, and its public key is the
+/// identity, which every verifier refuses. A signer must refuse it too, or it
+/// would produce signatures that never verify.
+#[test]
+fn a_secret_whose_public_key_is_the_identity_is_not_a_signing_key() {
+    let mut sk = vec![0; SrMl44::SECRET_KEY_LEN];
+    let mut pk = vec![0; SrMl44::PUBLIC_KEY_LEN];
+    composite::keypair_from_seed::<SrMl44>(&[42; 32], &mut sk, &mut pk).unwrap();
+    sk[..32].fill(0);
+    let mut derived = [0xff; 32];
+    Sr25519::public_key_from_secret(&sk[..64], &mut derived).unwrap();
+    assert_eq!(derived, [0; 32], "the secret decodes, to the identity key");
+    let mut scratch = vec![0; SrMl44::PUBLIC_KEY_LEN];
+    assert_eq!(
+        composite::signing_key_from_secret::<SrMl44>(&sk, &mut scratch).err(),
+        Some(Error::ComponentFailure)
+    );
+
+    let mut sk = vec![0; <SrFn512 as DeltaSuite>::SECRET_KEY_LEN];
+    let mut pk = vec![0; <SrFn512 as DeltaSuite>::PUBLIC_KEY_LEN];
+    composite_delta::keypair_from_seed::<SrFn512>(&[42; 32], &mut sk, &mut pk).unwrap();
+    sk[..32].fill(0);
+    let mut scratch = vec![0; <SrFn512 as DeltaSuite>::PUBLIC_KEY_LEN];
+    assert_eq!(
+        composite_delta::signing_key_from_secret::<SrFn512>(&sk, &mut scratch).err(),
+        Some(Error::ComponentFailure)
+    );
+}
+
 #[cfg(feature = "vrf")]
 #[test]
 fn vrf_public_key_entry_points_apply_the_same_admission_policy() {
-    use pqhybridsign::{error::Error, vrf::ClassicalVrf};
+    use pqhybridsign::vrf::ClassicalVrf;
     let (sk, pk) = keypair();
     let mut pre_output = [0; 32];
     let mut proof = [0; 64];

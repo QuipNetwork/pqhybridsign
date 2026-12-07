@@ -320,6 +320,64 @@ fn ed_sh_stateless_signing_spends_no_leaf() {
     assert!(pqhybridsign_abi::verify_stateless(Suite::EdSh, &pk, MSG, CTX, &sig_b[..n_b]).unwrap());
 }
 
+/// A key blob that closes with another key's verify key is refused by every
+/// entry point that loads it, before a leaf or any budget is spent.
+#[test]
+fn a_stateful_key_blob_with_another_keys_verify_key_is_refused_and_spends_nothing() {
+    let sk_len = pqhybridsign_abi::secret_key_len(Suite::EdSh);
+    let pk_len = pqhybridsign_abi::public_key_len(Suite::EdSh);
+    let (mut sk, mut pk) = (vec![0u8; sk_len], vec![0u8; pk_len]);
+    let (mut other_sk, mut other_pk) = (vec![0u8; sk_len], vec![0u8; pk_len]);
+    pqhybridsign_abi::keygen_stateful_from_seed(Suite::EdSh, &SEED, 4, &mut sk, &mut pk).unwrap();
+    pqhybridsign_abi::keygen_stateful_from_seed(
+        Suite::EdSh,
+        &[43u8; 32],
+        4,
+        &mut other_sk,
+        &mut other_pk,
+    )
+    .unwrap();
+
+    // The verify key follows the 32-byte classical key in the public key and
+    // closes the secret key blob.
+    let other_verify_key = &other_pk[32..];
+    let mut swapped = sk.clone();
+    swapped[sk_len - other_verify_key.len()..].copy_from_slice(other_verify_key);
+
+    // The journal is bound to the identity the altered blob claims, and in
+    // step with its counter, so the key check is the only thing that can
+    // refuse the call.
+    let mut journal = adopted_journal(Suite::EdSh, &other_pk);
+    let mut sk_out = vec![0x55u8; sk_len];
+    let mut sig = vec![0x55u8; pqhybridsign_abi::signature_len(Suite::EdSh)];
+    assert_eq!(
+        pqhybridsign_abi::sign_stateful(
+            Suite::EdSh,
+            &swapped,
+            &mut journal,
+            MSG,
+            CTX,
+            &mut sk_out,
+            &mut sig,
+        ),
+        Err(AbiError::ComponentFailure)
+    );
+    assert_eq!(journal.next_leaf(), 0, "no leaf was committed");
+    assert!(sk_out.iter().chain(&sig).all(|byte| *byte == 0x55));
+
+    let mut budget = MemoryBudget::default();
+    assert_eq!(
+        pqhybridsign_abi::sign_stateless(Suite::EdSh, &swapped, &mut budget, MSG, CTX, &mut sig),
+        Err(AbiError::ComponentFailure)
+    );
+    assert_eq!(budget.total(), 0, "nothing was charged");
+
+    assert_eq!(
+        pqhybridsign_abi::StatefulKeyHandle::open(Suite::EdSh, &swapped).err(),
+        Some(AbiError::ComponentFailure)
+    );
+}
+
 /// SrMl44/SrFn512/SrSh: the second suite in each family round-trips end to end
 /// through the enum too, so no suite is left untested by the EdMl44/EdFn512/EdSh
 /// checks above.

@@ -22,9 +22,12 @@ fips204.workspace = true
 fn-dsa.workspace = true
 # Stateful hash-based backend for ED-SH/SR-SH. Optional: a SHRINCS profile feature
 # is the only thing that turns it on, so a lattice-only build never compiles
-# or downloads it or `sha3`.
+# or downloads it.
 hashsigs-rs = { workspace = true, optional = true }
-sha3 = { version = "0.10", default-features = false, optional = true }
+# SHAKE256 for the ML-DSA-44 secret-key consistency check, and Keccak-256 for
+# the SHRINCS profile identifier. `fips204` already depends on the 0.10 line,
+# so every build compiles it anyway.
+sha3 = { version = "0.10", default-features = false }
 # BIP-39 phrase checking for `mnemonic`. `default-features = false` keeps
 # English only and leaves NFKD to this crate. `zeroize` makes `Mnemonic` wipe
 # on drop, because the parsed value holds the word indices.
@@ -113,10 +116,10 @@ stateful = ["profile-256s"]
 # a consensus integration needs it, and a signing-only build should not
 # compile schnorrkel's VRF, the ed25519 ECVRF or `merlin`.
 vrf = ["dep:merlin"]
-profile-256s = ["std", "dep:hashsigs-rs", "dep:sha3", "hashsigs-rs/profile-256s"]
-profile-256s-sha2 = ["std", "dep:hashsigs-rs", "dep:sha3", "hashsigs-rs/profile-256s-sha2"]
-profile-128s-q18 = ["std", "dep:hashsigs-rs", "dep:sha3", "hashsigs-rs/profile-128s-q18"]
-profile-128s-q20 = ["std", "dep:hashsigs-rs", "dep:sha3", "hashsigs-rs/profile-128s-q20"]
+profile-256s = ["std", "dep:hashsigs-rs", "hashsigs-rs/profile-256s"]
+profile-256s-sha2 = ["std", "dep:hashsigs-rs", "hashsigs-rs/profile-256s-sha2"]
+profile-128s-q18 = ["std", "dep:hashsigs-rs", "hashsigs-rs/profile-128s-q18"]
+profile-128s-q20 = ["std", "dep:hashsigs-rs", "hashsigs-rs/profile-128s-q20"]
 
 [lints]
 workspace = true
