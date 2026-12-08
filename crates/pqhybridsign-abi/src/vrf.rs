@@ -45,6 +45,7 @@ use pqhybridsign::{EdFn512, EdMl44, SrFn512, SrMl44};
 
 use crate::error::AbiError;
 use crate::seed::ROOT_SEED_LEN;
+use crate::stack::{wiped, StackDepth};
 use crate::suite::Suite;
 
 /// Length in bytes of the output [`vrf_make_bytes`] writes.
@@ -130,6 +131,19 @@ pub fn vrf_prove(
     rng: &mut impl rand_core::CryptoRngCore,
     proof_out: &mut [u8],
 ) -> Result<usize, AbiError> {
+    wiped(StackDepth::signing(suite), || {
+        vrf_prove_unwiped(suite, sk, input, rng, proof_out)
+    })
+}
+
+/// The body of [`vrf_prove`], which runs it under the stack wipe.
+fn vrf_prove_unwiped(
+    suite: Suite,
+    sk: &[u8],
+    input: &[u8],
+    rng: &mut impl rand_core::CryptoRngCore,
+    proof_out: &mut [u8],
+) -> Result<usize, AbiError> {
     match suite {
         Suite::EdMl44 => prove_fixed::<EdMl44>(sk, input, rng, proof_out),
         Suite::SrMl44 => prove_fixed::<SrMl44>(sk, input, rng, proof_out),
@@ -180,6 +194,18 @@ where
 ///
 /// The same as [`vrf_prove`].
 pub fn vrf_prove_deterministic(
+    suite: Suite,
+    sk: &[u8],
+    input: &[u8],
+    proof_out: &mut [u8],
+) -> Result<usize, AbiError> {
+    wiped(StackDepth::signing(suite), || {
+        vrf_prove_deterministic_unwiped(suite, sk, input, proof_out)
+    })
+}
+
+/// The body of [`vrf_prove_deterministic`], which runs it under the stack wipe.
+fn vrf_prove_deterministic_unwiped(
     suite: Suite,
     sk: &[u8],
     input: &[u8],
@@ -343,7 +369,9 @@ where
 /// The key lives only in memory. There is no export: a dedicated VRF key
 /// is derived from the root seed when it is needed, not stored.
 pub struct VrfStatelessKey {
-    inner: Inner,
+    // Boxed, so moving a key moves a pointer and leaves no copy of the key
+    // in the frames it passes through.
+    inner: Box<Inner>,
 }
 
 enum Inner {
@@ -370,12 +398,23 @@ impl VrfStatelessKey {
         root: &[u8; ROOT_SEED_LEN],
         pk_out: &mut [u8],
     ) -> Result<Self, AbiError> {
+        wiped(StackDepth::Small, || {
+            Self::derive_unwiped(suite, root, pk_out)
+        })
+    }
+
+    /// The body of [`Self::derive`], which runs it under the stack wipe.
+    fn derive_unwiped(
+        suite: Suite,
+        root: &[u8; ROOT_SEED_LEN],
+        pk_out: &mut [u8],
+    ) -> Result<Self, AbiError> {
         match suite {
             Suite::EdSh => Ok(Self {
-                inner: Inner::EdSh(derive_suite::<EdSh>(root, pk_out)?),
+                inner: Box::new(Inner::EdSh(derive_suite::<EdSh>(root, pk_out)?)),
             }),
             Suite::SrSh => Ok(Self {
-                inner: Inner::SrSh(derive_suite::<SrSh>(root, pk_out)?),
+                inner: Box::new(Inner::SrSh(derive_suite::<SrSh>(root, pk_out)?)),
             }),
             Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
                 Err(AbiError::WrongEntryPointForSuite)
@@ -400,16 +439,23 @@ impl VrfStatelessKey {
     /// bytes for `suite`. [`AbiError::ComponentFailure`] if the blob does
     /// not import.
     pub fn adopt_unchecked(suite: Suite, sk: &[u8]) -> Result<Self, AbiError> {
+        wiped(StackDepth::Small, || {
+            Self::adopt_unchecked_unwiped(suite, sk)
+        })
+    }
+
+    /// The body of [`Self::adopt_unchecked`], which runs it under the stack wipe.
+    fn adopt_unchecked_unwiped(suite: Suite, sk: &[u8]) -> Result<Self, AbiError> {
         match suite {
             Suite::EdSh => Ok(Self {
-                inner: Inner::EdSh(DedicatedVrfKey::adopt_unchecked(import_checked::<EdSh>(
-                    sk,
-                )?)),
+                inner: Box::new(Inner::EdSh(DedicatedVrfKey::adopt_unchecked(
+                    import_checked::<EdSh>(sk)?,
+                ))),
             }),
             Suite::SrSh => Ok(Self {
-                inner: Inner::SrSh(DedicatedVrfKey::adopt_unchecked(import_checked::<SrSh>(
-                    sk,
-                )?)),
+                inner: Box::new(Inner::SrSh(DedicatedVrfKey::adopt_unchecked(
+                    import_checked::<SrSh>(sk)?,
+                ))),
             }),
             Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
                 Err(AbiError::WrongEntryPointForSuite)
@@ -420,7 +466,7 @@ impl VrfStatelessKey {
     /// The suite this key was derived or adopted for.
     #[must_use]
     pub fn suite(&self) -> Suite {
-        match self.inner {
+        match *self.inner {
             Inner::EdSh(_) => Suite::EdSh,
             Inner::SrSh(_) => Suite::SrSh,
         }
@@ -477,7 +523,20 @@ pub fn vrf_prove_stateless(
     rng: &mut impl rand_core::CryptoRngCore,
     proof_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    match &key.inner {
+    wiped(StackDepth::Small, || {
+        vrf_prove_stateless_unwiped(key, budget, input, rng, proof_out)
+    })
+}
+
+/// The body of [`vrf_prove_stateless`], which runs it under the stack wipe.
+fn vrf_prove_stateless_unwiped(
+    key: &VrfStatelessKey,
+    budget: &mut impl StatelessBudgetStore,
+    input: &[u8],
+    rng: &mut impl rand_core::CryptoRngCore,
+    proof_out: &mut [u8],
+) -> Result<usize, AbiError> {
+    match &*key.inner {
         Inner::EdSh(sk) => prove_stateless_suite(sk, budget, input, rng, proof_out),
         Inner::SrSh(sk) => prove_stateless_suite(sk, budget, input, rng, proof_out),
     }

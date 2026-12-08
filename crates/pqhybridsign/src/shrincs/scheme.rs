@@ -114,9 +114,13 @@ impl ShrincsSecretKey {
 
 impl Zeroize for ShrincsSecretKey {
     fn zeroize(&mut self) {
-        // Dropping the taken value runs `ZeroizeOnDrop` on both private
-        // halves, which is the only wipe upstream makes reachable.
-        drop(self.keys.take());
+        // Dropping the value runs `ZeroizeOnDrop` on both private halves,
+        // which is the only wipe upstream makes reachable. The assignment
+        // drops the old value where it is. `take()` would move it out
+        // first, and then the wipe reaches the moved copy and leaves the
+        // original bytes behind, in freed heap memory when the key lives in
+        // a `Box`.
+        self.keys = None;
     }
 }
 
