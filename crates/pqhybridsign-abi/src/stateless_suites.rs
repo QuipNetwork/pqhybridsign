@@ -16,6 +16,7 @@ use pqhybridsign::{EdFn512, EdMl44, SrFn512, SrMl44};
 use rand_core::CryptoRngCore;
 
 use crate::error::AbiError;
+use crate::stack::{wiped, StackDepth};
 use crate::suite::Suite;
 
 /// Derive a keypair for `suite` from a 32-byte root seed.
@@ -30,6 +31,18 @@ use crate::suite::Suite;
 /// `seed` is not 32 bytes, or `sk_out`/`pk_out` are not exactly the
 /// suite's key lengths.
 pub fn keygen_from_seed(
+    suite: Suite,
+    seed: &[u8],
+    sk_out: &mut [u8],
+    pk_out: &mut [u8],
+) -> Result<(), AbiError> {
+    wiped(StackDepth::keygen(suite), || {
+        keygen_from_seed_unwiped(suite, seed, sk_out, pk_out)
+    })
+}
+
+/// The body of [`keygen_from_seed`], which runs it under the stack wipe.
+fn keygen_from_seed_unwiped(
     suite: Suite,
     seed: &[u8],
     sk_out: &mut [u8],
@@ -64,6 +77,19 @@ pub fn keygen_from_seed(
 /// [`AbiError::BadLength`] if a seed is not 32 bytes, or `sk_out`/`pk_out`
 /// are not exactly the suite's key lengths.
 pub fn keygen_from_component_seeds(
+    suite: Suite,
+    classical_seed: &[u8],
+    pq_seed: &[u8],
+    sk_out: &mut [u8],
+    pk_out: &mut [u8],
+) -> Result<(), AbiError> {
+    wiped(StackDepth::keygen(suite), || {
+        keygen_from_component_seeds_unwiped(suite, classical_seed, pq_seed, sk_out, pk_out)
+    })
+}
+
+/// The body of [`keygen_from_component_seeds`], which runs it under the stack wipe.
+fn keygen_from_component_seeds_unwiped(
     suite: Suite,
     classical_seed: &[u8],
     pq_seed: &[u8],
@@ -127,6 +153,20 @@ pub fn sign(
     rng: &mut impl CryptoRngCore,
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
+    wiped(StackDepth::signing(suite), || {
+        sign_unwiped(suite, sk, msg, ctx, rng, sig_out)
+    })
+}
+
+/// The body of [`sign`], which runs it under the stack wipe.
+fn sign_unwiped(
+    suite: Suite,
+    sk: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
+    rng: &mut impl CryptoRngCore,
+    sig_out: &mut [u8],
+) -> Result<usize, AbiError> {
     crate::output::zeroed_on_error(sig_out, |sig_out| match suite {
         Suite::EdMl44 => {
             composite::sign::<EdMl44>(&fixed_key::<EdMl44>(sk)?, msg, ctx, rng, sig_out)?;
@@ -161,6 +201,20 @@ pub fn sign(
 ///
 /// The same as [`sign`].
 pub fn sign_deterministic(
+    suite: Suite,
+    sk: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
+    nonce: &[u8],
+    sig_out: &mut [u8],
+) -> Result<usize, AbiError> {
+    wiped(StackDepth::signing(suite), || {
+        sign_deterministic_unwiped(suite, sk, msg, ctx, nonce, sig_out)
+    })
+}
+
+/// The body of [`sign_deterministic`], which runs it under the stack wipe.
+fn sign_deterministic_unwiped(
     suite: Suite,
     sk: &[u8],
     msg: &[u8],
