@@ -399,7 +399,7 @@ pub(crate) fn at_least(buf: &[u8], needed: usize) -> Result<()> {
     }
 }
 
-/// Run `write` on `out`, and zero all of `out` if it fails.
+/// Run `write` on `out`, and zero all of `out` unless it succeeds.
 ///
 /// Every function that writes a hybrid signature or proof into a caller's
 /// buffer goes through this. The components write in turn, so without it a
@@ -407,14 +407,29 @@ pub(crate) fn at_least(buf: &[u8], needed: usize) -> Result<()> {
 /// In a reused buffer that output sits next to the rest of the previous
 /// signature, and the two can verify together. The buffer holds public data,
 /// so a plain fill is enough.
+///
+/// The clear runs from a drop guard, not after `write` returns. A caller's
+/// RNG or budget store can panic between two components, and an unwinding
+/// panic never returns here. A caller that catches it would otherwise find
+/// the same mixed buffer.
 pub(crate) fn clear_on_error<T>(
     out: &mut [u8],
     write: impl FnOnce(&mut [u8]) -> Result<T>,
 ) -> Result<T> {
-    let result = write(out);
-    if result.is_err() {
-        out.fill(0);
+    struct ClearUnlessDisarmed<'a> {
+        out: &'a mut [u8],
+        armed: bool,
     }
+    impl Drop for ClearUnlessDisarmed<'_> {
+        fn drop(&mut self) {
+            if self.armed {
+                self.out.fill(0);
+            }
+        }
+    }
+    let mut guard = ClearUnlessDisarmed { out, armed: true };
+    let result = write(guard.out);
+    guard.armed = result.is_err();
     result
 }
 

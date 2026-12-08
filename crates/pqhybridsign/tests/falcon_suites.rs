@@ -170,3 +170,50 @@ fn a_flipped_byte_in_either_half_fails() {
         );
     }
 }
+
+/// An RNG whose first read succeeds and whose second read panics.
+struct PanicsOnSecondRead {
+    reads: usize,
+}
+
+impl rand_core::CryptoRng for PanicsOnSecondRead {}
+
+impl rand_core::RngCore for PanicsOnSecondRead {
+    fn next_u32(&mut self) -> u32 {
+        panic!("unexpected word request")
+    }
+    fn next_u64(&mut self) -> u64 {
+        panic!("unexpected word request")
+    }
+    fn fill_bytes(&mut self, bytes: &mut [u8]) {
+        self.try_fill_bytes(bytes).expect("infallible");
+    }
+    fn try_fill_bytes(&mut self, bytes: &mut [u8]) -> Result<(), rand_core::Error> {
+        self.reads += 1;
+        assert!(self.reads < 2, "the entropy source panicked");
+        bytes.fill(0x51);
+        Ok(())
+    }
+}
+
+/// A panic takes the same path as an error. sr25519 has its read and writes
+/// a fresh classical half, then the RNG panics inside FN-DSA-512. The buffer
+/// already holds a signature over the same message, so without the clearing
+/// a caller that catches the panic finds a fresh classical half next to the
+/// earlier post-quantum half, and the two verify together.
+#[test]
+fn a_panic_between_the_two_components_leaves_a_zeroed_buffer() {
+    let (sk, pk) = keys::<SrFn512>(31);
+    let key = signing_key::delta::<SrFn512>(&sk);
+    let mut sig = vec![0u8; SrFn512::MAX_SIGNATURE_LEN];
+    let written = sign::<SrFn512>(&key, b"hello", b"chain", &mut OsRng, &mut sig).expect("sign");
+    assert!(verify::<SrFn512>(&pk, b"hello", b"chain", &sig[..written]));
+
+    let mut rng = PanicsOnSecondRead { reads: 0 };
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        sign::<SrFn512>(&key, b"hello", b"chain", &mut rng, &mut sig)
+    }));
+    assert!(unwound.is_err(), "the second read must panic");
+    assert_eq!(rng.reads, 2);
+    assert!(sig.iter().all(|byte| *byte == 0));
+}
