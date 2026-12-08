@@ -357,9 +357,11 @@ type HalvesMut<'a> = (&'a mut [u8], &'a mut [u8]);
 /// Split the secret key and the signature buffer into their two halves.
 ///
 /// `sig_out` only needs to be *at least* [`Suite::SIGNATURE_LEN`]: see
-/// [`at_least`]. Any bytes beyond that are left untouched and excluded from
-/// the halves handed to the component signers, so a caller that reuses one
-/// scratch buffer sized for the largest suite works for every suite.
+/// [`at_least`]. Any bytes beyond that are excluded from the halves handed
+/// to the component signers, so a caller that reuses one scratch buffer
+/// sized for the largest suite works for every suite. A successful call
+/// leaves those bytes untouched. A failed call zeroes them with the rest of
+/// the buffer: see [`clear_on_error`].
 fn split<'a, S: Suite>(sk: &'a [u8], sig_out: &'a mut [u8]) -> Result<(Halves<'a>, HalvesMut<'a>)> {
     exact(sk, S::SECRET_KEY_LEN)?;
     at_least(sig_out, S::SIGNATURE_LEN)?;
