@@ -4,6 +4,7 @@
 use pqhybridsign::mnemonic::{self, HybridSuite};
 
 use crate::error::AbiError;
+use crate::stack::{wiped, StackDepth};
 use crate::suite::Suite;
 
 /// Length of a hybrid root seed, in bytes.
@@ -41,6 +42,17 @@ pub fn derive_hard_junction(
     chain_code: &[u8; CHAIN_CODE_LEN],
     out: &mut [u8; ROOT_SEED_LEN],
 ) -> Result<(), AbiError> {
+    wiped(StackDepth::Small, || {
+        derive_hard_junction_unwiped(parent_root, chain_code, out)
+    })
+}
+
+/// The body of [`derive_hard_junction`], which runs it under the stack wipe.
+fn derive_hard_junction_unwiped(
+    parent_root: &[u8; ROOT_SEED_LEN],
+    chain_code: &[u8; CHAIN_CODE_LEN],
+    out: &mut [u8; ROOT_SEED_LEN],
+) -> Result<(), AbiError> {
     let child = pqhybridsign::derive::derive_hard_junction(parent_root, chain_code)?;
     out.copy_from_slice(&*child);
     Ok(())
@@ -69,6 +81,17 @@ pub fn derive_hard_junction_path(
     chain_codes: &[[u8; CHAIN_CODE_LEN]],
     out: &mut [u8; ROOT_SEED_LEN],
 ) -> Result<(), AbiError> {
+    wiped(StackDepth::Small, || {
+        derive_hard_junction_path_unwiped(parent_root, chain_codes, out)
+    })
+}
+
+/// The body of [`derive_hard_junction_path`], which runs it under the stack wipe.
+fn derive_hard_junction_path_unwiped(
+    parent_root: &[u8; ROOT_SEED_LEN],
+    chain_codes: &[[u8; CHAIN_CODE_LEN]],
+    out: &mut [u8; ROOT_SEED_LEN],
+) -> Result<(), AbiError> {
     let child = pqhybridsign::derive::derive_hard_junction_path(parent_root, chain_codes)?;
     out.copy_from_slice(&*child);
     Ok(())
@@ -92,6 +115,17 @@ pub fn bip39_root_seed_from_mnemonic(
     passphrase: Option<&str>,
     out: &mut [u8; BIP39_ROOT_SEED_LEN],
 ) -> Result<(), AbiError> {
+    wiped(StackDepth::Small, || {
+        bip39_root_seed_from_mnemonic_unwiped(mnemonic, passphrase, out)
+    })
+}
+
+/// The body of [`bip39_root_seed_from_mnemonic`], which runs it under the stack wipe.
+fn bip39_root_seed_from_mnemonic_unwiped(
+    mnemonic: &str,
+    passphrase: Option<&str>,
+    out: &mut [u8; BIP39_ROOT_SEED_LEN],
+) -> Result<(), AbiError> {
     let seed = mnemonic::bip39_root_seed_from_mnemonic(mnemonic, passphrase.unwrap_or(""))?;
     out.copy_from_slice(&*seed);
     Ok(())
@@ -108,6 +142,19 @@ pub fn bip39_root_seed_from_mnemonic(
 /// QUIP HD level. [`AbiError::HdIndexOutOfRange`] if `account` or `index`
 /// is `2^31` or more.
 pub fn pq_seed(
+    suite: Suite,
+    root: &[u8; BIP39_ROOT_SEED_LEN],
+    account: u32,
+    index: u32,
+    out: &mut [u8; ROOT_SEED_LEN],
+) -> Result<(), AbiError> {
+    wiped(StackDepth::Small, || {
+        pq_seed_unwiped(suite, root, account, index, out)
+    })
+}
+
+/// The body of [`pq_seed`], which runs it under the stack wipe.
+fn pq_seed_unwiped(
     suite: Suite,
     root: &[u8; BIP39_ROOT_SEED_LEN],
     account: u32,
@@ -141,6 +188,18 @@ pub fn ed25519_bip44_seed(
     index: u32,
     out: &mut [u8; ROOT_SEED_LEN],
 ) -> Result<(), AbiError> {
+    wiped(StackDepth::Small, || {
+        ed25519_bip44_seed_unwiped(root, account, index, out)
+    })
+}
+
+/// The body of [`ed25519_bip44_seed`], which runs it under the stack wipe.
+fn ed25519_bip44_seed_unwiped(
+    root: &[u8; BIP39_ROOT_SEED_LEN],
+    account: u32,
+    index: u32,
+    out: &mut [u8; ROOT_SEED_LEN],
+) -> Result<(), AbiError> {
     let seed = mnemonic::ed25519_bip44_seed(root, account, index)?;
     out.copy_from_slice(&*seed);
     Ok(())
@@ -164,6 +223,18 @@ pub fn substrate_sr25519_seed(
     path: &str,
     out: &mut [u8; ROOT_SEED_LEN],
 ) -> Result<(), AbiError> {
+    wiped(StackDepth::Small, || {
+        substrate_sr25519_seed_unwiped(mnemonic, password, path, out)
+    })
+}
+
+/// The body of [`substrate_sr25519_seed`], which runs it under the stack wipe.
+fn substrate_sr25519_seed_unwiped(
+    mnemonic: &str,
+    password: Option<&str>,
+    path: &str,
+    out: &mut [u8; ROOT_SEED_LEN],
+) -> Result<(), AbiError> {
     let seed = mnemonic::substrate_sr25519_seed(mnemonic, password.unwrap_or(""), path)?;
     out.copy_from_slice(&*seed);
     Ok(())
@@ -177,6 +248,18 @@ pub fn substrate_sr25519_seed(
 ///
 /// As [`substrate_sr25519_seed`].
 pub fn substrate_ed25519_seed(
+    mnemonic: &str,
+    password: Option<&str>,
+    path: &str,
+    out: &mut [u8; ROOT_SEED_LEN],
+) -> Result<(), AbiError> {
+    wiped(StackDepth::Small, || {
+        substrate_ed25519_seed_unwiped(mnemonic, password, path, out)
+    })
+}
+
+/// The body of [`substrate_ed25519_seed`], which runs it under the stack wipe.
+fn substrate_ed25519_seed_unwiped(
     mnemonic: &str,
     password: Option<&str>,
     path: &str,
