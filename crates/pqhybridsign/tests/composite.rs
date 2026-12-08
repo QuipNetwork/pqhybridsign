@@ -365,13 +365,17 @@ fn sig_out_accepts_exact_or_larger_and_rejects_shorter() {
 
         // Short: rejected with `OutputBufferTooSmall`, not `BadLength` --
         // the wrong argument name misleads a caller into resizing `sk`.
-        let mut short = vec![0u8; S::SIGNATURE_LEN - 1];
+        let mut short = vec![0x55u8; S::SIGNATURE_LEN - 1];
         assert_eq!(
             sign_deterministic::<S>(&signing_key::fixed::<S>(&sk), b"m", b"", b"n", &mut short),
             Err(Error::OutputBufferTooSmall {
                 needed: S::SIGNATURE_LEN,
                 actual: S::SIGNATURE_LEN - 1,
             })
+        );
+        assert!(
+            short.iter().all(|byte| *byte == 0),
+            "a refused call must leave a zeroed buffer"
         );
         let mut rng = CountingRng(1);
         assert_eq!(

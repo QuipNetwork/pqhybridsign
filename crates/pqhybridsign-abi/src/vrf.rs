@@ -978,6 +978,19 @@ mod tests {
             vrf_prove(suite, &sk, INPUT, &mut OsRng, &mut vec![0u8; short]).unwrap_err(),
             AbiError::OutputBufferTooSmall
         );
+
+        // The deterministic entry points zero the buffer on a refused call
+        // too. One suite per path: fixed length, then delta length.
+        for suite in [Suite::EdMl44, Suite::EdFn512] {
+            let (sk, _pk) = keypair(suite);
+            let mut proof = vec![0x55u8; vrf_proof_len(suite).unwrap() - 1];
+            assert_eq!(
+                vrf_prove_deterministic(suite, &sk, INPUT, &mut proof),
+                Err(AbiError::OutputBufferTooSmall),
+                "{suite:?}"
+            );
+            assert!(proof.iter().all(|byte| *byte == 0), "{suite:?}");
+        }
     }
 
     // `derive_stateless_key` runs a real keygen. Fast at profile-256s;

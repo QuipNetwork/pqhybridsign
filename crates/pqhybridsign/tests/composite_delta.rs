@@ -279,13 +279,17 @@ fn sig_out_accepts_exact_or_larger_and_rejects_shorter() {
     fn check<S: DeltaSuite>(seed: u8) {
         let (sk, pk) = keys::<S>(seed);
 
-        let mut short = vec![0u8; S::MAX_SIGNATURE_LEN - 1];
+        let mut short = vec![0x55u8; S::MAX_SIGNATURE_LEN - 1];
         assert_eq!(
             sign_deterministic::<S>(&signing_key::delta::<S>(&sk), b"m", b"", b"n", &mut short),
             Err(Error::OutputBufferTooSmall {
                 needed: S::MAX_SIGNATURE_LEN,
                 actual: S::MAX_SIGNATURE_LEN - 1,
             })
+        );
+        assert!(
+            short.iter().all(|byte| *byte == 0),
+            "a refused call must leave a zeroed buffer"
         );
         let mut rng = CountingRng(1);
         assert_eq!(
