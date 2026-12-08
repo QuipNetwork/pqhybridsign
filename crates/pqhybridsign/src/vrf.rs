@@ -1381,7 +1381,10 @@ mod tests {
         // That holds on 64-bit Linux.
         #[cfg(all(target_pointer_width = "64", target_os = "linux", not(miri)))]
         {
-            struct Oversized(std::vec::Vec<u8>);
+            // `super::*` brings `Vec` in only with the `alloc` feature.
+            #[cfg(not(feature = "alloc"))]
+            use std::vec::Vec;
+            struct Oversized(Vec<u8>);
             impl Default for Oversized {
                 fn default() -> Self {
                     Self(std::vec![0; u32::MAX as usize + 1])
