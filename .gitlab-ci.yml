@@ -379,10 +379,14 @@ test-debug:
     - mkdir -p target/junit
     # This run covers the hybrid VRF tests and their compile-fail case:
     # `pqhybridsign-abi` requests the `vrf` feature, and cargo unifies it onto
-    # `pqhybridsign` for the whole workspace. If that request is ever removed,
-    # a separate `-p pqhybridsign --features vrf` run must come back, here and
-    # in `test-release`.
+    # `pqhybridsign` for the whole workspace. Without that request the VRF
+    # tests compile to nothing and the run still passes, so the two `grep`
+    # lines require one integration test and one unit test of the feature.
+    # If either fails, bring back a separate `-p pqhybridsign --features vrf`
+    # run, here and in `test-release`.
     - cargo test --locked --workspace 2>&1 | tee target/junit/debug.log
+    - grep -F "test lattice_vectors_match_the_checked_in_files ... ok" target/junit/debug.log
+    - grep -F "test vrf::tests::a_proof_round_trips ... ok" target/junit/debug.log
     - |
       set -euo pipefail
       vectors=crates/pqhybridsign/tests/vectors
@@ -407,8 +411,11 @@ test-release:
     - mkdir -p target/junit
     # subtle uses debug_assert with secret-dependent branches, so release
     # mode exercises different code than the debug build above. The workspace
-    # run covers the `vrf` tests for the reason given in `test-debug`.
+    # run covers the `vrf` tests for the reason given in `test-debug`, and
+    # the two `grep` lines guard that in the same way.
     - cargo test --locked --workspace --release 2>&1 | tee target/junit/release.log
+    - grep -F "test lattice_vectors_match_the_checked_in_files ... ok" target/junit/release.log
+    - grep -F "test vrf::tests::a_proof_round_trips ... ok" target/junit/release.log
 
 # Full suite under each of the four profiles. Proves the tiering holds: a
 # test that generates a key under a 128s profile slows this job and is the
