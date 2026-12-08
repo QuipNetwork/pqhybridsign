@@ -725,6 +725,15 @@ mod tests {
     #[cfg(feature = "alloc")]
     pub struct FakePq;
 
+    // How many rotation signatures `FakePq` has made on this thread. A
+    // refused `sign_rotation` leaves a zeroed buffer whether or not the
+    // component signed first, so the buffer cannot show the order of the
+    // charge and the signature. The count can.
+    #[cfg(feature = "alloc")]
+    std::thread_local! {
+        static ROTATION_SIGNATURES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
     #[cfg(feature = "alloc")]
     impl PqStatefulScheme for FakePq {
         const NAME: &'static str = "fake";
@@ -819,6 +828,7 @@ mod tests {
             m_prime_rotation: &[u8],
             sig_out: &mut [u8],
         ) -> Result<usize> {
+            ROTATION_SIGNATURES.with(|count| count.set(count.get() + 1));
             sig_out[0] = sk.key ^ mix(payload, m_prime_rotation);
             Ok(1)
         }
@@ -1469,8 +1479,10 @@ mod tests {
     }
 
     /// A store that cannot record the charge must refuse the rotation
-    /// outright: neither half may be signed, because a rotation signature
-    /// whose charge a restart forgets is a rotation the budget never saw.
+    /// outright: the stateless component must not sign, because a rotation
+    /// signature whose charge a restart forgets is a rotation the budget
+    /// never saw. The signer's own call count shows that. The buffer cannot,
+    /// because a refused call zeroes it in either order.
     #[cfg(feature = "alloc")]
     #[test]
     fn a_budget_store_failure_refuses_the_rotation_and_signs_nothing() {
@@ -1478,6 +1490,7 @@ mod tests {
         let ctx = b"chain";
         let mut budget = MemoryStore::default();
         budget.fail = true;
+        ROTATION_SIGNATURES.with(|count| count.set(0));
 
         // Filled with a recognisable pattern first. A refused call zeroes
         // the whole buffer, so a fresh buffer of zeros would pass without
@@ -1488,9 +1501,14 @@ mod tests {
             Err(Error::BudgetStoreFailed)
         );
         assert_eq!(budget.consumed_for(sk_material(&sk)), None);
+        assert_eq!(
+            ROTATION_SIGNATURES.with(core::cell::Cell::get),
+            0,
+            "the component must not sign when the charge did not land"
+        );
         assert!(
             sig.iter().all(|byte| *byte == 0),
-            "no half may remain when the charge did not land"
+            "a refused call leaves a zeroed buffer"
         );
 
         // Once the store recovers, the same unit is still available.
@@ -1498,6 +1516,9 @@ mod tests {
         sign_rotation::<FakeH>(&sk, &mut budget, ctx, &payload_for(&pk), &mut sig)
             .expect("repaired");
         assert_eq!(budget.consumed_for(sk_material(&sk)), Some(1));
+        // The count moves when the component does sign, so the zero above
+        // is not a counter that never counts.
+        assert_eq!(ROTATION_SIGNATURES.with(core::cell::Cell::get), 1);
     }
 
     /// `sign_rotation` checks the key for itself and does not rely on import.

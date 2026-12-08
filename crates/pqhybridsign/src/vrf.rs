@@ -2219,22 +2219,145 @@ mod stateful_tests {
         assert_eq!(budget.total(), 2);
     }
 
+    type Shrincs = <SrSh as StatefulSuite>::Pq;
+
+    // How many stateless bindings `CountingShrincs` has signed on this
+    // thread.
+    std::thread_local! {
+        static BINDINGS_SIGNED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    /// The real SHRINCS component, with a count of its stateless signatures.
+    ///
+    /// A refused evaluation leaves a zeroed buffer whether or not the
+    /// binding was signed before the spend, so the buffer cannot show the
+    /// order. The signer's own call count can.
+    pub struct CountingShrincs;
+
+    impl PqStatefulScheme for CountingShrincs {
+        const NAME: &'static str = "counting";
+        const SEED_LEN: usize = Shrincs::SEED_LEN;
+        const PUBLIC_KEY_LEN: usize = Shrincs::PUBLIC_KEY_LEN;
+        const VERIFY_KEY_LEN: usize = Shrincs::VERIFY_KEY_LEN;
+        const SECRET_KEY_LEN: usize = Shrincs::SECRET_KEY_LEN;
+        const LEAF_CAPACITY_LIMIT: u32 = Shrincs::LEAF_CAPACITY_LIMIT;
+        const STATELESS_BUDGET: u64 = Shrincs::STATELESS_BUDGET;
+        const FIXED_STATEFUL_SIG_LEN: usize = Shrincs::FIXED_STATEFUL_SIG_LEN;
+        const STATELESS_SIG_LEN: usize = Shrincs::STATELESS_SIG_LEN;
+
+        type SecretKey = <Shrincs as PqStatefulScheme>::SecretKey;
+
+        fn keygen_from_seed(
+            seed: &[u8],
+            max_signatures: u32,
+            vk_out: &mut [u8],
+        ) -> Result<Self::SecretKey> {
+            Shrincs::keygen_from_seed(seed, max_signatures, vk_out)
+        }
+        fn leaf_capacity(sk: &Self::SecretKey) -> u32 {
+            Shrincs::leaf_capacity(sk)
+        }
+        fn next_leaf(sk: &Self::SecretKey) -> u32 {
+            Shrincs::next_leaf(sk)
+        }
+        fn verify_key_from_secret(sk: &Self::SecretKey, out: &mut [u8]) -> Result<()> {
+            Shrincs::verify_key_from_secret(sk, out)
+        }
+        fn export_secret_key(sk: &Self::SecretKey, out: &mut [u8]) -> Result<()> {
+            Shrincs::export_secret_key(sk, out)
+        }
+        fn import_secret_key(bytes: &[u8]) -> Result<Self::SecretKey> {
+            Shrincs::import_secret_key(bytes)
+        }
+        fn precheck(msg: &[u8]) -> bool {
+            Shrincs::precheck(msg)
+        }
+        fn max_stateful_sig_len(max_signatures: u32) -> usize {
+            Shrincs::max_stateful_sig_len(max_signatures)
+        }
+        fn max_signatures_from_vk(verify_key: &[u8]) -> Result<u32> {
+            Shrincs::max_signatures_from_vk(verify_key)
+        }
+        fn sign_stateful(
+            sk: &mut Self::SecretKey,
+            vk: &[u8],
+            msg: &[u8],
+            sig_out: &mut [u8],
+        ) -> Result<usize> {
+            Shrincs::sign_stateful(sk, vk, msg, sig_out)
+        }
+        fn sign_stateless(sk: &Self::SecretKey, msg: &[u8], sig_out: &mut [u8]) -> Result<usize> {
+            BINDINGS_SIGNED.with(|count| count.set(count.get() + 1));
+            Shrincs::sign_stateless(sk, msg, sig_out)
+        }
+        fn verify_stateful(vk: &[u8], msg: &[u8], sig: &[u8]) -> Choice {
+            Shrincs::verify_stateful(vk, msg, sig)
+        }
+        fn verify_stateless(vk: &[u8], msg: &[u8], sig: &[u8]) -> Choice {
+            Shrincs::verify_stateless(vk, msg, sig)
+        }
+        fn sign_stateless_rotation(
+            sk: &Self::SecretKey,
+            payload: &crate::rotation::RotationPayload,
+            m_prime_rotation: &[u8],
+            sig_out: &mut [u8],
+        ) -> Result<usize> {
+            Shrincs::sign_stateless_rotation(sk, payload, m_prime_rotation, sig_out)
+        }
+        fn verify_stateless_rotation(
+            vk: &[u8],
+            payload: &crate::rotation::RotationPayload,
+            m_prime_rotation: &[u8],
+            sig: &[u8],
+        ) -> Choice {
+            Shrincs::verify_stateless_rotation(vk, payload, m_prime_rotation, sig)
+        }
+        fn stateless_key_material(vk: &[u8]) -> Result<&[u8]> {
+            Shrincs::stateless_key_material(vk)
+        }
+    }
+
+    crate::hybrid_stateful_suite! {
+        /// SrSh, with the counting component in place of SHRINCS.
+        SrCounting,
+        classical = crate::classical::Sr25519 as "sr25519",
+        pq = CountingShrincs as "counting",
+        label = "hybrid-sr25519-counting-v1",
+        label_len = 27,
+        rotate_label = "hybrid-sr25519-counting-rotate-v1",
+        rotate_label_len = 34,
+    }
+
     #[test]
     fn a_store_that_cannot_record_the_spend_refuses_to_evaluate() {
-        let (sk, _) = sr_sh_key(3);
+        let (sk, _) = keygen::<SrCounting>(&[3; 32], 8).expect("keygen");
+        let sk = DedicatedVrfKey::adopt_unchecked(sk);
         let mut budget = MemoryBudget {
             fail: true,
             ..MemoryBudget::default()
         };
-        let mut proof = vec![0u8; proof_len_stateless::<SrSh>()];
+        let mut proof = vec![0xEEu8; proof_len_stateless::<SrCounting>()];
+        BINDINGS_SIGNED.with(|count| count.set(0));
         assert_eq!(
-            sign_stateless::<SrSh>(&sk, &mut budget, INPUT, &mut OsRng, &mut proof),
+            sign_stateless::<SrCounting>(&sk, &mut budget, INPUT, &mut OsRng, &mut proof),
             Err(Error::BudgetStoreFailed)
         );
-        assert!(
-            proof.iter().all(|b| *b == 0) || proof[SR_HEADER..].iter().all(|b| *b == 0),
-            "no binding may be released when the spend did not land"
+        assert_eq!(
+            BINDINGS_SIGNED.with(core::cell::Cell::get),
+            0,
+            "no binding may be signed when the spend did not land"
         );
+        assert!(
+            proof.iter().all(|b| *b == 0),
+            "a refused call leaves a zeroed buffer"
+        );
+
+        // The count moves when the component does sign, so the zero above
+        // is not a counter that never counts.
+        budget.fail = false;
+        sign_stateless::<SrCounting>(&sk, &mut budget, INPUT, &mut OsRng, &mut proof)
+            .expect("the repaired store evaluates");
+        assert_eq!(BINDINGS_SIGNED.with(core::cell::Cell::get), 1);
     }
 
     #[test]
