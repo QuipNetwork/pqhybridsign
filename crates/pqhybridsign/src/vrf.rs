@@ -562,7 +562,9 @@ pub fn verify<S: Suite>(pk: &[u8], input: &[u8], proof: &[u8]) -> bool
 where
     S::Classical: ClassicalVrf,
 {
-    if pk.len() != S::PUBLIC_KEY_LEN {
+    // The length is checked here as well as in `verify_bound`, so that a
+    // proof of the wrong length is refused before `input` is hashed.
+    if pk.len() != S::PUBLIC_KEY_LEN || proof.len() != proof_len::<S>() {
         return false;
     }
     verify_bound::<S>(pk, &bound_input_for_key(S::LABEL, pk, input), proof)
@@ -780,6 +782,14 @@ where
     S::Classical: ClassicalVrf,
 {
     if pk.len() != S::PUBLIC_KEY_LEN {
+        return false;
+    }
+    // Run the cut here as well as in `verify_delta_bound`, so that a
+    // malformed proof is refused before `input` is hashed.
+    let well_formed = proof
+        .get(PRE_OUTPUT_LEN..)
+        .is_some_and(|body| decode_delta_body::<S>(body).is_ok());
+    if !well_formed {
         return false;
     }
     verify_delta_bound::<S>(pk, &bound_input_for_key(S::LABEL, pk, input), proof)
@@ -1126,7 +1136,10 @@ mod stateless {
     where
         S::Classical: ClassicalVrf,
     {
-        if pk.len() != S::VERIFY_PUBLIC_KEY_LEN {
+        // The length is checked here as well as in `verify_stateless_bound`,
+        // so that a proof of the wrong length is refused before `input` is
+        // hashed.
+        if pk.len() != S::VERIFY_PUBLIC_KEY_LEN || proof.len() != proof_len_stateless::<S>() {
             return false;
         }
         verify_stateless_bound::<S>(pk, &bound_input_for_key(S::LABEL, pk, input), proof)
