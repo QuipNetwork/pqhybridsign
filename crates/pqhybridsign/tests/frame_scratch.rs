@@ -2,8 +2,9 @@
 //! `M'` in storage the caller provides, at lengths on both sides of the
 //! 512-byte buffer the library keeps on the stack.
 //!
-//! Every assertion holds with and without the `alloc` feature, so a build
-//! without an allocator and a build with one agree on each signature here.
+//! Every assertion on storage from the caller holds with and without the
+//! `alloc` feature, so a build without an allocator and a build with one agree
+//! on each signature here.
 //! The pinned digests make the signature bytes of the two builds comparable.
 #![allow(clippy::unwrap_used)]
 
@@ -38,6 +39,7 @@ fn check_frames(
     sign: impl Fn(&[u8], &mut [u8], Option<&mut [u8]>) -> Result<usize>,
     sign_hedged: impl Fn(&[u8], &mut [u8], Option<&mut [u8]>) -> Result<usize>,
     verify: impl Fn(&[u8], &[u8], Option<&mut [u8]>) -> Result<bool>,
+    verify_ctx: impl Fn(&[u8], &[u8], &[u8], Option<&mut [u8]>) -> Result<bool>,
 ) {
     let mut digest = Sha256::new();
     for needed in FRAME_LENS {
@@ -55,8 +57,10 @@ fn check_frames(
         let refused = sign(&msg, &mut sig, Some(&mut storage[..needed - 1]));
         assert_eq!(refused, Err(one_short));
         assert!(sig.iter().all(|&b| b == 0));
+        sig.fill(0xff);
         let refused = sign_hedged(&msg, &mut sig, Some(&mut storage[..needed - 1]));
         assert_eq!(refused, Err(one_short));
+        assert!(sig.iter().all(|&b| b == 0));
         assert!(storage.iter().all(|&b| b == 0xa5));
 
         // Exact storage signs, and the bytes that held `M'` are wiped.
@@ -76,6 +80,7 @@ fn check_frames(
         assert_eq!(storage[needed], 0xa5);
         // A malformed signature is rejected before the storage is looked at.
         assert_eq!(verify(&msg, &[], Some(&mut [])), Ok(false));
+        assert_eq!(verify_ctx(&msg, &[0; 256], wire, Some(&mut [])), Ok(false));
 
         // No storage from the caller: the built-in buffer, or the heap.
         let mut unaided = vec![0; signature_len];
@@ -121,6 +126,7 @@ fn fixed<S: Suite>(expected_digest: &str) {
                 .map(|()| S::SIGNATURE_LEN)
         },
         |msg, sig, storage| composite::verify_with_scratch::<S>(&pk, msg, CTX, sig, storage),
+        |msg, ctx, sig, storage| composite::verify_with_scratch::<S>(&pk, msg, ctx, sig, storage),
     );
 }
 
@@ -142,6 +148,9 @@ fn delta<S: DeltaSuite>(expected_digest: &str) {
             composite_delta::sign_with_scratch::<S>(&key, msg, CTX, &mut OsRng, out, storage)
         },
         |msg, sig, storage| composite_delta::verify_with_scratch::<S>(&pk, msg, CTX, sig, storage),
+        |msg, ctx, sig, storage| {
+            composite_delta::verify_with_scratch::<S>(&pk, msg, ctx, sig, storage)
+        },
     );
 }
 

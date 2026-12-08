@@ -179,7 +179,9 @@ pub fn signing_key_from_secret<'a, S: DeltaSuite>(
 /// # Errors
 ///
 /// [`Error::OutputBufferTooSmall`] when `sig_out` is smaller than the
-/// encoding needs. [`Error::DeltaLengthOutOfRange`] when the post-quantum
+/// encoding needs, or, without the `alloc` feature, when `M'` is longer
+/// than the 512-byte stack buffer; [`sign_with_scratch`] takes storage for
+/// a longer one. [`Error::DeltaLengthOutOfRange`] when the post-quantum
 /// component's actual signature length does not fit
 /// `S::MIN_PQ_SIG_LEN..=S::MIN_PQ_SIG_LEN + 255`.
 /// [`Error::ComponentFailure`] when a component rejects its key.

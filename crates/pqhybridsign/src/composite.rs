@@ -379,6 +379,18 @@ pub fn verify<S: Suite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
     verify_with_scratch::<S>(pk, msg, ctx, sig, None).unwrap_or(false)
 }
 
+/// A build without `alloc` has no boolean verifier.
+///
+/// ```compile_fail
+/// let _ = pqhybridsign::composite::verify::<pqhybridsign::EdMl44>;
+/// ```
+///
+/// ```compile_fail
+/// let _ = pqhybridsign::composite_delta::verify::<pqhybridsign::EdFn512>;
+/// ```
+#[cfg(all(doctest, not(feature = "alloc")))]
+struct BooleanVerifyNeedsAlloc;
+
 /// Composite verification, with `M'` built in storage the caller chooses.
 ///
 /// `Some(scratch)` builds `M'` in `scratch`, and never on the stack or the
@@ -398,6 +410,10 @@ pub fn verify<S: Suite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
 /// `needed` is the length of `M'`, and `scratch` is untouched. The signature
 /// is then not checked, so the error is not a rejection. Call again with
 /// `needed` bytes. No other error is returned.
+///
+/// Read the `bool`, not only the `Result`: `Ok(false)` is a rejection, and
+/// an `Err` turned into `false` is the build-dependent answer this function
+/// exists to prevent.
 pub fn verify_with_scratch<S: Suite>(
     pk: &[u8],
     msg: &[u8],
