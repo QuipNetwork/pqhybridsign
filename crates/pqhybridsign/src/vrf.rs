@@ -1360,9 +1360,10 @@ mod tests {
         assert_eq!(out.bytes, reference.make_bytes::<[u8; 32]>(OUT_CTX));
         assert_eq!(out.calls, 1);
 
-        // The allocator maps zeroed pages on first write, and a refused
-        // destination is never written, so this takes no physical memory.
-        #[cfg(target_pointer_width = "64")]
+        // A refused destination is never written, so the allocator's zero
+        // pages are never touched and the 4 GiB costs address space only.
+        // That holds on 64-bit Linux.
+        #[cfg(all(target_pointer_width = "64", target_os = "linux", not(miri)))]
         {
             struct Oversized(Vec<u8>);
             impl Default for Oversized {

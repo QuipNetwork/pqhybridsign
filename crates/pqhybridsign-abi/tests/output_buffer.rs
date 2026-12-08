@@ -2,11 +2,17 @@
 //! After any error from a signing or proving call, the caller's output
 //! buffer holds zeros.
 //!
-//! Every error here is one this crate raises before the core library is
-//! reached, or on a path where the core never sees the buffer. The core has
-//! its own tests for the errors it raises itself.
+//! Every error here but the oversized message is one this crate raises
+//! before the core library is reached, or on a path where the core never
+//! sees the buffer. The core has its own tests for the errors it raises
+//! itself.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use pqhybridsign::{
+    shrincs::SrSh,
+    stateful::{StatefulHybridSignatureScheme, StatefulSignError},
+    stateful_composite::SecretKey,
+};
 use pqhybridsign_abi::{
     self as abi, AbiError, BudgetKey, KeyIdentity, LeafJournal, StatelessBudgetStore, Suite,
 };
@@ -193,4 +199,61 @@ fn a_refused_stateful_call_leaves_a_zeroed_buffer_and_spends_nothing() {
     }));
     assert!(unwound.is_err(), "the store must panic");
     assert_zeroed(&out, "sign_stateless, panicking store");
+}
+
+/// sr25519 frames each transcript field with a 32-bit length, so SrSh cannot
+/// sign a message past `u32::MAX` bytes. The stateless path spends its
+/// budget before the classical half signs, so the refusal has to come first
+/// or the unit is lost with no signature to show for it.
+// The message is never read, so the allocator's zero pages are never
+// touched and the 4 GiB costs address space only. That holds on 64-bit Linux.
+#[cfg(all(target_pointer_width = "64", target_os = "linux", not(miri)))]
+#[test]
+fn an_oversized_message_is_refused_before_a_leaf_or_a_budget_unit_is_spent() {
+    let suite = Suite::SrSh;
+    let mut secret = vec![0; abi::secret_key_len(suite)];
+    let mut public = vec![0; abi::public_key_len(suite)];
+    abi::keygen_stateful_from_seed(suite, &[7; 32], 4, &mut secret, &mut public).unwrap();
+    let signature_len = abi::signature_len(suite);
+    let message = vec![0; u32::MAX as usize + 1];
+
+    let mut journal = MemoryJournal::default();
+    abi::adopt_key(&mut journal, abi::key_identity(suite, &public).unwrap()).unwrap();
+    let mut secret_out = vec![0; secret.len()];
+    let mut out = stale_buffer(signature_len);
+    assert_eq!(
+        abi::sign_stateful(
+            suite,
+            &secret,
+            &mut journal,
+            &message,
+            b"",
+            &mut secret_out,
+            &mut out
+        ),
+        Err(AbiError::BadLength)
+    );
+    assert_zeroed(&out, "sign_stateful, oversized message");
+    assert_eq!(journal.next, 0, "a leaf was committed");
+
+    let mut budget = MemoryBudget::new();
+    let mut out = stale_buffer(signature_len);
+    assert_eq!(
+        abi::sign_stateless(suite, &secret, &mut budget, &message, b"", &mut out),
+        Err(AbiError::BadLength)
+    );
+    assert_zeroed(&out, "sign_stateless, oversized message");
+    assert_eq!(budget.total(), 0, "a budget unit was spent");
+
+    // `BadLength` is what the core's own variant becomes at this boundary.
+    let mut key = SecretKey::<SrSh>::import(&secret).unwrap();
+    assert_eq!(
+        SrSh::sign_stateful(&mut key, &mut journal, &message, b"").unwrap_err(),
+        StatefulSignError::TranscriptTooLong
+    );
+    assert_eq!(
+        SrSh::sign_stateless(&key, &mut budget, &message, b"").unwrap_err(),
+        StatefulSignError::TranscriptTooLong
+    );
+    assert_eq!((journal.next, budget.total()), (0, 0));
 }
