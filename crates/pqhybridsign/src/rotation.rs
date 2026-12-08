@@ -176,10 +176,12 @@ impl RotationPayload {
 /// # Errors
 ///
 /// [`Error::ContextTooLong`] if `ctx` exceeds 255 bytes.
+/// [`Error::TranscriptTooLong`] if the frame is longer than the classical
+/// component accepts, which no suite in this crate can reach.
 pub fn m_prime_rotation_len<S: StatefulSuite>(ctx: &[u8]) -> Result<usize> {
-    // Only the length of the (fixed-width) payload matters here, so a
-    // zeroed placeholder stands in rather than requiring a real payload.
-    message::m_prime_len(S::ROTATE_LABEL, ctx, &[0u8; ROTATION_PAYLOAD_LEN])
+    // The signer sizes its frame here before it charges the budget, so a
+    // frame the classical component would refuse costs no unit.
+    message::m_prime_len_for::<S::Classical>(S::ROTATE_LABEL, ctx, ROTATION_PAYLOAD_LEN)
 }
 
 /// Write `M'_rotation = Prefix(0x02) || S::ROTATE_LABEL || C || len(ctx) ||

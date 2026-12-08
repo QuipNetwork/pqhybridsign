@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use crate::secret_sha512::SecretSha512;
 use crate::{
-    component::ClassicalScheme,
+    component::{check_transcript_len, ClassicalScheme},
     error::{Error, Result},
     seeded_rng::SeededRng,
 };
@@ -75,7 +75,7 @@ impl ClassicalScheme for Sr25519 {
         rng: &mut impl rand_core::CryptoRngCore,
         sig_out: &mut [u8],
     ) -> Result<()> {
-        Self::check_transcript_len(label.len().max(msg.len()))?;
+        check_transcript_len::<Self>(label.len().max(msg.len()))?;
         check_len(sk, Self::SECRET_KEY_LEN)?;
         check_len(sig_out, Self::SIGNATURE_LEN)?;
         let mut seed = Zeroizing::new([0u8; 32]);
@@ -91,14 +91,14 @@ impl ClassicalScheme for Sr25519 {
         label: &'static [u8],
         sig_out: &mut [u8],
     ) -> Result<()> {
-        Self::check_transcript_len(label.len().max(msg.len()))?;
+        check_transcript_len::<Self>(label.len().max(msg.len()))?;
         check_len(sk, Self::SECRET_KEY_LEN)?;
         let seed = nonce_seed(sk, nonce, msg);
         sign_with_rng(sk, msg, label, &mut SeededRng::new(*seed), sig_out)
     }
 
     fn verify(pk: &[u8], msg: &[u8], label: &'static [u8], sig: &[u8]) -> Choice {
-        if Self::check_transcript_len(label.len().max(msg.len())).is_err() {
+        if check_transcript_len::<Self>(label.len().max(msg.len())).is_err() {
             return Choice::from(0u8);
         }
         let Ok(public) = parse_public_key(pk) else {
@@ -212,7 +212,7 @@ mod vrf_impl {
     use super::{
         check_len, nonce_seed_in, parse_public_key, SeededRng, Sr25519, {Error, Result},
     };
-    use crate::component::ClassicalScheme;
+    use crate::component::{check_transcript_len, ClassicalScheme};
     use crate::vrf::{ClassicalVrf, PRE_OUTPUT_LEN};
     use merlin::Transcript;
     use schnorrkel::context::attach_rng;
@@ -246,7 +246,7 @@ mod vrf_impl {
             pre_output_out: &mut [u8],
             proof_out: &mut [u8],
         ) -> Result<()> {
-            Self::check_transcript_len(label.len().max(input.len()))?;
+            check_transcript_len::<Self>(label.len().max(input.len()))?;
             check_len(sk, Self::SECRET_KEY_LEN)?;
             check_len(pre_output_out, PRE_OUTPUT_LEN)?;
             check_len(proof_out, Self::PROOF_LEN)?;
@@ -270,7 +270,7 @@ mod vrf_impl {
             pre_output_out: &mut [u8],
             proof_out: &mut [u8],
         ) -> Result<()> {
-            Self::check_transcript_len(label.len().max(input.len()))?;
+            check_transcript_len::<Self>(label.len().max(input.len()))?;
             check_len(sk, Self::SECRET_KEY_LEN)?;
             let seed = nonce_seed_in(VRF_NONCE_SEED_DOMAIN, sk, label, input);
             evaluate_with_rng(
@@ -290,7 +290,7 @@ mod vrf_impl {
             pre_output: &[u8],
             proof: &[u8],
         ) -> Choice {
-            if Self::check_transcript_len(label.len().max(input.len())).is_err() {
+            if check_transcript_len::<Self>(label.len().max(input.len())).is_err() {
                 return Choice::from(0u8);
             }
             let Ok(public) = parse_public_key(pk) else {
@@ -317,7 +317,7 @@ mod vrf_impl {
             pre_output: &[u8],
             context: &[u8],
         ) -> Result<B> {
-            Self::check_transcript_len(label.len().max(input.len()).max(context.len()))?;
+            check_transcript_len::<Self>(label.len().max(input.len()).max(context.len()))?;
             let public = parse_public_key(pk)?;
             let pre_out = VRFPreOut::from_bytes(pre_output).map_err(|_| Error::ComponentFailure)?;
             let ctx = signing_context(label);
@@ -330,7 +330,7 @@ mod vrf_impl {
             // one call says nothing about the next.
             let mut output = B::default();
             let bytes = output.as_mut();
-            Self::check_transcript_len(bytes.len())?;
+            check_transcript_len::<Self>(bytes.len())?;
             let mut transcript = Transcript::new(b"VRFResult");
             transcript.append_message(b"", context);
             inout.commit(&mut transcript);

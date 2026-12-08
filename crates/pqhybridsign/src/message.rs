@@ -15,7 +15,7 @@
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
-use crate::component::ClassicalScheme;
+use crate::component::{check_transcript_len, ClassicalScheme};
 use crate::error::{Error, Result};
 use sha2::{Digest, Sha256};
 
@@ -68,7 +68,7 @@ pub(crate) fn m_prime_len_for<C: ClassicalScheme>(
     msg_len: usize,
 ) -> Result<usize> {
     let len = frame_len(label.len(), ctx.len(), msg_len)?;
-    C::check_transcript_len(len)?;
+    check_transcript_len::<C>(len)?;
     Ok(len)
 }
 

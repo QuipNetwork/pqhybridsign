@@ -6,6 +6,18 @@ use crate::error::Result;
 use crate::rotation::RotationPayload;
 use subtle::Choice;
 
+/// Refuse a field longer than `C::MAX_TRANSCRIPT_FIELD_LEN`.
+///
+/// A free function and not a trait method, so that an implementor sets the
+/// limit and cannot replace the comparison.
+pub(crate) fn check_transcript_len<C: ClassicalScheme>(len: usize) -> Result<()> {
+    if len > C::MAX_TRANSCRIPT_FIELD_LEN {
+        Err(crate::error::Error::TranscriptTooLong)
+    } else {
+        Ok(())
+    }
+}
+
 /// A classical signature component, for example ed25519 or sr25519.
 ///
 /// Corresponds to the DH functions abstraction in the Noise Protocol
@@ -18,16 +30,6 @@ pub trait ClassicalScheme {
     /// before it builds one. A component whose transcript encoding has a
     /// length ceiling lowers this value, as sr25519 does.
     const MAX_TRANSCRIPT_FIELD_LEN: usize = usize::MAX;
-
-    /// Refuse a field longer than [`Self::MAX_TRANSCRIPT_FIELD_LEN`] with
-    /// [`Error::TranscriptTooLong`](crate::error::Error::TranscriptTooLong).
-    fn check_transcript_len(len: usize) -> Result<()> {
-        if len > Self::MAX_TRANSCRIPT_FIELD_LEN {
-            Err(crate::error::Error::TranscriptTooLong)
-        } else {
-            Ok(())
-        }
-    }
 
     /// Name token used to compose the suite label, for example `"ed25519"`.
     const NAME: &'static str;
