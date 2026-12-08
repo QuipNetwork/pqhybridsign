@@ -911,6 +911,13 @@ static void call_vrf_prove_stateless(void) {
                                     sizeof(g_public.sig), &g_public.sig_len);
 }
 
+/* The proof is the one a prepare step left in g_public.sig. */
+static void call_vrf_make_bytes(void) {
+    g_rc = pqhs_vrf_make_bytes(g_call.suite, g_public.pk, g_call.pk_len, MESSAGE, sizeof(MESSAGE),
+                               g_public.sig, g_public.sig_len, CONTEXT, sizeof(CONTEXT),
+                               g_secret.out, PQHS_VRF_OUTPUT_LEN);
+}
+
 static void call_vrf_key_free(void) {
     pqhs_vrf_key_free(g_vrf_key);
     g_vrf_key = NULL;
@@ -1106,6 +1113,33 @@ static void prepare_vrf_key(void) {
     must(call_vrf_key_derive, "vrf key derive");
 }
 
+/* A proof to derive output bytes from. A caller may use those bytes as a
+ * secret, so the output is a needle. The verifier takes no secret key, and
+ * the key that made the proof is wiped or freed first. */
+static void make_vrf_output(bool held) {
+    if (g_call.suite >= 5) {
+        prepare_vrf_key();
+        must(call_vrf_prove_stateless, "vrf prove stateless");
+        must(call_vrf_key_free, "vrf key free");
+    } else {
+        fill_random(g_secret.seed, PQHS_ROOT_SEED_LEN);
+        must(call_keygen, "keygen");
+        must(call_vrf_prove_deterministic, "vrf prove");
+        explicit_bzero(g_secret.seed, sizeof(g_secret.seed));
+        explicit_bzero(g_secret.sk, sizeof(g_secret.sk));
+    }
+    learn_output(call_vrf_make_bytes, "vrf-output", PQHS_VRF_OUTPUT_LEN, held);
+}
+
+static void prepare_vrf_output(void) { make_vrf_output(true); }
+
+/* The last proof byte is changed, so the proof does not verify and the
+ * caller's buffer ends with zeros in it. */
+static void prepare_vrf_output_bad_proof(void) {
+    make_vrf_output(false);
+    g_public.sig[g_public.sig_len - 1] ^= 1;
+}
+
 static void prepare_bip39_root(void) {
     load_phrase();
     learn_output(call_bip39_root, "bip39-root-seed", PQHS_BIP39_ROOT_SEED_LEN, true);
@@ -1216,6 +1250,8 @@ static const struct operation OPERATIONS[] = {
     STATEFUL("vrf-key-derive", prepare_root_seed, call_vrf_key_derive, PQHS_OK),
     STATEFUL("vrf-prove-stateless", prepare_vrf_key, call_vrf_prove_stateless, PQHS_OK),
     STATEFUL("vrf-key-free", prepare_vrf_key, call_vrf_key_free, PQHS_OK),
+    LATTICE("vrf-make-bytes", prepare_vrf_output, call_vrf_make_bytes),
+    STATEFUL("vrf-make-bytes", prepare_vrf_output, call_vrf_make_bytes, PQHS_OK),
     {"bip39-root-seed", 0, prepare_bip39_root, call_bip39_root, PQHS_OK},
     {"pq-seed", 1, prepare_pq_seed, call_pq_seed, PQHS_OK},
     {"ed25519-bip44-seed", 0, prepare_bip44_seed, call_bip44_seed, PQHS_OK},
@@ -1236,6 +1272,10 @@ static const struct operation OPERATIONS[] = {
      PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL},
     {"error/vrf-prove-bad-key/ED-FN-512", 2, prepare_bad_key, call_vrf_prove,
      PQHS_ERR_COMPONENT_FAILURE},
+    {"error/vrf-make-bytes-bad-proof/ED-ML-44", 1, prepare_vrf_output_bad_proof,
+     call_vrf_make_bytes, PQHS_ERR_INVALID_PROOF},
+    {"error/vrf-make-bytes-bad-proof/SR-FN-512", 4, prepare_vrf_output_bad_proof,
+     call_vrf_make_bytes, PQHS_ERR_INVALID_PROOF},
     STATEFUL("error/sign-stateful-journal-fails", prepare_journal_fails, call_sign_stateful,
              PQHS_ERR_JOURNAL_FAILED),
     STATEFUL("error/sign-stateless-budget-fails", prepare_budget_fails, call_sign_stateless,
