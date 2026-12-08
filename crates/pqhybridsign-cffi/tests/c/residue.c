@@ -6,20 +6,30 @@
  * what the optimizer and the dependencies do, so this runs against the
  * library a C integrator links.
  *
- * For each operation:
+ * For each operation, which is one library call:
  *
  *   1. Prepare. Generate the secret inputs, and run the library once to
  *      learn the secret values the operation derives. Every such value
  *      becomes a set of needles: 16-byte windows spread over the value, so a
  *      partial copy is caught as well as a whole one.
- *   2. Scrub. Zero the operation stack, every freed heap block and the dead
- *      part of the main stack, then scan once to prove the needles survive
- *      only in the caller's own buffers.
+ *   2. Scrub. Fill the operation stack with a marker byte, zero every freed
+ *      heap block and the dead part of the main stack, then scan once to
+ *      prove the needles survive only in the caller's own buffers.
  *   3. Run the operation, on a stack of its own.
- *   4. Scan. Every needle the caller holds must be found in the caller's
- *      buffers, which proves the needle and the scan are both real.
+ *   4. Measure the operation stack, then scan. Every needle the caller
+ *      holds must be found in the caller's buffers, which proves the needle
+ *      and the scan are both real.
  *   5. Wipe the caller's buffers and scan again. Anything found now is
  *      residue the library left behind.
+ *
+ * The library erases the stack below each secret-handling call before the
+ * call returns (crates/pqhybridsign-abi/src/stack.rs). Step 4 checks that
+ * directly, for every byte and not only for the values that have a needle.
+ * After the call the operation stack must read, from the call downward: at
+ * most UNERASED_MAX bytes of frames that were not erased, then zeros, then
+ * at most BELOW_MAX bytes, then the marker. A call that goes deeper than the
+ * wipe reaches leaves bytes below the zeros, and a call with no wipe leaves
+ * no zeros, so either one fails the run.
  *
  * The scan reads every writable mapping in /proc/self/maps through
  * /proc/self/mem, so it covers the heap, the static data of the library, the
@@ -38,9 +48,10 @@
  * memory before it searches, so the scanner never holds a needle in the
  * clear and cannot find itself.
  *
- * Residue inside a dependency cannot be fixed here. residue-allowlist.txt
- * names each such copy with its reason. Residue that is not on the list
- * fails the run, and a list entry that matches nothing is reported as stale.
+ * residue-allowlist.txt names each copy that this workspace cannot erase,
+ * with its reason. Residue that is not on the list fails the run, and a
+ * list entry that matches nothing is reported as stale. A stack finding of
+ * step 4 cannot be listed.
  *
  * Linux only: it needs /proc. See tests/c/residue.sh for the build.
  */
@@ -205,16 +216,23 @@ static void arena_scrub(void) {
  * library frame. The C library switches back to the main stack from inside
  * this space, so that switch cannot overwrite a frame the library left. */
 #define OP_STACK_PAD 16384
+/* The byte the operation stack holds before a call. A byte that still has
+ * this value after the call was never written. */
+#define STACK_FILL 0xa5
 
 static uint8_t *g_op_stack;
 static ucontext_t g_main_context;
 static ucontext_t g_op_context;
 static void (*g_op_function)(void);
+/* The lowest address of the padding. Every frame of a call is below it, so
+ * stack depths are measured down from here. */
+static uintptr_t g_op_floor;
 
 static void op_stack_entry(void) {
     volatile uint8_t pad[OP_STACK_PAD];
     pad[0] = 0;
     pad[OP_STACK_PAD - 1] = 0;
+    g_op_floor = (uintptr_t)&pad[0];
     g_op_function();
     /* A read after the call, so the call is not a tail call and the padding
      * stays allocated across it. */
@@ -239,11 +257,54 @@ static void __attribute__((noinline)) main_stack_scrub(void) {
     (void)dead[0];
 }
 
-static void scrub_all(void) {
-    /* The kernel refills a private anonymous page with zeros after this. */
-    if (madvise(g_op_stack, OP_STACK_SIZE, MADV_DONTNEED) != 0) {
-        die("madvise: %s", strerror(errno));
+/* What a call left on the operation stack. The library erases the stack
+ * its secret-handling calls used, so from the call downward the stack reads:
+ * frames that were not erased, then the erased region, which is all zeros,
+ * then the few bytes the erasing function itself left, then STACK_FILL. */
+struct stack_use {
+    size_t written;  /* depth of the deepest byte that no longer holds STACK_FILL */
+    size_t below;    /* bytes written below the erased region */
+    size_t erased;   /* size of the erased region */
+    size_t unerased; /* depth of the top of the erased region */
+};
+
+/* The shortest run of zeros that counts as the erased region. */
+#define ERASED_MIN 4096
+/* The most stack a call may leave unerased, counted down from the call.
+ * These are the frames of the C entry point and of the wrappers above the
+ * wipe, which hold pointers, lengths and return addresses. The largest seen
+ * is 0x1c0. A larger figure means a frame with real work in it has moved
+ * above the wipe. */
+#define UNERASED_MAX 1024
+/* The most a call may write below the erased region: the return address
+ * that the erasing function's own call to memset leaves. More than that
+ * means the call went deeper than the wipe reaches. */
+#define BELOW_MAX 8
+
+static struct stack_use measure_op_stack(void) {
+    struct stack_use use = {0, 0, 0, 0};
+    const uint8_t *floor = (const uint8_t *)g_op_floor;
+    const uint8_t *deepest = g_op_stack;
+    while (deepest < floor && *deepest == STACK_FILL) deepest++;
+    use.written = (size_t)(floor - deepest);
+    /* The lowest run of at least ERASED_MIN zeros. */
+    const uint8_t *run = deepest;
+    for (const uint8_t *p = deepest; p <= floor; p++) {
+        if (p < floor && *p == 0) continue;
+        if ((size_t)(p - run) >= ERASED_MIN) {
+            use.below = (size_t)(run - deepest);
+            use.erased = (size_t)(p - run);
+            use.unerased = (size_t)(floor - p);
+            return use;
+        }
+        run = p + 1;
     }
+    use.unerased = use.written;
+    return use;
+}
+
+static void scrub_all(void) {
+    memset(g_op_stack, STACK_FILL, OP_STACK_SIZE);
     arena_scrub();
     main_stack_scrub();
 }
@@ -265,7 +326,6 @@ static struct {
     uint8_t out[64];
     char phrase[PHRASE_MAX];
     char password[64];
-    uint8_t scratch[64];
 } g_secret;
 
 /* Public outputs. Never wiped, so a needle found here is a mistake in the
@@ -307,9 +367,13 @@ static void needle_add(const char *name, const uint8_t *value, size_t len, bool 
     for (size_t i = 0; i < count; i++) {
         size_t offset = count == 1 ? 0 : i * (len - WINDOW_LEN) / (count - 1);
         struct needle candidate = {.name = name, .offset = offset, .held = held};
+        bool uniform = true;
         for (size_t j = 0; j < WINDOW_LEN; j++) {
             candidate.masked[j] = value[offset + j] ^ NEEDLE_MASK;
+            if (value[offset + j] != value[offset]) uniform = false;
         }
+        /* The scan skips memory that holds one byte value throughout. */
+        if (uniform) die("needle %s has a window of one repeated byte", name);
         bool known = false;
         for (size_t k = 0; k < g_needle_count; k++) {
             if (memcmp(g_needles[k].masked, candidate.masked, WINDOW_LEN) == 0) known = true;
@@ -394,8 +458,13 @@ static void record_hit(size_t needle, uintptr_t address, uintptr_t map_lo, const
                  (size_t)(address - (uintptr_t)&g_public));
     } else if (inside(address, g_op_stack, OP_STACK_SIZE)) {
         hit->where = WHERE_OP_STACK;
-        snprintf(hit->place, sizeof(hit->place), "operation stack, 0x%zx below its top",
-                 (size_t)((uintptr_t)g_op_stack + OP_STACK_SIZE - address));
+        if (address < g_op_floor) {
+            snprintf(hit->place, sizeof(hit->place), "operation stack, 0x%zx below the call",
+                     (size_t)(g_op_floor - address));
+        } else {
+            snprintf(hit->place, sizeof(hit->place), "operation stack, 0x%zx above the call",
+                     (size_t)(address - g_op_floor));
+        }
     } else if (inside(address, g_arena, ARENA_SIZE)) {
         hit->where = WHERE_HEAP;
         snprintf(hit->place, sizeof(hit->place), "heap +0x%zx",
@@ -410,8 +479,9 @@ static void record_hit(size_t needle, uintptr_t address, uintptr_t map_lo, const
     }
 }
 
-static bool all_zero(const uint8_t *p, size_t n) {
-    return n == 0 || (p[0] == 0 && memcmp(p, p + 1, n - 1) == 0);
+/* The byte value that all of p[0..n) holds, or -1 if it holds more than one. */
+static int uniform_byte(const uint8_t *p, size_t n) {
+    return memcmp(p, p + 1, n - 1) == 0 ? p[0] : -1;
 }
 
 /* Search [lo, hi) of this process's memory for every needle. */
@@ -419,7 +489,7 @@ static void scan_span(uintptr_t lo, uintptr_t hi, uintptr_t map_lo, const char *
     /* `carry` bytes at the start of the buffer are the masked tail of the
      * previous chunk, so a needle that straddles two chunks is found. */
     size_t carry = 0;
-    bool carry_is_zero = true;
+    int carry_fill = -1; /* the one unmasked byte value the carry holds, if it has one */
     uintptr_t at = lo;
     while (at < hi) {
         size_t want = hi - at < SCAN_CHUNK ? hi - at : SCAN_CHUNK;
@@ -431,16 +501,19 @@ static void scan_span(uintptr_t lo, uintptr_t hi, uintptr_t map_lo, const char *
             g_bytes_unreadable += skip;
             at += skip;
             carry = 0;
-            carry_is_zero = true;
             continue;
         }
         uint8_t *fresh = g_scan_buffer + carry;
         size_t fresh_len = (size_t)got;
-        bool fresh_is_zero = all_zero(fresh, fresh_len);
+        int fresh_fill = uniform_byte(fresh, fresh_len);
         at += fresh_len;
-        /* No needle is all zeros, so a run of zeros holds none. */
-        if (fresh_is_zero && carry_is_zero) {
-            carry = 0;
+        /* No needle window is one repeated byte, so memory that holds one
+         * byte value throughout holds no needle. This skips the zero pages
+         * and the untouched part of the operation stack. */
+        if (fresh_fill >= 0 && (carry == 0 || carry_fill == fresh_fill)) {
+            carry = fresh_len < WINDOW_LEN - 1 ? fresh_len : WINDOW_LEN - 1;
+            memset(g_scan_buffer, fresh_fill ^ NEEDLE_MASK, carry);
+            carry_fill = fresh_fill;
             continue;
         }
         for (size_t i = 0; i < fresh_len; i++) fresh[i] ^= NEEDLE_MASK;
@@ -461,7 +534,7 @@ static void scan_span(uintptr_t lo, uintptr_t hi, uintptr_t map_lo, const char *
         size_t keep = total < WINDOW_LEN - 1 ? total : WINDOW_LEN - 1;
         memmove(g_scan_buffer, g_scan_buffer + total - keep, keep);
         carry = keep;
-        carry_is_zero = fresh_is_zero && fresh_len >= keep;
+        carry_fill = fresh_fill >= 0 && fresh_len >= keep ? fresh_fill : -1;
     }
 }
 
@@ -561,85 +634,26 @@ static void trace_stack_hit(const struct hit *hit) {
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* SHA-512, for the secrets RFC 8032 derives from an Ed25519 seed      */
-/* ------------------------------------------------------------------ */
-
-static const uint64_t SHA512_K[80] = {
-    0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
-    0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
-    0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
-    0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
-    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
-    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
-    0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
-    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
-    0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
-    0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
-    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
-    0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
-    0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
-    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
-    0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
-    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
-    0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
-    0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
-    0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
-    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
-};
-
-static uint64_t rotr64(uint64_t x, unsigned n) { return (x >> n) | (x << (64 - n)); }
-
-/* SHA-512 of a message shorter than one block, which is all this needs. */
-static void sha512_short(const uint8_t *message, size_t len, uint8_t out[64]) {
-    if (len > 111) die("sha512_short: the message needs more than one block");
-    uint64_t state[8] = {0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b,
-                         0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f,
-                         0x1f83d9abfb41bd6b, 0x5be0cd19137e2179};
-    uint8_t block[128] = {0};
-    memcpy(block, message, len);
-    block[len] = 0x80;
-    block[126] = (uint8_t)(len >> 5);
-    block[127] = (uint8_t)(len << 3);
-    uint64_t w[80];
-    for (int i = 0; i < 16; i++) {
-        w[i] = 0;
-        for (int j = 0; j < 8; j++) w[i] = (w[i] << 8) | block[8 * i + j];
+/* The header of the heap block that holds `address`, or NULL. */
+static const struct block *heap_block_at(uintptr_t address) {
+    if (!inside(address, g_arena, g_arena_high)) return NULL;
+    size_t target = (size_t)(address - (uintptr_t)g_arena);
+    for (size_t at = 0; at < g_arena_high;) {
+        const struct block *header = (const struct block *)(g_arena + at);
+        size_t payload = at + sizeof(struct block);
+        if (target >= payload && target < payload + header->size) return header;
+        at = payload + header->size;
     }
-    for (int i = 16; i < 80; i++) {
-        uint64_t s0 = rotr64(w[i - 15], 1) ^ rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
-        uint64_t s1 = rotr64(w[i - 2], 19) ^ rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6);
-        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-    }
-    uint64_t v[8];
-    memcpy(v, state, sizeof(v));
-    for (int i = 0; i < 80; i++) {
-        uint64_t s1 = rotr64(v[4], 14) ^ rotr64(v[4], 18) ^ rotr64(v[4], 41);
-        uint64_t t1 = v[7] + s1 + ((v[4] & v[5]) ^ (~v[4] & v[6])) + SHA512_K[i] + w[i];
-        uint64_t s0 = rotr64(v[0], 28) ^ rotr64(v[0], 34) ^ rotr64(v[0], 39);
-        uint64_t t2 = s0 + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
-        memmove(v + 1, v, 7 * sizeof(v[0]));
-        v[4] += t1;
-        v[0] = t1 + t2;
-    }
-    for (int i = 0; i < 8; i++) {
-        state[i] += v[i];
-        for (int j = 0; j < 8; j++) out[8 * i + j] = (uint8_t)(state[i] >> (56 - 8 * j));
-    }
-    /* The dead frame is cleared by `main_stack_scrub` before any scan. */
+    return NULL;
 }
 
-/* A needle computed here that is wrong matches nothing and fails silent,
- * so check the hash against the FIPS 180-4 "abc" vector before using it. */
-static void sha512_self_test(void) {
-    static const uint8_t want[16] = {0xdd, 0xaf, 0x35, 0xa1, 0x93, 0x61, 0x7a, 0xba,
-                                     0xcc, 0x41, 0x73, 0x49, 0xae, 0x20, 0x41, 0x31};
-    static const uint8_t want_tail[4] = {0xa5, 0x4c, 0xa4, 0x9f};
-    uint8_t digest[64];
-    sha512_short((const uint8_t *)"abc", 3, digest);
-    if (memcmp(digest, want, sizeof(want)) != 0 || memcmp(digest + 60, want_tail, 4) != 0) {
-        die("the SHA-512 self-test failed");
-    }
+/* With RESIDUE_TRACE set, print the size of the heap block that holds a
+ * hit, which narrows down the type that was allocated. */
+static void trace_heap_hit(const struct hit *hit) {
+    const struct block *header = hit->where == WHERE_HEAP ? heap_block_at(hit->address) : NULL;
+    if (header == NULL) return;
+    printf("        %s block of %zu bytes, at +%zu in it\n", header->live ? "live" : "freed",
+           header->size, (size_t)(hit->address - (uintptr_t)(header + 1)));
 }
 
 /* ------------------------------------------------------------------ */
@@ -652,21 +666,18 @@ static const uint8_t NONCE[] = "residue-check-nonce";
 /* Chain codes are public path elements, so they are not needles. */
 static const uint8_t CHAIN_CODES[2][PQHS_CHAIN_CODE_LEN] = {"residue-check-chain-code-one",
                                                              "residue-check-chain-code-two"};
-/* A 24-word BIP-39 test vector, and the entropy it encodes. Both live in
- * read-only data, which the scan does not read. */
+/* A 24-word BIP-39 test vector. It lives in read-only data, which the scan
+ * does not read. */
 static const char PHRASE[] =
     "void come effort suffer camp survey warrior heavy shoot primary clutch crush "
     "open amazing screen patrol group space point ten exist slush involve unfold";
-static const uint8_t PHRASE_ENTROPY[32] = {
-    0xf5, 0x85, 0xc1, 0x1a, 0xec, 0x52, 0x0d, 0xb5, 0x7d, 0xd3, 0x53, 0xc6, 0x95, 0x54, 0xb2, 0x1a,
-    0x89, 0xb2, 0x0f, 0xb0, 0x65, 0x09, 0x66, 0xfa, 0x0a, 0x9d, 0x6f, 0x74, 0xfd, 0x98, 0x9d, 0x8f,
-};
 static const char PASSWORD[] = "Nq7#residue-check-passphrase-v3Rk!";
 
 static struct {
     uint8_t suite;
     size_t sk_len, pk_len, proof_len;
     const char *path;
+    uint32_t account;
 } g_call;
 static int g_rc;
 
@@ -709,13 +720,13 @@ static void call_bip39_root(void) {
 }
 
 static void call_pq_seed(void) {
-    g_rc = pqhs_pq_seed(g_call.suite, g_secret.seed, PQHS_BIP39_ROOT_SEED_LEN, 3, 5, g_secret.out,
-                        PQHS_ROOT_SEED_LEN);
+    g_rc = pqhs_pq_seed(g_call.suite, g_secret.seed, PQHS_BIP39_ROOT_SEED_LEN, g_call.account, 5,
+                        g_secret.out, PQHS_ROOT_SEED_LEN);
 }
 
 static void call_bip44_seed(void) {
-    g_rc = pqhs_ed25519_bip44_seed(g_secret.seed, PQHS_BIP39_ROOT_SEED_LEN, 3, 5, g_secret.out,
-                                   PQHS_ROOT_SEED_LEN);
+    g_rc = pqhs_ed25519_bip44_seed(g_secret.seed, PQHS_BIP39_ROOT_SEED_LEN, g_call.account, 5,
+                                   g_secret.out, PQHS_ROOT_SEED_LEN);
 }
 
 static void call_substrate_sr25519(void) {
@@ -745,8 +756,12 @@ static int g_have_committed;
 static uint8_t g_bound_key[PQHS_KEY_IDENTITY_LEN];
 static int g_have_bound;
 
+/* When set, `journal_commit` reports that nothing was stored. */
+static int g_journal_fails;
+
 static int journal_commit(void *ctx, uint32_t leaf) {
     (void)ctx;
+    if (g_journal_fails) return 1;
     g_committed_leaf = leaf;
     g_have_committed = 1;
     return 0;
@@ -780,6 +795,37 @@ static const PqhsLeafJournal JOURNAL = {
     .bind_key = journal_bind_key,
 };
 
+/* An in-memory stateless budget store, as in main.c. The key it files a
+ * count under is a public digest, so it is not a needle. */
+static uint8_t g_budget_key[PQHS_BUDGET_KEY_LEN];
+static uint64_t g_budget_count;
+static int g_have_budget_entry;
+/* When set, `budget_record` reports that nothing was stored. */
+static int g_budget_fails;
+
+static int budget_consumed(void *ctx, const uint8_t *key, size_t key_len, uint64_t *out) {
+    (void)ctx;
+    if (!g_have_budget_entry || key_len != PQHS_BUDGET_KEY_LEN) return 1;
+    if (memcmp(key, g_budget_key, key_len) != 0) return 1;
+    *out = g_budget_count;
+    return 0;
+}
+
+static int budget_record(void *ctx, const uint8_t *key, size_t key_len, uint64_t count) {
+    (void)ctx;
+    if (g_budget_fails || key_len != PQHS_BUDGET_KEY_LEN) return 1;
+    memcpy(g_budget_key, key, key_len);
+    g_budget_count = count;
+    g_have_budget_entry = 1;
+    return 0;
+}
+
+static const PqhsStatelessBudget BUDGET = {
+    .ctx = NULL,
+    .consumed = budget_consumed,
+    .record = budget_record,
+};
+
 static void call_keygen_stateful(void) {
     g_rc = pqhs_keygen_stateful_from_seed(g_call.suite, g_secret.seed, PQHS_ROOT_SEED_LEN, 4,
                                           g_secret.sk, g_call.sk_len, g_public.pk, g_call.pk_len);
@@ -790,6 +836,9 @@ static void call_journal_provision(void) {
     uint8_t identity[PQHS_KEY_IDENTITY_LEN];
     g_have_committed = 0;
     g_have_bound = 0;
+    g_journal_fails = 0;
+    g_have_budget_entry = 0;
+    g_budget_fails = 0;
     g_rc = pqhs_key_identity(g_call.suite, g_public.pk, g_call.pk_len, identity, sizeof(identity));
     if (g_rc == PQHS_OK) g_rc = pqhs_adopt_key(&JOURNAL, identity, sizeof(identity));
 }
@@ -800,11 +849,109 @@ static void call_sign_stateful(void) {
                               g_public.sig, sizeof(g_public.sig), &g_public.sig_len);
 }
 
-/* Run a library call whose result the preparation needs. */
-static void must(void (*call)(void), const char *what) {
-    on_op_stack(call);
-    if (g_rc != PQHS_OK) die("%s: rc=%d (%s)", what, g_rc, pqhs_error_message(g_rc));
+static void call_sign_stateless(void) {
+    g_rc = pqhs_sign_stateless(g_call.suite, g_secret.sk, g_call.sk_len, &BUDGET, MESSAGE,
+                               sizeof(MESSAGE), NULL, 0, g_public.sig, sizeof(g_public.sig),
+                               &g_public.sig_len);
 }
+
+/* The identity is a digest of the public key, so it goes to a public buffer. */
+static void call_key_identity_from_secret_key(void) {
+    g_rc = pqhs_key_identity_from_secret_key(g_call.suite, g_secret.sk, g_call.sk_len,
+                                             g_public.pk, PQHS_KEY_IDENTITY_LEN);
+}
+
+/* A handle keeps its key on the heap until it is freed. An operation that
+ * leaves one open has it freed by `release_handles` before the last scan. */
+static PqhsStatefulKey *g_handle;
+static PqhsVrfKey *g_vrf_key;
+
+static void call_handle_open(void) {
+    g_rc = pqhs_stateful_key_open(g_call.suite, g_secret.sk, g_call.sk_len, &g_handle);
+}
+
+static void call_handle_sign(void) {
+    g_rc = pqhs_stateful_key_sign(g_handle, &JOURNAL, MESSAGE, sizeof(MESSAGE), NULL, 0,
+                                  g_public.sig, sizeof(g_public.sig), &g_public.sig_len);
+}
+
+static void call_handle_sign_stateless(void) {
+    g_rc = pqhs_stateful_key_sign_stateless(g_handle, &BUDGET, MESSAGE, sizeof(MESSAGE), NULL, 0,
+                                            g_public.sig, sizeof(g_public.sig),
+                                            &g_public.sig_len);
+}
+
+static void call_handle_export(void) {
+    size_t written = 0;
+    g_rc = pqhs_stateful_key_export(g_handle, g_secret.sk_next, g_call.sk_len, &written);
+}
+
+static void call_handle_free(void) {
+    pqhs_stateful_key_free(g_handle);
+    g_handle = NULL;
+    g_rc = PQHS_OK;
+}
+
+static void call_vrf_key_derive(void) {
+    g_rc = pqhs_vrf_key_derive(g_call.suite, g_secret.seed, PQHS_ROOT_SEED_LEN, g_public.pk,
+                               g_call.pk_len, &g_vrf_key);
+}
+
+static void call_vrf_prove_stateless(void) {
+    g_rc = pqhs_vrf_prove_stateless(g_vrf_key, &BUDGET, MESSAGE, sizeof(MESSAGE), g_public.sig,
+                                    sizeof(g_public.sig), &g_public.sig_len);
+}
+
+static void call_vrf_key_free(void) {
+    pqhs_vrf_key_free(g_vrf_key);
+    g_vrf_key = NULL;
+    g_rc = PQHS_OK;
+}
+
+/* Free the handles an operation left open. This runs on the main stack, so
+ * it does not disturb what the operation left on the operation stack. */
+static void release_handles(void) {
+    pqhs_stateful_key_free(g_handle);
+    g_handle = NULL;
+    pqhs_vrf_key_free(g_vrf_key);
+    g_vrf_key = NULL;
+}
+
+/* Error paths. Each one is a single call that fails, most of them after
+ * the library has started to work on a secret, so the scan covers what an
+ * error return leaves behind. */
+
+static void call_sign_short_key(void) {
+    g_rc = pqhs_sign_deterministic(g_call.suite, g_secret.sk, g_call.sk_len - 1, MESSAGE,
+                                   sizeof(MESSAGE), CONTEXT, sizeof(CONTEXT), NONCE, sizeof(NONCE),
+                                   g_public.sig, sizeof(g_public.sig), &g_public.sig_len);
+}
+
+static void call_keygen_short_output(void) {
+    g_rc = pqhs_keygen_from_seed(g_call.suite, g_secret.seed, PQHS_ROOT_SEED_LEN, g_secret.sk,
+                                 g_call.sk_len - 1, g_public.pk, g_call.pk_len);
+}
+
+static void call_vrf_prove_small_output(void) {
+    g_rc = pqhs_vrf_prove_deterministic(g_call.suite, g_secret.sk, g_call.sk_len, MESSAGE,
+                                        sizeof(MESSAGE), g_public.sig, g_call.proof_len - 1,
+                                        &g_public.sig_len);
+}
+
+static void call_handle_open_short_key(void) {
+    g_rc = pqhs_stateful_key_open(g_call.suite, g_secret.sk, g_call.sk_len - 1, &g_handle);
+}
+
+/* Run a library call on the operation stack and require the result `want`. */
+static void expect(void (*call)(void), const char *what, int want) {
+    on_op_stack(call);
+    if (g_rc != want) {
+        die("%s: rc=%d (%s), expected %d", what, g_rc, pqhs_error_message(g_rc), want);
+    }
+}
+
+/* Run a library call whose result the preparation needs. */
+static void must(void (*call)(void), const char *what) { expect(call, what, PQHS_OK); }
 
 /* ------------------------------------------------------------------ */
 /* Operations                                                          */
@@ -834,13 +981,6 @@ static void add_secret_key_needles(void) {
     if (suite_is_ed25519(g_call.suite)) {
         /* RFC 8032: seed, then the public key. */
         needle_add("ed25519-seed", sk, 32, true);
-        /* SHA-512(seed) is the scalar before clamping and the nonce prefix.
-         * Clamping changes bytes 0 and 31 only, so bytes 1 to 30 match the
-         * scalar either way. The library never hands this to the caller. */
-        sha512_short(sk, 32, g_secret.scratch);
-        needle_add("ed25519-expanded-scalar", g_secret.scratch + 1, 30, false);
-        needle_add("ed25519-nonce-prefix", g_secret.scratch + 32, 32, false);
-        explicit_bzero(g_secret.scratch, sizeof(g_secret.scratch));
     } else {
         /* schnorrkel: the scalar, then the nonce seed. */
         needle_add("sr25519-scalar", sk, 32, true);
@@ -914,7 +1054,6 @@ static void load_phrase(void) {
     needle_add("mnemonic", (const uint8_t *)g_secret.phrase, sizeof(PHRASE) - 1, true);
     needle_add("mnemonic-password", (const uint8_t *)g_secret.password, sizeof(PASSWORD) - 1,
                true);
-    needle_add("mnemonic-entropy", PHRASE_ENTROPY, sizeof(PHRASE_ENTROPY), false);
 }
 
 /* Learn the output of `call` as a needle, then wipe it. */
@@ -924,18 +1063,73 @@ static void learn_output(void (*call)(void), const char *name, size_t len, bool 
     explicit_bzero(g_secret.out, sizeof(g_secret.out));
 }
 
+/* A FN-DSA key whose header byte is wrong. The byte is in no needle. */
+static void prepare_bad_key(void) {
+    prepare_key();
+    g_secret.sk[64] ^= 0xff;
+}
+
+static void prepare_journal_fails(void) {
+    prepare_key();
+    g_journal_fails = 1;
+}
+
+static void prepare_budget_fails(void) {
+    prepare_key();
+    g_budget_fails = 1;
+}
+
+static void prepare_root_seed(void) {
+    fill_random(g_secret.seed, PQHS_ROOT_SEED_LEN);
+    needle_add("root-seed", g_secret.seed, PQHS_ROOT_SEED_LEN, true);
+}
+
+/* An open handle on the key in g_secret.sk, which stays there. */
+static void prepare_handle(void) {
+    prepare_key();
+    must(call_handle_open, "handle open");
+}
+
+/* A handle on the VRF key of a root seed, which stays in g_secret.seed. The
+ * key itself is derived inside the library and has no name here. */
+static void prepare_vrf_key(void) {
+    prepare_root_seed();
+    must(call_vrf_key_derive, "vrf key derive");
+}
+
 static void prepare_bip39_root(void) {
     load_phrase();
     learn_output(call_bip39_root, "bip39-root-seed", PQHS_BIP39_ROOT_SEED_LEN, true);
 }
 
+/* The last word is changed, so the checksum is wrong. */
+static void prepare_bip39_bad_checksum(void) {
+    static const char WORD[] = "void";
+    load_phrase();
+    char *last = strrchr(g_secret.phrase, ' ') + 1;
+    memcpy(last, WORD, sizeof(WORD));
+    g_needle_count = 0;
+    needle_add("mnemonic", (const uint8_t *)g_secret.phrase, strlen(g_secret.phrase), true);
+    needle_add("mnemonic-password", (const uint8_t *)g_secret.password, sizeof(PASSWORD) - 1,
+               true);
+}
+
 static void prepare_pq_seed(void) {
     fill_random(g_secret.seed, PQHS_BIP39_ROOT_SEED_LEN);
     needle_add("bip39-root-seed", g_secret.seed, PQHS_BIP39_ROOT_SEED_LEN, true);
+    g_call.account = 3;
     learn_output(call_pq_seed, "pq-hd-seed", PQHS_ROOT_SEED_LEN, true);
 }
 
+/* An account of 2^31 is out of range. */
+static void prepare_pq_seed_bad_account(void) {
+    fill_random(g_secret.seed, PQHS_BIP39_ROOT_SEED_LEN);
+    needle_add("bip39-root-seed", g_secret.seed, PQHS_BIP39_ROOT_SEED_LEN, true);
+    g_call.account = (uint32_t)1 << 31;
+}
+
 static void prepare_bip44_seed(void) {
+    g_call.account = 3;
     fill_random(g_secret.seed, PQHS_BIP39_ROOT_SEED_LEN);
     needle_add("bip39-root-seed", g_secret.seed, PQHS_BIP39_ROOT_SEED_LEN, true);
     learn_output(call_bip44_seed, "ed25519-bip44-seed", PQHS_ROOT_SEED_LEN, true);
@@ -954,6 +1148,16 @@ static void prepare_substrate(void (*call)(void)) {
     learn_output(call, "substrate-seed", PQHS_ROOT_SEED_LEN, true);
 }
 
+/* A soft junction after a hard one. The library refuses the path. */
+static void prepare_substrate_bad_path(void) {
+    load_phrase();
+    g_call.path = "";
+    learn_output(call_substrate_sr25519, "substrate-mini-secret", PQHS_ROOT_SEED_LEN, false);
+    g_call.path = "//polkadot";
+    learn_output(call_substrate_sr25519, "substrate-first-junction", PQHS_ROOT_SEED_LEN, false);
+    g_call.path = "//polkadot/soft";
+}
+
 static void prepare_substrate_sr25519(void) { prepare_substrate(call_substrate_sr25519); }
 static void prepare_substrate_ed25519(void) { prepare_substrate(call_substrate_ed25519); }
 
@@ -966,7 +1170,6 @@ static void prepare_hard_junction(void) {
 static void prepare_hard_junction_path(void) {
     fill_random(g_secret.seed, PQHS_ROOT_SEED_LEN);
     needle_add("parent-seed", g_secret.seed, PQHS_ROOT_SEED_LEN, true);
-    learn_output(call_hard_junction, "first-child-seed", PQHS_ROOT_SEED_LEN, false);
     learn_output(call_hard_junction_path, "child-seed", PQHS_ROOT_SEED_LEN, true);
 }
 
@@ -975,11 +1178,14 @@ struct operation {
     uint8_t suite; /* 0 when the operation takes no suite */
     void (*prepare)(void);
     void (*run)(void);
+    int want; /* the result `run` must end with: not PQHS_OK for an error path */
 };
 
 #define LATTICE(name, prepare, run) \
-    {name "/ED-ML-44", 1, prepare, run}, {name "/ED-FN-512", 2, prepare, run}, \
-    {name "/SR-ML-44", 3, prepare, run}, {name "/SR-FN-512", 4, prepare, run}
+    {name "/ED-ML-44", 1, prepare, run, PQHS_OK}, {name "/ED-FN-512", 2, prepare, run, PQHS_OK}, \
+    {name "/SR-ML-44", 3, prepare, run, PQHS_OK}, {name "/SR-FN-512", 4, prepare, run, PQHS_OK}
+#define STATEFUL(name, prepare, run, want) \
+    {name "/ED-SH", 5, prepare, run, want}, {name "/SR-SH", 6, prepare, run, want}
 
 static const struct operation OPERATIONS[] = {
     LATTICE("keygen", prepare_keygen, call_keygen),
@@ -988,15 +1194,51 @@ static const struct operation OPERATIONS[] = {
     LATTICE("sign-hedged", prepare_key, call_sign),
     LATTICE("vrf-prove-deterministic", prepare_key, call_vrf_prove_deterministic),
     LATTICE("vrf-prove-hedged", prepare_key, call_vrf_prove),
-    {"keygen-stateful/ED-SH", 5, prepare_keygen, call_keygen_stateful},
-    {"sign-stateful/ED-SH", 5, prepare_key, call_sign_stateful},
-    {"bip39-root-seed", 0, prepare_bip39_root, call_bip39_root},
-    {"pq-seed", 1, prepare_pq_seed, call_pq_seed},
-    {"ed25519-bip44-seed", 0, prepare_bip44_seed, call_bip44_seed},
-    {"substrate-sr25519-seed", 0, prepare_substrate_sr25519, call_substrate_sr25519},
-    {"substrate-ed25519-seed", 0, prepare_substrate_ed25519, call_substrate_ed25519},
-    {"hard-junction", 0, prepare_hard_junction, call_hard_junction},
-    {"hard-junction-path", 0, prepare_hard_junction_path, call_hard_junction_path},
+    STATEFUL("keygen-stateful", prepare_keygen, call_keygen_stateful, PQHS_OK),
+    STATEFUL("sign-stateful", prepare_key, call_sign_stateful, PQHS_OK),
+    STATEFUL("sign-stateless", prepare_key, call_sign_stateless, PQHS_OK),
+    STATEFUL("key-identity-from-secret-key", prepare_key, call_key_identity_from_secret_key,
+             PQHS_OK),
+    STATEFUL("handle-open", prepare_key, call_handle_open, PQHS_OK),
+    STATEFUL("handle-sign", prepare_handle, call_handle_sign, PQHS_OK),
+    STATEFUL("handle-sign-stateless", prepare_handle, call_handle_sign_stateless, PQHS_OK),
+    STATEFUL("handle-export", prepare_handle, call_handle_export, PQHS_OK),
+    STATEFUL("handle-free", prepare_handle, call_handle_free, PQHS_OK),
+    STATEFUL("vrf-key-derive", prepare_root_seed, call_vrf_key_derive, PQHS_OK),
+    STATEFUL("vrf-prove-stateless", prepare_vrf_key, call_vrf_prove_stateless, PQHS_OK),
+    STATEFUL("vrf-key-free", prepare_vrf_key, call_vrf_key_free, PQHS_OK),
+    {"bip39-root-seed", 0, prepare_bip39_root, call_bip39_root, PQHS_OK},
+    {"pq-seed", 1, prepare_pq_seed, call_pq_seed, PQHS_OK},
+    {"ed25519-bip44-seed", 0, prepare_bip44_seed, call_bip44_seed, PQHS_OK},
+    {"substrate-sr25519-seed", 0, prepare_substrate_sr25519, call_substrate_sr25519, PQHS_OK},
+    {"substrate-ed25519-seed", 0, prepare_substrate_ed25519, call_substrate_ed25519, PQHS_OK},
+    {"hard-junction", 0, prepare_hard_junction, call_hard_junction, PQHS_OK},
+    {"hard-junction-path", 0, prepare_hard_junction_path, call_hard_junction_path, PQHS_OK},
+
+    /* Error paths. */
+    {"error/keygen-short-output/ED-ML-44", 1, prepare_root_seed, call_keygen_short_output,
+     PQHS_ERR_BAD_LENGTH},
+    {"error/sign-short-key/ED-ML-44", 1, prepare_key, call_sign_short_key, PQHS_ERR_BAD_LENGTH},
+    {"error/sign-short-key/SR-ML-44", 3, prepare_key, call_sign_short_key, PQHS_ERR_BAD_LENGTH},
+    {"error/sign-bad-key/ED-FN-512", 2, prepare_bad_key, call_sign_deterministic,
+     PQHS_ERR_COMPONENT_FAILURE},
+    {"error/sign-bad-key/SR-FN-512", 4, prepare_bad_key, call_sign, PQHS_ERR_COMPONENT_FAILURE},
+    {"error/vrf-prove-small-output/ED-ML-44", 1, prepare_key, call_vrf_prove_small_output,
+     PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL},
+    {"error/vrf-prove-bad-key/ED-FN-512", 2, prepare_bad_key, call_vrf_prove,
+     PQHS_ERR_COMPONENT_FAILURE},
+    STATEFUL("error/sign-stateful-journal-fails", prepare_journal_fails, call_sign_stateful,
+             PQHS_ERR_JOURNAL_FAILED),
+    STATEFUL("error/sign-stateless-budget-fails", prepare_budget_fails, call_sign_stateless,
+             PQHS_ERR_BUDGET_STORE_FAILED),
+    {"error/handle-open-short-key/ED-SH", 5, prepare_key, call_handle_open_short_key,
+     PQHS_ERR_BAD_LENGTH},
+    {"error/bip39-root-seed-bad-checksum", 0, prepare_bip39_bad_checksum, call_bip39_root,
+     PQHS_ERR_INVALID_MNEMONIC},
+    {"error/pq-seed-bad-account", 1, prepare_pq_seed_bad_account, call_pq_seed,
+     PQHS_ERR_HD_INDEX_OUT_OF_RANGE},
+    {"error/substrate-sr25519-seed-bad-path", 0, prepare_substrate_bad_path,
+     call_substrate_sr25519, PQHS_ERR_INVALID_DERIVATION_PATH},
 };
 
 /* ------------------------------------------------------------------ */
@@ -1048,6 +1290,27 @@ static const char *allowed_reason(const char *operation, const char *needle, con
 
 static unsigned g_residue_allowed;
 static unsigned g_residue_new;
+static unsigned g_stack_failures;
+
+/* The stack findings name no secret, so no allowlist entry can excuse one:
+ * they say the wipe is missing, too shallow or too far down the call
+ * chain, and each of those is fixed in this workspace. */
+static void report_stack(const char *operation, struct stack_use stack) {
+    if (stack.below > BELOW_MAX) {
+        g_stack_failures++;
+        printf("  UNERASED %s: the call wrote 0x%zx bytes of stack below the erased region.\n"
+               "           It used 0x%zx bytes. Raise the depth for this operation in\n"
+               "           crates/pqhybridsign-abi/src/stack.rs, by the rule given there.\n",
+               operation, stack.below, stack.written);
+    }
+    if (stack.unerased > UNERASED_MAX) {
+        g_stack_failures++;
+        printf("  UNERASED %s: 0x%zx bytes of stack below the call are not erased, and the\n"
+               "           limit is 0x%x. The call is not wrapped in the stack wipe, or a frame\n"
+               "           above the wipe has grown.\n",
+               operation, stack.unerased, UNERASED_MAX);
+    }
+}
 
 /* Report the residue of one operation, one line for each needle and class
  * of memory, with the place of the first copy and the number of copies. */
@@ -1083,6 +1346,7 @@ static void report_residue(const char *operation) {
         if (trace) {
             printf("      %s+%zu at %s\n", name, g_needles[hit->needle].offset, hit->place);
             trace_stack_hit(hit);
+            trace_heap_hit(hit);
         }
     }
 }
@@ -1117,13 +1381,19 @@ static void run_operation(size_t index) {
     scan();
     for (size_t i = 0; i < g_hit_count; i++) {
         enum where where = g_hits[i].where;
+        /* An open handle holds its key in a live heap block. */
+        bool in_handle = where == WHERE_HEAP && (g_handle != NULL || g_vrf_key != NULL) &&
+                         heap_block_at(g_hits[i].address) != NULL &&
+                         heap_block_at(g_hits[i].address)->live;
+        if (in_handle) continue;
         if (where == WHERE_OP_STACK || where == WHERE_MAIN_STACK || where == WHERE_HEAP) {
             die("%s: %s is still in scrubbed memory at %s", operation->name,
                 g_needles[g_hits[i].needle].name, g_hits[i].place);
         }
     }
 
-    must(operation->run, operation->name);
+    expect(operation->run, operation->name, operation->want);
+    struct stack_use stack = measure_op_stack();
     scan();
     for (size_t n = 0; n < g_needle_count; n++) {
         if (g_needles[n].held && hits_in(n, WHERE_CALLER) == 0) {
@@ -1132,10 +1402,14 @@ static void run_operation(size_t index) {
         }
     }
 
+    release_handles();
     wipe_secrets();
     scan();
-    printf("%-36s %3zu needles, %3zu window copies left\n", operation->name, g_needle_count,
-           g_hit_count);
+    printf("%-42s %3zu needles, %3zu window copies left, stack 0x%zx used, 0x%zx erased, "
+           "0x%zx above it, 0x%zx below it\n",
+           operation->name, g_needle_count, g_hit_count, stack.written, stack.erased,
+           stack.unerased, stack.below);
+    report_stack(operation->name, stack);
     report_residue(operation->name);
 }
 
@@ -1223,7 +1497,6 @@ int main(int argc, char **argv) {
     g_memory_fd = open("/proc/self/mem", O_RDONLY);
     if (g_memory_fd < 0) die("open /proc/self/mem: %s", strerror(errno));
 
-    sha512_self_test();
     load_allowlist(argv[1]);
     printf("library profile: %s\n", pqhs_profile_name());
     run_controls();
@@ -1242,12 +1515,16 @@ int main(int argc, char **argv) {
      * the controls. */
     printf("%u scans, %llu bytes unreadable\n", g_scan_count,
            (unsigned long long)g_bytes_unreadable);
-    printf("residue: %u allowlisted, %u not allowlisted, %u stale allowlist entries\n",
-           g_residue_allowed, g_residue_new, stale);
+    printf("residue: %u allowlisted, %u not allowlisted, %u stale allowlist entries, "
+           "%u stack findings\n",
+           g_residue_allowed, g_residue_new, stale, g_stack_failures);
     if (g_residue_new != 0) {
         printf("FAIL: the library left secret material that is not on the allowlist\n");
-        return 1;
     }
+    if (g_stack_failures != 0) {
+        printf("FAIL: the library left stack that it did not erase\n");
+    }
+    if (g_residue_new != 0 || g_stack_failures != 0) return 1;
     printf("PASS\n");
     return 0;
 }

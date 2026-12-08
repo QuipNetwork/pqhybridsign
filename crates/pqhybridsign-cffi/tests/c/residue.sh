@@ -7,8 +7,9 @@
 # once against the shared object, and runs both. Each run scans the
 # process's own memory for secret key material the library left behind.
 # Exits nonzero if either run finds residue that
-# tests/c/residue-allowlist.txt does not name. Linux only: the scan reads
-# /proc/self/maps and /proc/self/mem.
+# tests/c/residue-allowlist.txt does not name, or stack that a
+# secret-handling call used and the library did not erase. Linux only: the
+# scan reads /proc/self/maps and /proc/self/mem.
 set -euo pipefail
 
 crate_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

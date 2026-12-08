@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Secret copies that tests/c/residue.c finds in the linked release library and
-# that this workspace cannot erase, because the copy is made inside a
-# dependency or is forced by a dependency's interface. DESIGN.md lists the
-# same copies under "Residual copies".
+# that this workspace cannot erase. The stack wipe in
+# crates/pqhybridsign-abi/src/stack.rs erases every dead stack copy, whether
+# this workspace or a dependency made it, so an entry here is for a copy in
+# heap memory or static data that a dependency makes and gives no way to
+# wipe. The list is empty. DESIGN.md lists the copies under "Residual
+# copies".
 #
 # One entry per line, four fields separated by spaces:
 #
