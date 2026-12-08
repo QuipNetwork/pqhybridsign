@@ -24,6 +24,12 @@ removed, and every version field is 0.2.0.
   every binding. The fixture and golden vector key `master_seed_hex` is
   `root_seed_hex`. No key or vector value changes.
 
+- The C, Python and WebAssembly bindings erase the stack that a
+  secret-handling call used before the call returns. A binding call needs
+  more stack for that. On x86-64 the need is 229 KiB for the FN-DSA suites
+  (177 KiB before), 177 KiB for the ML-DSA suites (136 KiB before) and
+  17 KiB for every other call (10 KiB before).
+
 ### Removed
 
 - `mnemonic::master_seed_from_mnemonic`, with
