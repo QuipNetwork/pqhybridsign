@@ -12,11 +12,14 @@ use pqhybridsign::stateful::StatefulSignError;
 /// idiom (an exception type, an error class, ...). It flattens two Rust
 /// sources: [`pqhybridsign::error::Error`], from the stateless composite
 /// layer EdMl44-SrFn512 share, and [`StatefulSignError`], from the stateful signing
-/// path EdSh and SrSh use. Every current variant of both maps to a distinct
-/// code here. Both sources are `#[non_exhaustive]`, and each conversion
-/// ends in a catch-all arm, so a variant added upstream reaches a C caller
-/// as a generic code rather than as a compile error here. Adding a variant
-/// upstream therefore means adding a discriminant here in the same change.
+/// path EdSh and SrSh use. Every current variant of both has its own arm in
+/// the conversions below. A variant gets its own code unless a caller would
+/// handle it exactly as an existing one, as the two length errors that
+/// [`AbiError::BadLength`] carries. Both sources are `#[non_exhaustive]`,
+/// and each conversion ends in a catch-all arm, so a variant added upstream
+/// reaches a C caller as a generic code rather than as a compile error here.
+/// Adding a variant upstream therefore means adding an arm here in the same
+/// change, and a discriminant when no existing code fits.
 ///
 /// [`Suite::code`](crate::Suite::code) is the sibling of this type: both
 /// are pinned in `tests::codes_are_pinned` below, so an existing binding
@@ -304,12 +307,18 @@ mod tests {
     }
 
     #[test]
-    fn every_core_error_variant_maps_to_its_own_code() {
+    fn every_core_error_variant_maps_to_its_code() {
         assert_eq!(
             AbiError::from(CoreError::BadLength {
                 expected: 1,
                 actual: 2
             }),
+            AbiError::BadLength
+        );
+        // A caller handles an oversized field as any other wrong length,
+        // so it shares the code.
+        assert_eq!(
+            AbiError::from(CoreError::TranscriptTooLong),
             AbiError::BadLength
         );
         assert_eq!(
@@ -383,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    fn every_stateful_sign_error_variant_maps_to_its_own_code() {
+    fn every_stateful_sign_error_variant_maps_to_its_code() {
         assert_eq!(
             AbiError::from(StatefulSignError::LeavesExhausted),
             AbiError::LeavesExhausted
@@ -395,6 +404,12 @@ mod tests {
         assert_eq!(
             AbiError::from(StatefulSignError::JournalFailed),
             AbiError::JournalFailed
+        );
+        // Refused before the journal or the budget is touched, which is
+        // what `BadLength` already means on the stateful path.
+        assert_eq!(
+            AbiError::from(StatefulSignError::TranscriptTooLong),
+            AbiError::BadLength
         );
         assert_eq!(
             AbiError::from(StatefulSignError::SigningFailed),
