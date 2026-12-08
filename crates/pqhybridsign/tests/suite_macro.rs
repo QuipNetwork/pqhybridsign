@@ -83,6 +83,9 @@ hybrid_suite! {
     label_len = 26,
 }
 
+/// `LimitedClassical` takes at most 96 bytes, and `M'` for an empty context
+/// is `1 + 26 + 32 + 1` bytes of header ahead of the message. A 36-byte
+/// message therefore fills the limit exactly, and one more byte exceeds it.
 #[test]
 fn component_limit_applies_to_the_complete_frame() {
     use pqhybridsign::{composite, suite::Suite};

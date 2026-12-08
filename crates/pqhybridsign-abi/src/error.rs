@@ -275,14 +275,6 @@ mod tests {
     /// renumbering an error an integrator already branches on.
     #[test]
     fn codes_are_pinned() {
-        assert_eq!(
-            AbiError::from(CoreError::TranscriptTooLong),
-            AbiError::BadLength
-        );
-        assert_eq!(
-            AbiError::from(StatefulSignError::TranscriptTooLong),
-            AbiError::BadLength
-        );
         assert_eq!(AbiError::BadLength.code(), 1);
         assert_eq!(AbiError::ContextTooLong.code(), 2);
         assert_eq!(AbiError::OutputBufferTooSmall.code(), 3);

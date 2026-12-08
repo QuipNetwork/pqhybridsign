@@ -179,6 +179,7 @@ macro_rules! hash_classical_impl {
     };
 }
 
+/// A classical component whose transcript takes at most 96 bytes.
 pub struct LimitedClassical;
 hash_classical_impl!(LimitedClassical, "limited", 96);
 

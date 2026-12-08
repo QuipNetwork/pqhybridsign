@@ -1324,9 +1324,12 @@ mod tests {
         proof
     }
 
+    /// Merlin panics on a destination longer than `u32::MAX` bytes, and a
+    /// destination type can return a different slice from each `as_mut` call.
+    /// The length checked must therefore be the length of the one slice that
+    /// is filled.
     #[test]
     fn sr25519_challenges_the_destination_slice_once() {
-        // A second AsMut call would select a different field.
         #[derive(Default)]
         struct Output {
             bytes: [u8; 32],
@@ -1356,6 +1359,27 @@ mod tests {
             .unwrap();
         assert_eq!(out.bytes, reference.make_bytes::<[u8; 32]>(OUT_CTX));
         assert_eq!(out.calls, 1);
+
+        // The allocator maps zeroed pages on first write, and a refused
+        // destination is never written, so this takes no physical memory.
+        #[cfg(target_pointer_width = "64")]
+        {
+            struct Oversized(Vec<u8>);
+            impl Default for Oversized {
+                fn default() -> Self {
+                    Self(std::vec![0; u32::MAX as usize + 1])
+                }
+            }
+            impl AsMut<[u8]> for Oversized {
+                fn as_mut(&mut self) -> &mut [u8] {
+                    &mut self.0
+                }
+            }
+            assert_eq!(
+                make_bytes::<SrMl44, Oversized>(&pk, INPUT, &proof, OUT_CTX).err(),
+                Some(Error::TranscriptTooLong)
+            );
+        }
     }
 
     fn sr_ml44_output(pk: &[u8], proof: &[u8]) -> [u8; 32] {

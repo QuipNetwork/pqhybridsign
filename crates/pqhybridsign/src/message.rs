@@ -141,25 +141,28 @@ pub fn m_prime(
 mod tests {
     use super::*;
 
-    #[test]
-    fn transcript_lengths_are_checked_before_framing() {
-        use crate::{classical::Sr25519, component::ClassicalScheme};
-        assert_eq!(frame_len(26, 256, 0), Err(Error::ContextTooLong));
-        assert_eq!(frame_len(26, 0, usize::MAX), Err(Error::TranscriptTooLong));
-        assert_eq!(Sr25519::check_transcript_len(u32::MAX as usize), Ok(()));
-        #[cfg(target_pointer_width = "64")]
-        {
-            let max = u32::MAX as usize;
-            let payload = max - (2 + 26 + 8 + KEY_COMMITMENT_LEN);
-            for (extra, expected) in [(0, Ok(())), (1, Err(Error::TranscriptTooLong))] {
-                let frame = frame_len(26, 8, payload + extra).unwrap();
-                assert_eq!(Sr25519::check_transcript_len(frame), expected);
-            }
-        }
-    }
-
     const ED_ML44: &[u8] = b"hybrid-ed25519-mldsa44-v1\0";
     const KEY: [u8; KEY_COMMITMENT_LEN] = [0x5a; KEY_COMMITMENT_LEN];
+
+    /// The classical limit applies to the whole of `M'`, so the largest
+    /// message is the limit less the header. A 32-bit `usize` cannot exceed
+    /// the sr25519 limit.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn transcript_lengths_are_checked_before_framing() {
+        use crate::classical::Sr25519;
+        let limit = u32::MAX as usize;
+        let ctx = [0u8; 8];
+        let largest = limit - (1 + ED_ML44.len() + KEY_COMMITMENT_LEN + 1 + ctx.len());
+        assert_eq!(
+            m_prime_len_for::<Sr25519>(ED_ML44, &ctx, largest),
+            Ok(limit)
+        );
+        assert_eq!(
+            m_prime_len_for::<Sr25519>(ED_ML44, &ctx, largest + 1),
+            Err(Error::TranscriptTooLong)
+        );
+    }
 
     #[test]
     fn key_commitment_layout_is_pinned() {
