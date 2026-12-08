@@ -73,6 +73,7 @@ mod error;
 mod handle;
 mod seed;
 mod sizes;
+mod stack;
 mod stateful_suites;
 mod stateless_suites;
 mod suite;
