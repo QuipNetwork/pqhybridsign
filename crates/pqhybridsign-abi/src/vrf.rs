@@ -272,6 +272,9 @@ pub fn vrf_verify(suite: Suite, pk: &[u8], input: &[u8], proof: &[u8]) -> bool {
 /// [`AbiError::BadLength`] if `pk` or `proof` is not the suite's length.
 /// [`AbiError::InvalidProof`] if the proof does not verify under `pk` and
 /// `input`, including a public key or pre-output that does not decode.
+///
+/// After any error, all of `out` holds zeros. A caller may use the output as
+/// secret material, so an error must not leave an earlier output in place.
 pub fn vrf_make_bytes(
     suite: Suite,
     pk: &[u8],
@@ -280,15 +283,18 @@ pub fn vrf_make_bytes(
     context: &[u8],
     out: &mut [u8; VRF_OUTPUT_LEN],
 ) -> Result<(), AbiError> {
-    *out = match suite {
-        Suite::EdMl44 => make_bytes_fixed::<EdMl44>(pk, input, proof, context)?,
-        Suite::SrMl44 => make_bytes_fixed::<SrMl44>(pk, input, proof, context)?,
-        Suite::EdFn512 => make_bytes_delta::<EdFn512>(pk, input, proof, context)?,
-        Suite::SrFn512 => make_bytes_delta::<SrFn512>(pk, input, proof, context)?,
-        Suite::EdSh => make_bytes_stateless_suite::<EdSh>(pk, input, proof, context)?,
-        Suite::SrSh => make_bytes_stateless_suite::<SrSh>(pk, input, proof, context)?,
-    };
-    Ok(())
+    crate::output::zeroed_on_error(out, |out| {
+        let bytes = match suite {
+            Suite::EdMl44 => make_bytes_fixed::<EdMl44>(pk, input, proof, context)?,
+            Suite::SrMl44 => make_bytes_fixed::<SrMl44>(pk, input, proof, context)?,
+            Suite::EdFn512 => make_bytes_delta::<EdFn512>(pk, input, proof, context)?,
+            Suite::SrFn512 => make_bytes_delta::<SrFn512>(pk, input, proof, context)?,
+            Suite::EdSh => make_bytes_stateless_suite::<EdSh>(pk, input, proof, context)?,
+            Suite::SrSh => make_bytes_stateless_suite::<SrSh>(pk, input, proof, context)?,
+        };
+        out.copy_from_slice(&bytes);
+        Ok(())
+    })
 }
 
 fn make_bytes_fixed<S: CoreSuite>(
@@ -580,12 +586,14 @@ mod tests {
             let mut proof = vec![0u8; vrf_proof_len(suite).unwrap()];
             let n = vrf_prove(suite, &sk, INPUT, &mut OsRng, &mut proof).unwrap();
             proof[n - 1] ^= 0x01;
-            let mut out = [0u8; VRF_OUTPUT_LEN];
+            // An output from an earlier call, which the error must clear.
+            let mut out = [0xa5u8; VRF_OUTPUT_LEN];
             assert_eq!(
                 vrf_make_bytes(suite, &pk, INPUT, &proof[..n], OUT_CTX, &mut out),
                 Err(AbiError::InvalidProof),
                 "{suite:?} derived bytes from a tampered proof"
             );
+            assert_eq!(out, [0u8; VRF_OUTPUT_LEN], "{suite:?} left stale output");
         }
     }
 

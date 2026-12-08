@@ -967,7 +967,9 @@ them apart handles all of them wrongly.
 An entropy failure during hedged signing or hedged VRF generation returns its
 own error, `EntropyFailure` (ABI 25). The failure is transient. It spends no
 leaf and no budget unit, so a retry is safe. After any error from a signing
-or proving call, the caller's output buffer holds zeros.
+or proving call, the caller's output buffer holds zeros, and
+`pqhybridsign_abi::vrf_make_bytes` keeps the same rule for the output it
+derives.
 
 Merlin encodes the length of each transcript field as a `u32` and panics on a
 longer field. The sr25519 code checks the label, the message, the VRF input,
