@@ -47,7 +47,9 @@ struct CountingAllocator;
 )]
 // SAFETY: every call forwards its arguments unchanged to `System`, which
 // upholds the `GlobalAlloc` contract. The counter is const-initialised and
-// has no destructor, so touching it neither allocates nor unwinds.
+// has no destructor, so touching it neither allocates nor unwinds. That
+// relies on native thread-local storage, where the first access does not
+// allocate; every target these tests run on has it.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         HEAP_BYTES_REQUESTED.with(|n| n.set(n.get() + layout.size()));
