@@ -294,8 +294,9 @@ decoder.
 
 Decoding follows parse-do-not-validate. A composite value exists only after
 every check in section 6 passes. Each signature verifier checks the structure
-of a signature before it builds `M'`, so the cost to refuse a malformed
-signature does not grow with the message.
+of a signature, and for EdSh and SrSh its path selector, before it builds
+`M'`, so the cost to refuse a malformed or wrong-path signature does not grow
+with the message.
 
 For EdSh and SrSh the decoder runs these steps in order:
 
