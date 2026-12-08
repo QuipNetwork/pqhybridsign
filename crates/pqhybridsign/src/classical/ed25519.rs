@@ -18,6 +18,24 @@ use zeroize::Zeroizing;
 /// applies the same rule at key admission. Keys from [`derive`] and
 /// signatures from [`sign`] are valid under both ZIP-215 and strict RFC 8032.
 ///
+/// # One key for raw signing and for the VRF is not supported
+///
+/// This component signs the message bytes as given. The `label` argument
+/// has no effect, because RFC 8032 has no place for one, so it does not
+/// separate one use of a key from another. With the `vrf` feature the same
+/// secret key also evaluates the RFC 9381 VRF. Both operations derive their
+/// nonce from the same secret prefix: signing hashes it with the message,
+/// and the VRF hashes it with the 32-byte encoding of the point `H`, which
+/// anyone can compute from the public key and the VRF input. A signature
+/// over those 32 bytes and a VRF proof for that input then share a nonce
+/// under two challenges, and the two together reveal the secret scalar.
+///
+/// Do not put one key behind both a signer that accepts arbitrary bytes and
+/// a VRF evaluator. An application that needs both derives a separate key
+/// for each purpose. The composite functions of this crate use one key for
+/// both and are not affected: every message they sign is a framed `M'`,
+/// which is longer than 32 bytes, so it is never the encoding of `H`.
+///
 /// [`derive`]: ClassicalScheme::derive
 /// [`sign`]: ClassicalScheme::sign
 /// [ZIP-215]: https://zips.z.cash/zip-0215

@@ -200,6 +200,15 @@ mod tests {
     const ED_ML44: &[u8] = b"hybrid-ed25519-mldsa44-v1\0";
     const KEY: [u8; KEY_COMMITMENT_LEN] = [0x5a; KEY_COMMITMENT_LEN];
 
+    /// The Ed25519 signing nonce and its VRF nonce differ only in what is
+    /// hashed after the secret prefix: the signed message, or the 32-byte
+    /// encoding of a curve point. No frame is that short, so a composite
+    /// signature never shares a nonce with a VRF proof under the same key.
+    #[test]
+    fn the_shortest_frame_is_longer_than_a_point_encoding() {
+        assert!(m_prime_len(b"", b"", b"").unwrap() > 32);
+    }
+
     /// The classical limit applies to the whole of `M'`, so the largest
     /// message is the limit less the header. A 32-bit `usize` cannot exceed
     /// the sr25519 limit.

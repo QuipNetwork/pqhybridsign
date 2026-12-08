@@ -23,6 +23,12 @@ pub(crate) fn check_transcript_len<C: ClassicalScheme>(len: usize) -> Result<()>
 /// Corresponds to the DH functions abstraction in the Noise Protocol
 /// Framework: a named primitive with fixed sizes that the generic
 /// composite layer never needs to look inside.
+///
+/// The composite functions are the supported interface, and they sign only
+/// framed messages. A caller that uses a component directly takes on what
+/// the framing provides. In particular, `label` separates domains only for
+/// a component that binds it: [`crate::classical::Sr25519`] does, and
+/// [`crate::classical::Ed25519`] ignores it.
 pub trait ClassicalScheme {
     /// Largest field, in bytes, that this component's transcript accepts.
     ///

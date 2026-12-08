@@ -240,6 +240,10 @@ fn bound_input_for_key(label: &[u8], public_key: &[u8], input: &[u8]) -> [u8; 32
 /// suites over one classical key still reach different pre-outputs on one
 /// input, because `input` is the [`bound_input`] that commits to the suite
 /// label.
+///
+/// A key used here must not also sit behind a signer that accepts arbitrary
+/// bytes. [`crate::classical::Ed25519`] says why: its signing nonce and its
+/// VRF nonce come from the same secret prefix.
 pub trait ClassicalVrf: ClassicalScheme {
     /// Length in bytes of this component's classical VRF proof, the value
     /// written into `proof_out` by [`Self::vrf_evaluate`].

@@ -199,6 +199,16 @@ so the fixed `SIGNATURE_LEN` and immutable secret key that `PqScheme` declares
 do not hold. `StatefulSuite` pairs a `ClassicalScheme` with a
 `PqStatefulScheme` and carries the same label bytes and registry byte count.
 
+The composite functions are the supported interface. The Ed25519 component
+signs the bytes it receives and ignores the label, and its VRF derives the
+nonce from the same secret prefix as its signer. A signature over the 32-byte
+encoding of the VRF point `H` and a VRF proof for the same input then share a
+nonce, which reveals the secret scalar. One key behind both a signer of
+arbitrary bytes and a VRF evaluator is not supported, and an application that
+needs both derives a separate key for each. The composite functions use one
+key for both safely, because each message they sign is a framed `M'` of more
+than 32 bytes.
+
 ### Suite declaration
 
 One macro declares each instance:
