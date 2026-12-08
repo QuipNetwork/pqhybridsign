@@ -45,15 +45,16 @@ fn composite_sizes_are_the_component_sums() {
 }
 
 /// Key derivation once copied `prefix || label` into an 80-byte buffer, so
-/// the longest label was 70 bytes for the component seeds and 66 for the
-/// dedicated VRF seed. The lengths here sit on each side of both limits. The
-/// reference concatenates the info string itself, so a derivation that drops,
+/// each prefix had its own label limit: 70 bytes for `classical/`, 77 for
+/// `pq/` and 66 for `vrf-stateless/`. One length is that of a registry
+/// label, and the other is above all three old limits. The reference
+/// concatenates the info string itself, so a derivation that drops,
 /// truncates or reorders part of a long label fails here.
 #[test]
 fn long_label_seeds_match_concatenated_hkdf_info() {
     let root = [7; 32];
     let reference = hkdf::Hkdf::<sha2::Sha256>::new(Some(b"hybrid-sig"), &root);
-    for length in [66, 67, 70, 71] {
+    for length in [26, 78] {
         let mut label = vec![b'x'; length - 1];
         label.push(0);
         let mut classical = [0; 32];

@@ -70,11 +70,10 @@ const JUNCTION_INFO_PREFIX: &[u8] = b"junction/hard/";
 const JUNCTION_INFO_LEN: usize = JUNCTION_INFO_PREFIX.len() + 32;
 
 /// Info prefix for the dedicated hybrid-VRF stateless-binding seed
-/// (specification section 20.3). Distinct from `classical/`, `pq/` above and
-/// `junction/hard/` below in its very first byte, so no label of any length
-/// can make this collide with either: a length-prefixed variable field and a
-/// fixed-width one only need to differ somewhere to stay unambiguous, and
-/// these differ at byte zero.
+/// (specification section 20.3). Distinct from `classical/`, `pq/` and
+/// `junction/hard/` above in its very first byte, so no label of any length
+/// can make this info string equal one of theirs: the label follows the
+/// prefix, and the strings already differ at byte zero.
 const VRF_STATELESS_INFO_PREFIX: &[u8] = b"vrf-stateless/";
 
 /// Derives a root seed dedicated to one stateful suite's hybrid VRF
