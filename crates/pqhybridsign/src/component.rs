@@ -83,6 +83,8 @@ pub trait ClassicalScheme {
     /// `sk` does not decode.
     /// [`Error::EntropyFailure`](crate::error::Error::EntropyFailure) if `rng`
     /// reports an error. The lengths are checked before `rng` is read.
+    /// [`Error::TranscriptTooLong`](crate::error::Error::TranscriptTooLong)
+    /// if `msg` or `label` exceeds [`Self::MAX_TRANSCRIPT_FIELD_LEN`].
     fn sign(
         sk: &[u8],
         msg: &[u8],

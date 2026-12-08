@@ -183,6 +183,8 @@ pub fn signing_key_from_secret<'a, S: DeltaSuite>(
 /// component's actual signature length does not fit
 /// `S::MIN_PQ_SIG_LEN..=S::MIN_PQ_SIG_LEN + 255`.
 /// [`Error::ComponentFailure`] when a component rejects its key.
+/// [`Error::TranscriptTooLong`] when `M'` is longer than the classical
+/// component accepts.
 /// [`Error::EntropyFailure`] when `rng` reports an error. That failure is
 /// transient and spends nothing, so the same call is safe to retry.
 /// On any error, all of `sig_out` is zeroed, so it holds no usable data.

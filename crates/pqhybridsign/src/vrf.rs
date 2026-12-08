@@ -266,7 +266,8 @@ pub trait ClassicalVrf: ClassicalScheme {
     /// [`Error::BadLength`] if any buffer is the wrong size,
     /// [`Error::ComponentFailure`] if the secret key does not decode,
     /// [`Error::EntropyFailure`] if `rng` reports an error. The lengths are
-    /// checked before `rng` is read.
+    /// checked before `rng` is read. [`Error::TranscriptTooLong`] if `label`
+    /// or `input` is longer than the component's transcript accepts.
     fn vrf_evaluate(
         sk: &[u8],
         label: &'static [u8],
@@ -317,7 +318,8 @@ pub trait ClassicalVrf: ClassicalScheme {
     /// # Errors
     ///
     /// [`Error::ComponentFailure`] if the public key or the pre-output does
-    /// not decode to a valid group element.
+    /// not decode to a valid group element. [`Error::TranscriptTooLong`] if
+    /// a field or `B` is longer than the component's transcript accepts.
     fn vrf_make_bytes<B: Default + AsMut<[u8]>>(
         pk: &[u8],
         label: &'static [u8],
@@ -606,7 +608,8 @@ where
 /// not verify under `pk` and `input`, including a public key or pre-output
 /// that does not decode. [`Error::ComponentFailure`] if `B` is wider than
 /// the classical component can fill, which is 16 320 bytes under the
-/// Ed25519 suites.
+/// Ed25519 suites. [`Error::TranscriptTooLong`] if `context` or `B` is
+/// longer than the classical component's transcript accepts.
 pub fn make_bytes<S: Suite, B: Default + AsMut<[u8]>>(
     pk: &[u8],
     input: &[u8],

@@ -118,7 +118,9 @@ functions are removed or changed, and every version field is 0.2.0.
   entropy failure.
 - `Error::TranscriptTooLong` and `StatefulSignError::TranscriptTooLong`:
   signing returns it for a message that sr25519 cannot take, where it
-  panicked before. The ABI reports `AbiError::BadLength` (1).
+  panicked before. The ABI reports `AbiError::BadLength` (1). A classical
+  component states its limit in the new provided constant
+  `ClassicalScheme::MAX_TRANSCRIPT_FIELD_LEN`.
 - Bindings: the five seed functions and `keygen_from_component_seeds`, with
   `AbiError::HdIndexOutOfRange` (23) and `AbiError::InvalidDerivationPath`
   (24) in the ABI. C has the same names with a `pqhs_` prefix,

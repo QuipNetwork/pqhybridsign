@@ -406,7 +406,8 @@ pub trait StatefulHybridSignatureScheme {
     /// no longer agree on the next leaf; the key is finished and must be
     /// rotated. [`StatefulSignError::JournalKeyMismatch`] means the journal
     /// is not this key's journal at all; the key is fine and the pairing is
-    /// not, so nothing is consumed.
+    /// not, so nothing is consumed. [`StatefulSignError::TranscriptTooLong`]
+    /// means the classical component cannot take `M'`; nothing is consumed.
     fn sign_stateful(
         sk: &mut Self::SecretKey,
         journal: &mut impl LeafJournal,
@@ -454,7 +455,8 @@ pub trait StatefulHybridSignatureScheme {
     /// this key's stateless material is spent; nothing is recorded and no
     /// signature is built. [`StatefulSignError::BudgetStoreFailed`] if the
     /// store could not read the count or durably record the spend; nothing is
-    /// recorded either.
+    /// recorded either. [`StatefulSignError::TranscriptTooLong`] if the
+    /// classical component cannot take `M'`; nothing is recorded either.
     /// Otherwise a [`StatefulSignError`] if the primitive rejects the inputs
     /// or fails internally.
     fn sign_stateless(

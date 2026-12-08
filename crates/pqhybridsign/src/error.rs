@@ -122,8 +122,8 @@ impl fmt::Display for Error {
             Self::BadLength { expected, actual } => {
                 write!(f, "bad length: expected {expected} bytes, got {actual}")
             }
-            Self::TranscriptTooLong => f.write_str("transcript field exceeds the supported length"),
             Self::ContextTooLong => write!(f, "context exceeds 255 bytes"),
+            Self::TranscriptTooLong => f.write_str("transcript field exceeds the supported length"),
             Self::OutputBufferTooSmall { needed, actual } => {
                 write!(
                     f,

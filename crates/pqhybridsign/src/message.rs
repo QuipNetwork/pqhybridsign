@@ -149,7 +149,7 @@ mod tests {
     /// the sr25519 limit.
     #[cfg(target_pointer_width = "64")]
     #[test]
-    fn transcript_lengths_are_checked_before_framing() {
+    fn frame_length_boundary_is_exact() {
         use crate::classical::Sr25519;
         let limit = u32::MAX as usize;
         let ctx = [0u8; 8];
