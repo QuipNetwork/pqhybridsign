@@ -129,7 +129,8 @@ fn vrf_proof_len(suite: PySuite) -> PyResult<usize> {
 ///
 /// `WrongEntryPointForSuiteError` for ED_SH and SR_SH. `BadLengthError` if
 /// `secret_key` is not the suite's secret-key length. `ComponentFailureError`
-/// if either component rejects its key.
+/// if either component rejects its key or the operating system's random
+/// source reports a failure.
 #[pyfunction]
 fn vrf_prove(
     py: Python<'_>,

@@ -218,8 +218,8 @@
 #define PQHS_ERR_TRAILING_BYTES 7
 
 /**
- * A component crate reported an internal failure. Mirrors
- * `AbiError::ComponentFailure`.
+ * A component failed, including when the process's random source reported
+ * an error during a hedged operation. Mirrors `AbiError::ComponentFailure`.
  */
 #define PQHS_ERR_COMPONENT_FAILURE 8
 
@@ -1034,6 +1034,9 @@ int pqhs_derive_hard_junction_path(const uint8_t *parent,
  * Hedged (randomized) signing for `suite`. Writes the signature into
  * `sig_out` and the number of bytes written into `*sig_written`.
  *
+ * On a nonzero return, discard `sig_out`. It can hold the classical
+ * signature with no post-quantum signature after it.
+ *
  * # Errors
  *
  * `PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE` for ED-SH or SR-SH: use
@@ -1043,9 +1046,9 @@ int pqhs_derive_hard_junction_path(const uint8_t *parent,
  * [`pqhs_signature_len`](crate::pqhs_signature_len) needs for this
  * message. `PQHS_ERR_COMPONENT_FAILURE` if `sk` does not decode or a half
  * of it is inconsistent with itself, for example an Ed25519 half whose
- * stored public key is not the public key of its seed.
- * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero
- * length is null, or if `sig_written` is null.
+ * stored public key is not the public key of its seed, or if the process's
+ * random source reports a failure. `PQHS_ERR_NULL_POINTER` if a pointer
+ * paired with a nonzero length is null, or if `sig_written` is null.
  *
  * # Safety
  *
@@ -1848,14 +1851,19 @@ int pqhs_vrf_proof_len(uint8_t suite, size_t *out);
  * [`crate::pqhs_sign`] refuses them: a call that looks free and is not is
  * the worst failure mode this crate could offer.
  *
+ * On a nonzero return, discard `proof_out`. It can hold the classical
+ * pre-output and proof with no post-quantum binding after them.
+ *
  * # Errors
  *
  * `PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE` for ED-SH or SR-SH: use
  * [`pqhs_vrf_prove_stateless`] instead. `PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL` if
  * `proof_out` is smaller than [`pqhs_vrf_proof_len`] needs for this input.
  * `PQHS_ERR_BAD_LENGTH` if `sk` is not the suite's secret-key length.
- * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
- * null, or if `proof_written` is null.
+ * `PQHS_ERR_COMPONENT_FAILURE` if a component rejects the key or the
+ * process's random source reports a failure. `PQHS_ERR_NULL_POINTER` if a
+ * pointer paired with a nonzero length is null, or if `proof_written` is
+ * null.
  *
  * # Safety
  *
@@ -2082,7 +2090,9 @@ void pqhs_vrf_key_free(PqhsVrfKey *key);
  * the write did not become durable; nothing was recorded either.
  * `PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL` if `proof_out` is shorter than
  * [`pqhs_vrf_proof_len`] needs. `PQHS_ERR_COMPONENT_FAILURE` if a
- * component rejects the key. `PQHS_ERR_NULL_POINTER` if `key` is null, if
+ * component rejects the key or the process's random source reports a
+ * failure, which spends no budget unit. `PQHS_ERR_NULL_POINTER` if `key`
+ * is null, if
  * a pointer paired with a nonzero length is null, if `proof_written` is
  * null, if `budget` is null, or if either of `budget`'s callbacks is
  * null.

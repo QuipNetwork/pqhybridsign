@@ -43,8 +43,8 @@ pub const PQHS_ERR_LEAF_COUNT_OUT_OF_RANGE: c_int = 6;
 /// Bytes remained past the length an encoding implied. Mirrors
 /// `AbiError::TrailingBytes`.
 pub const PQHS_ERR_TRAILING_BYTES: c_int = 7;
-/// A component crate reported an internal failure. Mirrors
-/// `AbiError::ComponentFailure`.
+/// A component failed, including when the process's random source reported
+/// an error during a hedged operation. Mirrors `AbiError::ComponentFailure`.
 pub const PQHS_ERR_COMPONENT_FAILURE: c_int = 8;
 /// A rotation payload carried an unknown rotation kind. Mirrors
 /// `AbiError::BadRotationKind`.

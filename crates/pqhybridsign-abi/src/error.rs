@@ -52,8 +52,9 @@ pub enum AbiError {
     /// Bytes remained past the length an encoding implied. Mirrors
     /// [`CoreError::TrailingBytes`].
     TrailingBytes = 7,
-    /// A component crate (the classical or post-quantum primitive)
-    /// reported an internal failure. Mirrors [`CoreError::ComponentFailure`].
+    /// A component (the classical or post-quantum primitive) failed,
+    /// including when its hedging RNG reported an error. Mirrors
+    /// [`CoreError::ComponentFailure`].
     ComponentFailure = 8,
     /// A rotation payload carried an unknown rotation kind. Mirrors
     /// [`CoreError::BadRotationKind`]. Rotation itself is out of scope for

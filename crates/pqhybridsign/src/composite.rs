@@ -241,6 +241,10 @@ pub fn signing_key_from_secret<'a, S: Suite>(
 /// [`Error::ContextTooLong`] if `ctx` exceeds 255 bytes. `M'` carries the
 /// context length in a single byte, so 255 is a hard ceiling rather than a
 /// buffer limit, and no feature or buffer size raises it.
+///
+/// [`Error::ComponentFailure`] if a component rejects its key or `rng`
+/// reports an entropy error. Discard `sig_out` on any error. The classical
+/// component signs first, so its signature can already be in the buffer.
 pub fn sign<S: Suite>(
     key: &SigningKey<'_, S>,
     msg: &[u8],

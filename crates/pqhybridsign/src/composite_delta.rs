@@ -180,6 +180,9 @@ pub fn signing_key_from_secret<'a, S: DeltaSuite>(
 /// encoding needs. [`Error::DeltaLengthOutOfRange`] when the post-quantum
 /// component's actual signature length does not fit
 /// `S::MIN_PQ_SIG_LEN..=S::MIN_PQ_SIG_LEN + 255`.
+/// [`Error::ComponentFailure`] when a component rejects its key or `rng`
+/// reports an entropy error. Discard `sig_out` on any error. The classical
+/// component signs first, so its signature can already be in the buffer.
 pub fn sign<S: DeltaSuite>(
     key: &SigningKey<'_, S>,
     msg: &[u8],

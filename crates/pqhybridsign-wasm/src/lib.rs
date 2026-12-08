@@ -489,8 +489,9 @@ pub fn keygen_from_component_seeds(
 ///
 /// A JavaScript `Error` if `suite` is not one of the four stateless
 /// suites, if `secret_key` is not exactly
-/// `pqhybridsign_wasm::secretKeyLen(suite)` bytes, or if `secret_key` does
-/// not decode or a half of it is inconsistent with itself.
+/// `pqhybridsign_wasm::secretKeyLen(suite)` bytes, if `secret_key` does
+/// not decode or a half of it is inconsistent with itself, or if the
+/// runtime's random source reports a failure.
 #[wasm_bindgen]
 pub fn sign(
     suite: &str,
@@ -1757,7 +1758,8 @@ pub fn vrf_proof_len(suite: &str) -> Result<u32, JsValue> {
 /// A JavaScript `Error` if `suite` is not one of `"ED-ML-44"` through `"SR-FN-512"`, if
 /// `suite` is `"ED-SH"` or `"SR-SH"` (naming `deriveVrfStatelessKey` as the entry
 /// point to use instead), if `secretKey` is not the suite's secret-key
-/// length, or if either component rejects its key.
+/// length, if either component rejects its key, or if the runtime's random
+/// source reports a failure.
 #[wasm_bindgen(js_name = vrfProve)]
 pub fn vrf_prove(suite: &str, secret_key: Vec<u8>, input: &[u8]) -> Result<Uint8Array, JsValue> {
     let secret_key = Zeroizing::new(secret_key);

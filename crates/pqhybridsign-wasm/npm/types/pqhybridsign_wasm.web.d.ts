@@ -490,8 +490,9 @@ export function secretKeyLen(suite: string): number;
  *
  * A JavaScript `Error` if `suite` is not one of the four stateless
  * suites, if `secret_key` is not exactly
- * `pqhybridsign_wasm::secretKeyLen(suite)` bytes, or if `secret_key` does
- * not decode or a half of it is inconsistent with itself.
+ * `pqhybridsign_wasm::secretKeyLen(suite)` bytes, if `secret_key` does
+ * not decode or a half of it is inconsistent with itself, or if the
+ * runtime's random source reports a failure.
  */
 export function sign(suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
 
@@ -798,7 +799,8 @@ export function vrfProofLen(suite: string): number;
  * A JavaScript `Error` if `suite` is not one of `"ED-ML-44"` through `"SR-FN-512"`, if
  * `suite` is `"ED-SH"` or `"SR-SH"` (naming `deriveVrfStatelessKey` as the entry
  * point to use instead), if `secretKey` is not the suite's secret-key
- * length, or if either component rejects its key.
+ * length, if either component rejects its key, or if the runtime's random
+ * source reports a failure.
  */
 export function vrfProve(suite: string, secret_key: Uint8Array, input: Uint8Array): Uint8Array;
 

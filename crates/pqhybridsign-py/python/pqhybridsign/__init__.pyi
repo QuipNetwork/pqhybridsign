@@ -250,7 +250,10 @@ def sign(
     suite: Suite, sk: ReadableBuffer, msg: ReadableBuffer, ctx: ReadableBuffer
 ) -> bytes:
     """Hedged (randomized) signing for `suite` (one of the four stateless
-    suites)."""
+    suites).
+
+    Raises `ComponentFailureError` if `sk` does not decode or the operating
+    system's random source reports a failure."""
 
 def sign_deterministic(
     suite: Suite,
@@ -557,7 +560,9 @@ def vrf_prove(suite: Suite, secret_key: ReadableBuffer, input: ReadableBuffer) -
     few-time stateless budget per evaluation and prove through
     `VrfStatelessKey.prove` instead.
 
-    Raises `WrongEntryPointForSuiteError` for ED_SH and SR_SH."""
+    Raises `WrongEntryPointForSuiteError` for ED_SH and SR_SH, and
+    `ComponentFailureError` if a component rejects its key or the operating
+    system's random source reports a failure."""
 
 def vrf_prove_deterministic(
     suite: Suite, secret_key: ReadableBuffer, input: ReadableBuffer

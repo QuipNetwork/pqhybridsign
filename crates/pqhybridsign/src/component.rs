@@ -55,6 +55,14 @@ pub trait ClassicalScheme {
     /// [`StatefulSuite::ROTATE_LABEL`](crate::suite::StatefulSuite::ROTATE_LABEL)
     /// on the rotation path), used as the schnorrkel signing context where
     /// the component needs one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadLength`](crate::error::Error::BadLength) if `sk` or
+    /// `sig_out` is the wrong size.
+    /// [`Error::ComponentFailure`](crate::error::Error::ComponentFailure) if
+    /// `sk` does not decode or `rng` reports an entropy error. The lengths
+    /// are checked before `rng` is read.
     fn sign(
         sk: &[u8],
         msg: &[u8],
@@ -119,6 +127,13 @@ pub trait PqScheme {
     fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()>;
 
     /// Hedged signing.
+    ///
+    /// # Errors
+    ///
+    /// An error if a buffer is the wrong size.
+    /// [`Error::ComponentFailure`](crate::error::Error::ComponentFailure) if
+    /// `sk` does not decode or `rng` reports an entropy error. The lengths
+    /// are checked before `rng` is read.
     fn sign(
         sk: &[u8],
         msg: &[u8],

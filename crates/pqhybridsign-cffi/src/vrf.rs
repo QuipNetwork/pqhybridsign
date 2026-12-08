@@ -60,14 +60,19 @@ pub unsafe extern "C" fn pqhs_vrf_proof_len(suite: u8, out: *mut usize) -> c_int
 /// [`crate::pqhs_sign`] refuses them: a call that looks free and is not is
 /// the worst failure mode this crate could offer.
 ///
+/// On a nonzero return, discard `proof_out`. It can hold the classical
+/// pre-output and proof with no post-quantum binding after them.
+///
 /// # Errors
 ///
 /// `PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE` for ED-SH or SR-SH: use
 /// [`pqhs_vrf_prove_stateless`] instead. `PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL` if
 /// `proof_out` is smaller than [`pqhs_vrf_proof_len`] needs for this input.
 /// `PQHS_ERR_BAD_LENGTH` if `sk` is not the suite's secret-key length.
-/// `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
-/// null, or if `proof_written` is null.
+/// `PQHS_ERR_COMPONENT_FAILURE` if a component rejects the key or the
+/// process's random source reports a failure. `PQHS_ERR_NULL_POINTER` if a
+/// pointer paired with a nonzero length is null, or if `proof_written` is
+/// null.
 ///
 /// # Safety
 ///
@@ -518,7 +523,9 @@ pub unsafe extern "C" fn pqhs_vrf_key_free(key: *mut PqhsVrfKey) {
 /// the write did not become durable; nothing was recorded either.
 /// `PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL` if `proof_out` is shorter than
 /// [`pqhs_vrf_proof_len`] needs. `PQHS_ERR_COMPONENT_FAILURE` if a
-/// component rejects the key. `PQHS_ERR_NULL_POINTER` if `key` is null, if
+/// component rejects the key or the process's random source reports a
+/// failure, which spends no budget unit. `PQHS_ERR_NULL_POINTER` if `key`
+/// is null, if
 /// a pointer paired with a nonzero length is null, if `proof_written` is
 /// null, if `budget` is null, or if either of `budget`'s callbacks is
 /// null.
