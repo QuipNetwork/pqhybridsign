@@ -6,7 +6,8 @@
 //! stateless budget, so run them in release mode.
 
 use super::{
-    fixture_dir, output_dir, vector_json, Transcript, Vector, INPUT, OUTPUT_CONTEXT, ROOT_SEED,
+    assert_classical_proof, fixture_dir, output_dir, vector_json, Transcript, Vector, INPUT,
+    OUTPUT_CONTEXT, ROOT_SEED,
 };
 use pqhybridsign::{
     component::{ClassicalScheme, PqStatefulScheme},
@@ -49,6 +50,7 @@ where
     assert_eq!(proof.len(), vrf::proof_len_stateless::<S>());
     assert!(vrf::verify_stateless::<S>(pk, INPUT, proof), "{name} proof");
     let transcript = Transcript::new(S::LABEL, pk, proof);
+    assert_classical_proof::<S::Classical>(name, pk, &transcript, proof);
     assert!(
         bool::from(<ShrincsScheme as PqStatefulScheme>::verify_stateless(
             &pk[<S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN..],

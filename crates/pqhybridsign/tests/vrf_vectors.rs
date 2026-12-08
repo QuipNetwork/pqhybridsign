@@ -146,20 +146,47 @@ where
     (pk, proof)
 }
 
+/// Check the classical part of `proof` as a VRF proof over the recorded bound
+/// input.
+///
+/// The binding message commits to the bound input whether or not the
+/// classical VRF evaluates it. Without this check a classical component that
+/// ignores its input still yields vectors that agree with themselves, and the
+/// recorded bound input is then a value that no proof depends on.
+fn assert_classical_proof<C: ClassicalVrf>(
+    name: &str,
+    pk: &[u8],
+    transcript: &Transcript,
+    proof: &[u8],
+) {
+    assert!(
+        bool::from(C::vrf_verify(
+            &pk[..C::PUBLIC_KEY_LEN],
+            vrf::VRF_DOMAIN,
+            &transcript.bound_input,
+            &proof[..vrf::PRE_OUTPUT_LEN],
+            &proof[vrf::PRE_OUTPUT_LEN..vrf::header_len::<C>()],
+        )),
+        "{name} classical proof"
+    );
+}
+
 /// Verify `proof` under `pk` and describe it as a vector.
 ///
 /// The whole-proof check alone would also pass on a proof that binds some
 /// message other than the recorded one, as long as the prover and the
 /// verifier agree on it. So this and the two other `describe` functions also
-/// check the post-quantum part of the proof directly, as a signature over the
-/// recorded binding message. That message commits to the recorded bound
-/// input, and through it to the recorded key commitment.
+/// check each part of the proof directly: the classical part as a VRF proof
+/// over the recorded bound input, and the post-quantum part as a signature
+/// over the recorded binding message. That message commits to the recorded
+/// bound input, and through it to the recorded key commitment.
 fn describe_fixed<S: Suite>(name: &str, pk: &[u8], proof: &[u8]) -> Vector
 where
     S::Classical: ClassicalVrf,
 {
     assert!(vrf::verify::<S>(pk, INPUT, proof), "{name} proof");
     let transcript = Transcript::new(S::LABEL, pk, proof);
+    assert_classical_proof::<S::Classical>(name, pk, &transcript, proof);
     assert!(
         bool::from(<S::Pq as PqScheme>::verify(
             &pk[<S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN..],
@@ -179,6 +206,7 @@ where
 {
     assert!(vrf::verify_delta::<S>(pk, INPUT, proof), "{name} proof");
     let transcript = Transcript::new(S::LABEL, pk, proof);
+    assert_classical_proof::<S::Classical>(name, pk, &transcript, proof);
     // The one-byte length delta sits between the header and the binding.
     assert!(
         bool::from(<S::Pq as PqScheme>::verify(
