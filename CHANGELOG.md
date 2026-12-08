@@ -116,6 +116,9 @@ functions are removed or changed, and every version field is 0.2.0.
   (25), C has `PQHS_ERR_ENTROPY_FAILURE` (25) and Python has
   `EntropyFailureError`. JavaScript throws an `Error` whose message names the
   entropy failure.
+- `Error::TranscriptTooLong` and `StatefulSignError::TranscriptTooLong`:
+  signing returns it for a message that sr25519 cannot take, where it
+  panicked before. The ABI reports `AbiError::BadLength` (1).
 - Bindings: the five seed functions and `keygen_from_component_seeds`, with
   `AbiError::HdIndexOutOfRange` (23) and `AbiError::InvalidDerivationPath`
   (24) in the ABI. C has the same names with a `pqhs_` prefix,

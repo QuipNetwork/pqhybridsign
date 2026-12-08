@@ -969,6 +969,13 @@ own error, `EntropyFailure` (ABI 25). The failure is transient. It spends no
 leaf and no budget unit, so a retry is safe. After any error from a signing
 or proving call, the caller's output buffer holds zeros.
 
+Merlin encodes the length of each transcript field as a `u32` and panics on a
+longer field. The sr25519 code checks the label, the message, the VRF output
+context and the output slice against that ceiling before it uses a
+transcript. The composite layer checks the length of the complete `M'` before
+it builds one. A longer input returns `TranscriptTooLong` (ABI 1, `BadLength`)
+from signing, and verification returns `false`.
+
 Library code holds no `unwrap` or `expect` outside tests.
 
 `pqhybridsign` and `pqhybridsign-abi` write `fmt::Display` and
