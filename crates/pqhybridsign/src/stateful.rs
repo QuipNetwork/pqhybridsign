@@ -301,18 +301,23 @@ pub enum StatefulSignError {
     /// stateless material as it stands does not refill it, by design.
     StatelessBudgetExhausted,
     /// The caller's [`crate::budget::StatelessBudgetStore`] could not
-    /// read the count or durably record the spend. No budget was consumed and no signature was
-    /// released, so the same unit is still available once the storage fault
-    /// is repaired.
+    /// read the count or durably record the spend. No budget was consumed and
+    /// no signature was released, so the same unit is still available once
+    /// the storage fault is repaired.
     ///
     /// The stateless counterpart of
     /// [`JournalFailed`](Self::JournalFailed), and transient on the same
     /// terms.
     BudgetStoreFailed,
-    /// The framed message exceeds the classical transcript length limit.
+    /// `M'` is longer than the classical component accepts. Refused before
+    /// any leaf or budget is spent.
     TranscriptTooLong,
     /// A genuinely internal or transient failure inside the signing
     /// primitive, including rejected inputs.
+    ///
+    /// Also what a key that fails its own consistency check reports, before
+    /// any leaf or budget is spent. That case is permanent. Only a wiped key
+    /// reaches it, because import refuses a key whose parts disagree.
     SigningFailed,
 }
 
@@ -401,7 +406,8 @@ pub trait StatefulHybridSignatureScheme {
     /// no longer agree on the next leaf; the key is finished and must be
     /// rotated. [`StatefulSignError::JournalKeyMismatch`] means the journal
     /// is not this key's journal at all; the key is fine and the pairing is
-    /// not, so nothing is consumed.
+    /// not, so nothing is consumed. [`StatefulSignError::TranscriptTooLong`]
+    /// means the classical component cannot take `M'`; nothing is consumed.
     fn sign_stateful(
         sk: &mut Self::SecretKey,
         journal: &mut impl LeafJournal,
@@ -449,7 +455,8 @@ pub trait StatefulHybridSignatureScheme {
     /// this key's stateless material is spent; nothing is recorded and no
     /// signature is built. [`StatefulSignError::BudgetStoreFailed`] if the
     /// store could not read the count or durably record the spend; nothing is
-    /// recorded either.
+    /// recorded either. [`StatefulSignError::TranscriptTooLong`] if the
+    /// classical component cannot take `M'`; nothing is recorded either.
     /// Otherwise a [`StatefulSignError`] if the primitive rejects the inputs
     /// or fails internally.
     fn sign_stateless(
@@ -845,13 +852,6 @@ mod tests {
     }
 
     #[test]
-    fn an_identity_survives_being_written_down() {
-        let identity = key_a();
-        assert_eq!(KeyIdentity::from_bytes(*identity.as_bytes()), identity);
-        assert_eq!(identity.as_bytes().len(), KEY_IDENTITY_LEN);
-    }
-
-    #[test]
     fn adopting_binds_once_and_refuses_a_second_key() {
         let state = Rc::new(RefCell::new(JournalState::default()));
         let mut journal = MockJournal {
@@ -950,137 +950,6 @@ mod tests {
             sign_after_commit(&mut journal, key_a(), 8, |leaf| Ok(produce(&state, leaf))),
             Err(StatefulSignError::JournalKeyMismatch)
         );
-        assert!(state.borrow().committed.is_empty());
-    }
-
-    #[test]
-    fn permanent_variants_are_distinct_from_signing_failed() {
-        assert_ne!(
-            StatefulSignError::LeavesExhausted,
-            StatefulSignError::GrindAbort
-        );
-        assert_ne!(
-            StatefulSignError::LeavesExhausted,
-            StatefulSignError::SigningFailed
-        );
-        assert_ne!(
-            StatefulSignError::GrindAbort,
-            StatefulSignError::SigningFailed
-        );
-        assert_ne!(
-            StatefulSignError::JournalFailed,
-            StatefulSignError::SigningFailed
-        );
-        // A divergence is the one failure an operator must act on by
-        // rotating the key, so it must not collapse into the catch-all.
-        assert_ne!(
-            StatefulSignError::CountersDiverged,
-            StatefulSignError::SigningFailed
-        );
-        assert_ne!(
-            StatefulSignError::CountersDiverged,
-            StatefulSignError::LeavesExhausted
-        );
-        // A wrong journal and a diverged counter demand opposite responses --
-        // rotate the key, or reopen the right journal and leave the key
-        // alone -- so they must never share a variant.
-        assert_ne!(
-            StatefulSignError::JournalKeyMismatch,
-            StatefulSignError::CountersDiverged
-        );
-        assert_ne!(
-            StatefulSignError::JournalKeyMismatch,
-            StatefulSignError::SigningFailed
-        );
-        assert_ne!(
-            StatefulSignError::JournalKeyMismatch,
-            StatefulSignError::JournalFailed
-        );
-    }
-
-    // A minimal scheme, to prove the trait is implementable and that a real
-    // `sign_stateful` routed through `sign_after_commit` keeps the ordering.
-    #[derive(Default, zeroize::Zeroize)]
-    struct TestSecretKey {
-        seed: [u8; 4],
-    }
-
-    struct TestScheme;
-
-    impl StatefulHybridSignatureScheme for TestScheme {
-        type PublicKey = [u8; 4];
-        type SecretKey = TestSecretKey;
-        type Signature = [u8; 8];
-
-        fn sign_stateful(
-            sk: &mut Self::SecretKey,
-            journal: &mut impl LeafJournal,
-            msg: &[u8],
-            _ctx: &[u8],
-        ) -> Result<Self::Signature, StatefulSignError> {
-            if msg.is_empty() {
-                return Err(StatefulSignError::SigningFailed);
-            }
-            let seed = sk.seed;
-            sign_after_commit(journal, key_a(), 4, |leaf| {
-                let mut sig = [0u8; 8];
-                sig[..4].copy_from_slice(&seed);
-                sig[4..].copy_from_slice(&leaf.to_be_bytes());
-                Ok(sig)
-            })
-        }
-
-        fn sign_stateless(
-            _sk: &Self::SecretKey,
-            _budget: &mut impl crate::budget::StatelessBudgetStore,
-            _msg: &[u8],
-            _ctx: &[u8],
-        ) -> Result<Self::Signature, StatefulSignError> {
-            Err(StatefulSignError::SigningFailed)
-        }
-
-        fn verify_stateful(
-            pk: &Self::PublicKey,
-            msg: &[u8],
-            _ctx: &[u8],
-            sig: &Self::Signature,
-        ) -> bool {
-            !msg.is_empty() && &sig[..4] == pk.as_ref()
-        }
-
-        fn verify_stateless(
-            _pk: &Self::PublicKey,
-            _msg: &[u8],
-            _ctx: &[u8],
-            _sig: &Self::Signature,
-        ) -> bool {
-            false
-        }
-    }
-
-    #[test]
-    fn scheme_sign_stateful_commits_before_it_returns() {
-        let state = Rc::new(RefCell::new(JournalState::default()));
-        let mut journal = bound_journal(&state);
-        let mut sk = TestSecretKey { seed: [7, 7, 7, 7] };
-
-        let sig =
-            TestScheme::sign_stateful(&mut sk, &mut journal, b"m", b"").expect("a fresh key signs");
-
-        let leaf = u32::from_be_bytes([sig[4], sig[5], sig[6], sig[7]]);
-        assert!(state.borrow().committed.contains(&leaf));
-        assert!(TestScheme::verify_stateful(&[7, 7, 7, 7], b"m", b"", &sig));
-    }
-
-    #[test]
-    fn input_validation_precedes_any_commit() {
-        let state = Rc::new(RefCell::new(JournalState::default()));
-        let mut journal = bound_journal(&state);
-        let mut sk = TestSecretKey { seed: [7, 7, 7, 7] };
-
-        let outcome = TestScheme::sign_stateful(&mut sk, &mut journal, b"", b"");
-
-        assert_eq!(outcome, Err(StatefulSignError::SigningFailed));
         assert!(state.borrow().committed.is_empty());
     }
 

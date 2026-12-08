@@ -11,21 +11,17 @@
 
 use std::cell::RefCell;
 
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyType};
 use rand_core::OsRng;
 use zeroize::Zeroizing;
 
-use pqhybridsign_abi::{AbiError, BudgetKey, VrfVersion, MASTER_SEED_LEN, VRF_OUTPUT_LEN};
+use pqhybridsign_abi::{AbiError, BudgetKey, ROOT_SEED_LEN, VRF_OUTPUT_LEN};
 
 use crate::bytes_in::extract_bytes;
 use crate::errors::to_py_err;
 use crate::suite::PySuite;
-
-fn vrf_version(name: &str) -> PyResult<VrfVersion> {
-    VrfVersion::from_name(name).ok_or_else(|| PyValueError::new_err("version must be 'v1' or 'v2'"))
-}
 
 /// A [`pqhybridsign_abi::StatelessBudgetStore`] backed by a Python object
 /// exposing `consumed(key: bytes) -> int | None` and
@@ -116,8 +112,6 @@ fn vrf_proof_len(suite: PySuite) -> PyResult<usize> {
 }
 
 /// Evaluate the hybrid VRF for `suite`. Returns the proof as `bytes`.
-/// Pass `version="v2"` to bind the proof to the complete composite public key.
-/// Omitting the keyword selects v1.
 ///
 /// Two evaluations of one input under one key give the same
 /// `vrf_make_bytes` result, so a prover cannot re-roll for a better value;
@@ -135,29 +129,28 @@ fn vrf_proof_len(suite: PySuite) -> PyResult<usize> {
 ///
 /// `WrongEntryPointForSuiteError` for ED_SH and SR_SH. `BadLengthError` if
 /// `secret_key` is not the suite's secret-key length. `ComponentFailureError`
-/// if either component rejects its key.
-#[pyfunction(signature = (suite, secret_key, input, *, version="v1"))]
+/// if either component rejects its key. `EntropyFailureError` if the
+/// operating system's random source reports a failure. That failure is
+/// transient and spends nothing, so the same call is safe to retry.
+#[pyfunction]
 fn vrf_prove(
     py: Python<'_>,
     suite: PySuite,
     secret_key: &Bound<'_, PyAny>,
     input: &Bound<'_, PyAny>,
-    version: &str,
 ) -> PyResult<Py<PyBytes>> {
-    let version = vrf_version(version)?;
     let suite = suite.into();
     let secret_key = extract_bytes(py, secret_key)?;
     let input = extract_bytes(py, input)?;
 
     let mut proof = vec![0u8; pqhybridsign_abi::vrf_proof_len(suite).map_err(to_py_err)?];
-    let n = version
-        .prove(suite, &secret_key, &input, &mut OsRng, &mut proof)
+    let n = pqhybridsign_abi::vrf_prove(suite, &secret_key, &input, &mut OsRng, &mut proof)
         .map_err(to_py_err)?;
     Ok(PyBytes::new(py, &proof[..n]).unbind())
 }
 
 /// Evaluate the hybrid VRF for `suite` with a reproducible classical proof.
-/// Returns the proof as `bytes`. The `version` keyword works as in `vrf_prove`.
+/// Returns the proof as `bytes`.
 ///
 /// The four stateless suites only, on the same terms as `vrf_prove`:
 /// ED_SH and SR_SH spend a few-time budget unit and prove through
@@ -166,29 +159,24 @@ fn vrf_prove(
 /// # Errors
 ///
 /// The same as `vrf_prove`.
-#[pyfunction(signature = (suite, secret_key, input, *, version="v1"))]
+#[pyfunction]
 fn vrf_prove_deterministic(
     py: Python<'_>,
     suite: PySuite,
     secret_key: &Bound<'_, PyAny>,
     input: &Bound<'_, PyAny>,
-    version: &str,
 ) -> PyResult<Py<PyBytes>> {
-    let version = vrf_version(version)?;
     let suite = suite.into();
     let secret_key = extract_bytes(py, secret_key)?;
     let input = extract_bytes(py, input)?;
 
     let mut proof = vec![0u8; pqhybridsign_abi::vrf_proof_len(suite).map_err(to_py_err)?];
-    let n = version
-        .prove_deterministic(suite, &secret_key, &input, &mut proof)
+    let n = pqhybridsign_abi::vrf_prove_deterministic(suite, &secret_key, &input, &mut proof)
         .map_err(to_py_err)?;
     Ok(PyBytes::new(py, &proof[..n]).unbind())
 }
 
 /// Verify a hybrid VRF proof for `suite`. Both halves must accept.
-/// Select `version` from trusted protocol state. Proofs carry no version tag.
-/// For ED_SH and SR_SH, supply the trusted verify-form public key.
 ///
 /// Covers all six suites: verifying never spends anything, so there is
 /// nothing to keep apart by statefulness.
@@ -198,28 +186,30 @@ fn vrf_prove_deterministic(
 /// argument that is neither `bytes` nor `bytearray` (a `str`, a
 /// `memoryview`, `None`, ...) still raises `TypeError` from the input
 /// conversion, before verification runs.
-#[pyfunction(signature = (suite, public_key, input, proof, *, version="v1"))]
+#[pyfunction]
 fn vrf_verify(
     py: Python<'_>,
     suite: PySuite,
     public_key: &Bound<'_, PyAny>,
     input: &Bound<'_, PyAny>,
     proof: &Bound<'_, PyAny>,
-    version: &str,
 ) -> PyResult<bool> {
-    let version = vrf_version(version)?;
     let suite = suite.into();
     let public_key = extract_bytes(py, public_key)?;
     let input = extract_bytes(py, input)?;
     let proof = extract_bytes(py, proof)?;
-    Ok(version.verify(suite, &public_key, &input, &proof))
+    Ok(pqhybridsign_abi::vrf_verify(
+        suite,
+        &public_key,
+        &input,
+        &proof,
+    ))
 }
 
 /// Derive 32 output bytes from a verified VRF proof for `suite`.
 ///
 /// This verifies the proof first, the same check `vrf_verify` makes, and
-/// derives only on success. Select the same `version` used for proving.
-/// V2 changes the output for a given key, input and context.
+/// derives only on success.
 ///
 /// `context` separates two uses of one proof: the same proof under
 /// `b"leadership"` and `b"randomness"` gives unrelated bytes, so one
@@ -231,7 +221,7 @@ fn vrf_verify(
 /// `BadLengthError` if `public_key` or `proof` is not the suite's length.
 /// `InvalidProofError` if the proof does not verify under `public_key` and
 /// `input`, including a public key or pre-output that does not decode.
-#[pyfunction(signature = (suite, public_key, input, proof, context, *, version="v1"))]
+#[pyfunction]
 fn vrf_make_bytes(
     py: Python<'_>,
     suite: PySuite,
@@ -239,9 +229,7 @@ fn vrf_make_bytes(
     input: &Bound<'_, PyAny>,
     proof: &Bound<'_, PyAny>,
     context: &Bound<'_, PyAny>,
-    version: &str,
 ) -> PyResult<Py<PyBytes>> {
-    let version = vrf_version(version)?;
     let suite = suite.into();
     let public_key = extract_bytes(py, public_key)?;
     let input = extract_bytes(py, input)?;
@@ -249,8 +237,7 @@ fn vrf_make_bytes(
     let context = extract_bytes(py, context)?;
 
     let mut out = [0u8; VRF_OUTPUT_LEN];
-    version
-        .make_bytes(suite, &public_key, &input, &proof, &context, &mut out)
+    pqhybridsign_abi::vrf_make_bytes(suite, &public_key, &input, &proof, &context, &mut out)
         .map_err(to_py_err)?;
     Ok(PyBytes::new(py, &out).unbind())
 }
@@ -262,11 +249,11 @@ fn vrf_make_bytes(
 /// recovery. The key that carries an identity's rotation and recovery
 /// authority must not also spend that budget on VRF evaluations, so this
 /// type holds a **separate**, dedicated key: `derive` gets one from the
-/// master seed under a label disjoint from the identity key's, so the two
+/// root seed under a label disjoint from the identity key's, so the two
 /// never collide.
 ///
 /// The key lives only in memory. There is no export and no way to recover
-/// one from bytes: a dedicated VRF key is derived from the master seed
+/// one from bytes: a dedicated VRF key is derived from the root seed
 /// when it is needed, not stored. `derive` is deliberately the only
 /// constructor this binding exposes -- the ABI's `adopt_unchecked` (build
 /// one from a caller-supplied blob, on the caller's unverified word that
@@ -275,6 +262,15 @@ fn vrf_make_bytes(
 /// derives under; `adopt_unchecked` rests on an assertion a caller could
 /// get wrong, and that warning carries less weight across a language
 /// boundary than it does at a Rust call site.
+///
+/// One consequence: `prove` has no Python-level test. `derive` being the
+/// only constructor means exercising `prove` from Python costs a real
+/// keygen (about 47 seconds at a 128s profile), which the test suite does
+/// not pay for by default. The underlying call, `vrf_prove_stateless`, is
+/// covered at the ABI layer (see `pqhybridsign-abi`'s `vrf` module tests,
+/// `#[ignore]`d for the same cost and run by the profile-matrix job); what
+/// a Python test would add on top is confidence that this wrapper threads
+/// its arguments to that call correctly, and that gap is open here.
 #[pyclass(module = "pqhybridsign", name = "VrfStatelessKey")]
 pub(crate) struct VrfStatelessKey {
     inner: pqhybridsign_abi::VrfStatelessKey,
@@ -282,11 +278,11 @@ pub(crate) struct VrfStatelessKey {
 
 #[pymethods]
 impl VrfStatelessKey {
-    /// Derive a dedicated VRF key from `master` for `suite`.
+    /// Derive a dedicated VRF key from `root` for `suite`.
     ///
     /// Returns `(key, public_key)`. The derivation uses a label disjoint
     /// from the identity key's, so a VRF key and a rotation-and-recovery
-    /// identity key derived from the same master seed never collide.
+    /// identity key derived from the same root seed never collide.
     ///
     /// This runs a real key generation: about 47 seconds at a 128s
     /// profile. Released from the GIL while it runs, so other Python
@@ -296,17 +292,17 @@ impl VrfStatelessKey {
     ///
     /// `WrongEntryPointForSuiteError` for the four stateless suites: they
     /// have no stateful half and so no dedicated VRF key to derive.
-    /// `BadLengthError` if `master` is not 32 bytes. `ComponentFailureError`
+    /// `BadLengthError` if `root` is not 32 bytes. `ComponentFailureError`
     /// if derivation fails.
     #[classmethod]
     fn derive(
         _cls: &Bound<'_, PyType>,
         py: Python<'_>,
         suite: PySuite,
-        master: &Bound<'_, PyAny>,
+        root: &Bound<'_, PyAny>,
     ) -> PyResult<(Self, Py<PyBytes>)> {
         let suite = suite.into();
-        // Checked here, before `master` is converted, because the suite
+        // Checked here, before `root` is converted, because the suite
         // determines which length is even correct: a length verdict on a
         // suite this entry point does not serve tells the caller nothing
         // true. Written in terms of the suites this entry point DOES
@@ -318,15 +314,14 @@ impl VrfStatelessKey {
         ) {
             return Err(to_py_err(AbiError::WrongEntryPointForSuite));
         }
-        let master = extract_bytes(py, master)?;
-        let master: Zeroizing<[u8; MASTER_SEED_LEN]> = Zeroizing::new(
-            <[u8; MASTER_SEED_LEN]>::try_from(&master[..])
+        let root = extract_bytes(py, root)?;
+        let root: Zeroizing<[u8; ROOT_SEED_LEN]> = Zeroizing::new(
+            <[u8; ROOT_SEED_LEN]>::try_from(&root[..])
                 .map_err(|_| to_py_err(AbiError::BadLength))?,
         );
 
         let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
-        let inner =
-            py.detach(|| pqhybridsign_abi::VrfStatelessKey::derive(suite, &master, &mut pk));
+        let inner = py.detach(|| pqhybridsign_abi::VrfStatelessKey::derive(suite, &root, &mut pk));
         let inner = inner.map_err(to_py_err)?;
         Ok((Self { inner }, PyBytes::new(py, &pk).unbind()))
     }
@@ -339,8 +334,7 @@ impl VrfStatelessKey {
     /// return until the write is durable -- the same contract
     /// `StatefulSecretKey.sign_stateless`'s `budget` argument carries.
     ///
-    /// Pass the same durable store on every call for this key, across both
-    /// `version="v1"` (the default) and `version="v2"`. A fresh
+    /// Pass the same durable store on every call for this key. A fresh
     /// store on each call restarts the count from empty, so the few-time
     /// bound never advances and is exceeded with nothing reporting it.
     ///
@@ -350,25 +344,32 @@ impl VrfStatelessKey {
     ///
     /// `StatelessBudgetExhaustedError` if this key's stateless budget is
     /// spent; nothing was recorded and no complete hybrid proof was returned.
-    /// `BudgetStoreFailedError` if `budget.consumed` or `budget.record` otherwise
-    /// failed to run; nothing was recorded. Any exception `budget.consumed`
-    /// or `budget.record` itself raised is re-raised unchanged.
-    #[pyo3(signature = (budget, input, *, version="v1"))]
+    /// `BudgetStoreFailedError` if `budget.record` otherwise failed to run;
+    /// nothing was recorded. Any exception `budget.consumed` or
+    /// `budget.record` itself raised is re-raised unchanged, and a
+    /// `consumed` result that is not `None` or a non-negative integer raises
+    /// `TypeError` or `OverflowError`. Nothing is recorded in either case.
+    /// `EntropyFailureError` under SR_SH if the operating system's random
+    /// source reports a failure. That failure is transient and spends no
+    /// budget unit, so the same call is safe to retry.
     fn prove(
         &self,
         py: Python<'_>,
         budget: &Bound<'_, PyAny>,
         input: &Bound<'_, PyAny>,
-        version: &str,
     ) -> PyResult<Py<PyBytes>> {
-        let version = vrf_version(version)?;
         let input = extract_bytes(py, input)?;
         let suite = self.inner.suite();
         let mut proof = vec![0u8; pqhybridsign_abi::vrf_proof_len(suite).map_err(to_py_err)?];
         let mut budget = PyBudget::new(budget.clone());
 
-        let outcome =
-            version.prove_stateless(&self.inner, &mut budget, &input, &mut OsRng, &mut proof);
+        let outcome = pqhybridsign_abi::vrf_prove_stateless(
+            &self.inner,
+            &mut budget,
+            &input,
+            &mut OsRng,
+            &mut proof,
+        );
 
         if let Some(err) = budget.take_error() {
             return Err(err);

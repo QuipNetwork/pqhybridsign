@@ -150,61 +150,29 @@ hides the no-allocator half of the same module from the no-allocator run.
 The `stateful` suites need `std`, because the reference signer needs `std`
 today.
 
-### Ed25519 verification and key admission (QPA-01)
+### Ed25519 public-key admission
 
-Ed25519 public keys MUST decode to a point that is not small-order. The
-identity and points of order 2, 4 or 8 MUST be rejected, including their
-non-canonical encodings. This rule applies to key registration, imports,
-rotation targets and signature verification in EdMl44, EdFn512 and EdSh.
-A hybrid proof of possession does not make a small-order classical key safe:
-its classical signature is publicly constructible without a secret key.
+The ed25519 component rejects a public key that decodes to a point of small
+order, which includes the identity and every non-canonical encoding of such a
+point. Key import, rotation targets, and signature verification all apply this
+check through `ClassicalScheme::public_key_is_valid`. The reason is that a
+small-order key lets anyone construct a valid classical signature without a
+secret key, and that removes the classical half of the hybrid scheme. For
+every other key, verification follows ZIP-215 through `ed25519-zebra`. A
+second verifier of these suites must reject small-order keys. In a consensus
+deployment it must also use the ZIP-215 rules, because a strict RFC 8032
+verifier disagrees on non-canonical encodings and mixed-order keys.
 
-`ClassicalScheme::public_key_is_valid` exposes the component admission rule.
-Ed25519 overrides the default length check with decoding and small-order
-rejection. External registries must call it before trusting a key. Stateful
-public-key constructors and rotation verification enforce the same policy.
-These checks establish key suitability, not the identity of its owner.
+### Sr25519 public-key admission
 
-For admitted keys, verification retains ed25519-zebra's ZIP-215 rules:
-non-canonical encodings of A and R are accepted, s must be canonical, and the
-cofactored equation [8][s]B = [8]R + [8][k]A must hold. Mixed-order keys remain
-accepted. This change does not impose canonical encodings, prime-subgroup
-membership, small-order rejection of R, or the cofactorless equation.
-Implementations MUST agree on the acceptance rules in consensus deployments;
-substituting a strict verifier can still introduce other disagreements.
-
-Key derivation, signing, suite labels and wire formats are unchanged. The
-weak-key rejection is an acceptance change that requires coordinated
-activation in an existing consensus system.
-Tests assert weak-key rejection and honest signature compatibility, and fail
-on regressions. Dependency behavior is not a reason to waive this policy.
-
-### Sr25519 verification and key admission (QPA-02)
-
-Sr25519 public keys MUST decode to a non-identity Ristretto point. The
-identity encodes as 32 zero bytes and MUST be rejected in SrMl44, SrFn512
-and SrSh signature verification, public-key imports and rotation targets.
-Checking only the signature's R is insufficient: with an identity public
-key, both `R = identity, s = 0` and `R = B, s = 1` satisfy the signature
-equation for every message and signing context. A valid PQ signature does
-not restore the missing classical protection.
-
-`Sr25519::public_key_is_valid` exposes the admission rule through
-`ClassicalScheme`. Signature verification, VRF verification and VRF output
-derivation share the same checked parser. Stateful public-key constructors
-and rotation verification enforce this component policy. External registries
-MUST apply it before installing a key, in addition to authorization and
-proof-of-possession checks. For composite keys, check the full key length
-before passing the leading 32-byte classical component to the helper.
-
-Ristretto decoding already enforces canonical encodings; identity is its
-only low-order point. This change adds no signature-R restriction and
-changes no key derivation, signing, suite labels or wire formats. Existing
-consensus deployments must coordinate activation of the stricter acceptance
-rule and preserve historical verification where their protocol requires it.
-
-See the [remediation record](docs/qpa-02-remediation.md) for validation and
-the SDK key-admission trace.
+The sr25519 component rejects a public key that decodes to the Ristretto
+identity, whose encoding is 32 zero bytes. The secret scalar of that key is
+zero, so `R = B` with `s = 1` verifies for every message, and a check on `R`
+alone does not stop the forgery. Ristretto decoding rejects non-canonical
+encodings, and the identity is its only point of small order. Key import,
+rotation targets, signature verification, and the verifiable random function
+apply this rule. A second verifier of these suites must also reject the
+identity key.
 
 ### Component traits
 
@@ -268,15 +236,50 @@ on the leaf index and is only bounded at run time by
 Both components bind the same application message through `M'`:
 
 ```
-M' = Prefix(0x01) || Label || len(ctx) || ctx || M
+C  = SHA-256("pqhybridsign/composite-public-key/v2\0" ||
+             u64be(len(Label)) || Label || u64be(len(PK)) || PK)
+M' = Prefix(0x02) || Label || C || len(ctx) || ctx || M
 ```
 
 `Label` means the full null-terminated registry value. The same definition
 applies inside the HKDF `info` string. See Finding 2.
 
+`PK` is the complete composite public key, classical half first. For EdSh and
+SrSh, `PK` is the verify form, with the full 164-byte SHRINCS bundle. `C`
+binds both component signatures to one composite identity, so a classical
+signature from one key and a post-quantum signature from another do not
+verify together. The domain string of `C` is a fixed byte string. The `v2`
+in it is not a version selector.
+
+A signer commits to the public key that belongs to its secret key. For EdSh
+and SrSh it derives the classical half from the classical secret and takes
+the verify key from the SHRINCS secret. It compares that verify key with the
+cached one. Import refuses a mismatch, and signing checks again before it
+spends a leaf or any stateless budget. Lattice signing takes a `SigningKey`.
+`composite::signing_key` refuses a supplied public key that differs from the
+one derived from the secret. `composite::signing_key_from_secret` derives the
+public key and has nothing to compare it with, so it accepts a secret
+assembled from the halves of two keys and commits to that composite identity.
+
 For EdSh and SrSh the classical component signs `M'`. The SHRINCS component signs
 a canonical action hash built from `M'`, where `payload_hash = keccak256(M')`.
 Section 7.1 of the specification defines that mapping.
+
+The hybrid VRF binds the same `C`. Its classical VRF input is
+
+```
+SHA-256("pqhybridsign/hybrid-vrf-input/v2\0" || u64be(len(Label)) || Label
+        || C || u64be(len(input)) || input)
+```
+
+and every suite evaluates the classical VRF under the domain
+`"pqhybridsign/hybrid-vrf/v2\0"`. A proof verifies under no key except the
+composite key that produced it, and the output changes when either half of
+the key changes. The published vectors in
+`crates/pqhybridsign/tests/vectors/vrf/` pin the VRF transcript for all six
+suites. The rotation message `M'_rotation` uses the `M'` layout above
+with `RotationLabel` in place of `Label`, and with `C` computed under the
+ordinary `Label` over the current verify-form key.
 
 ## Encodings
 
@@ -290,7 +293,10 @@ decoder.
 | Path selected | EdSh, SrSh | `classical_sig(64) \|\| selector(1) \|\| body` |
 
 Decoding follows parse-do-not-validate. A composite value exists only after
-every check in section 6 passes.
+every check in section 6 passes. Each signature verifier checks the structure
+of a signature, and for EdSh and SrSh its path selector, before it builds
+`M'`, so the cost to refuse a malformed or wrong-path signature does not grow
+with the message.
 
 For EdSh and SrSh the decoder runs these steps in order:
 
@@ -405,11 +411,14 @@ restore a stateful signer. The blob is
 ClassicalSK || PqSecretKey || nextLeaf(4, big-endian) || PqVerifyKey
 ```
 
-Import validates in two layers. The component validates its own half, which
+Import validates in three layers. The component validates its own half, which
 for SHRINCS means upstream re-derives the root from the private seeds and so
 rejects a tampered root, a spliced field, and an out-of-range counter. The
 composite then cross-checks its counter field against the counter the
 imported component key holds, so the parts cannot be restored out of step.
+Last, the composite checks the cached verify key and the classical half
+against the secret. It refuses a blob that pairs a secret with the verify key
+of another key.
 `SecretKey::next_leaf` lets an integrator reconcile against the journal at
 restore time rather than discovering drift at signing time.
 
@@ -579,6 +588,11 @@ The spend is made durable before the signature is built. A crash between the
 two wastes one unit of budget, which is acceptable. Releasing a signature whose
 spend is not yet durable is not, because a restart would hand the same unit out
 again.
+
+`consumed` gives `Ok(None)` for material the store has never tracked and `Err`
+for a read it cannot complete. A read error stops the call before the store
+records a spend or the signer builds a signature. Taken as a missing entry, that
+error would restart the count at zero.
 
 #### How the stateless budget differs from the leaf journal
 
@@ -812,7 +826,7 @@ allocator.
 ## Seed derivation
 
 ```
-prk            = HKDF-Extract(salt = "hybrid-sig", ikm = master_seed)
+prk            = HKDF-Extract(salt = "hybrid-sig", ikm = root_seed)
 classical_seed = HKDF-Expand(prk, info = "classical/" || Label, L = 32)
 pq_seed        = HKDF-Expand(prk, info = "pq/"        || Label, L = P::SEED_LEN)
 ```
@@ -824,77 +838,109 @@ one residual that the code cannot remove. `Hkdf` holds the same key as an
 `hmac` 0.12 `HmacCore`, whose primed ipad and opad states expand exactly what
 the PRK expands. That type implements neither `Drop` nor `Zeroize` and exposes
 no field to reach, so neither `derive_component_seeds` nor any caller can wipe
-it. The fix in `derive.rs` removes one of the two copies, not both.
+it. `derive.rs` wipes the PRK copy that it owns, not the copy inside `Hkdf`.
+
+Secret input to SHA-512 goes through `SecretSha512`, which drives the `sha2`
+compression function directly. It wipes its message buffer after each block
+and its chaining state once the digest is written. The deterministic RNG, the
+sr25519 and FN-DSA nonce seeds, and the Ed25519 VRF key expansion and nonce
+use it. `SecretHmacSha512` and a PBKDF2-HMAC-SHA512 built on it keep the
+keyed ipad and opad states in `SecretSha512` values, so they are wiped too.
+The mnemonic derivations use them. The crate cannot wipe the stack
+frames of `compress512` or of `curve25519-dalek` scalar arithmetic, and either
+can leave secret words there.
 
 Junction derivation is hard only and applies to the whole suite. A junction
-derives a new master seed, and both components derive again from it. Soft
+derives a new root seed, and both components derive again from it. Soft
 junctions return a typed rejection.
 
-For EdSh and SrSh a reproducible key is a function of the master seed, the suite,
+For EdSh and SrSh a reproducible key is a function of the root seed, the suite,
 the profile and `maxSignatures`. `maxSignatures` is not seed derived, so all
 four values need a record. Never restore a signer by generating the key again
 from the seed. That resets the leaf counter to 1.
 
-### QUIP HD v1: seeds from a recovery phrase (the `quip-hd` feature)
+### Mnemonic derivation (the `mnemonic` feature)
 
-Behind the `quip-hd` feature, `quip_hd` reproduces QUIP HD v1, the
-derivation the QUIP EVM SDK ships (ethereum-sdk `src/v1/shrincs/hd.ts` at
-`77204ed8`). It is how the Quip Substrate profile turns a recovery phrase
-into a suite master seed. The section 9 split above is unchanged and applies
-to the result.
+A BIP-39 mnemonic derives each half of a hybrid key on its own path from the
+BIP-39 root seed. The mnemonic path has no shared hybrid root seed and no
+section 9 HKDF split. A classical key can be the same account an existing wallet
+holds, and exposing it reveals neither the BIP-39 root seed nor the post-quantum
+seed. Exposing the post-quantum seed reveals neither the BIP-39 root seed nor
+the classical seed. Raw 32-byte root seeds keep the section 9 split. The
+`mnemonic` feature is on by default.
+
+The post-quantum seed is QUIP HD v1 from the QUIP EVM SDK (ethereum-sdk
+`src/v1/shrincs/hd.ts` at `77204ed8`). The Quantum Alliance discussion paper
+"Hardened HD derivation for post-quantum keys" proposes this derivation as a
+standard. The paper leaves the root key string, the network level, the
+algorithm registry and a recovery profile for stateful keys open.
 
 ```
-phrase   = NFKD(join(" ", split_js_whitespace(trim(input))))   -- English BIP-39, checksum checked
-seed64   = PBKDF2-HMAC-SHA512(phrase, "mnemonic" || NFKD(passphrase), 2048, 64)
-I        = HMAC-SHA512("QUIP seed", seed64);              k, c = I[0..32], I[32..64]
-child(i) = HMAC-SHA512(c, 0x00 || k || ser32BE(i + 2^31)) for i < 2^31
-leaf     = k at m / 0x514E' / alg' / 20049' / account' / index'
+words  = NFKD(join(" ", split_js_whitespace(trim(mnemonic))))   -- English BIP-39, checksum checked
+seed64 = PBKDF2-HMAC-SHA512(words, "mnemonic" || NFKD(passphrase), 2048, 64)   -- BIP-39 root seed
+I      = HMAC-SHA512("QUIP seed", seed64)                    key, chain = I[..32], I[32..]
+I      = HMAC-SHA512(chain, 0x00 || key || ser32BE(level + 2^31))   for each level
+pq     = key at m / 0x514E' / algorithm' / 20049' / account' / index'
 ```
 
-- Whitespace is JavaScript's `\s`: Unicode White_Space without U+0085, plus
-  U+FEFF. A word that still contains U+0085 is refused, as `@scure/bip39`,
-  which splits on single spaces, refuses it.
-- The phrase and the passphrase are NFKD-normalized, so a ligature or a
-  fullwidth form of a word gives the ASCII key.
-- A seed under 16 bytes and any level of `2^31` or more are errors, never
-  masked.
-- There is no range or zero check on a child key. Every leaf goes to a
-  hash-based expansion, never to a scalar.
-
-This is not `mnemonic::master_seed_from_mnemonic`, which is Substrate's
-derivation over the mnemonic's entropy, truncated to 32 bytes. The same
-phrase gives a different seed through the two.
-
-`hybrid_leaf(suite, phrase, passphrase, account, index)` gives one 32-byte
-leaf per stateless suite. That leaf is the suite's master seed for
-`keypair_from_seed`. The algorithm levels are a registry:
+Whitespace follows JavaScript's `\s`, which is Unicode White_Space without
+U+0085, plus U+FEFF. The crate refuses a word that still contains U+0085, as
+`@scure/bip39` does. The 32-byte seed is the ML-DSA or FN-DSA key
+generation seed. The algorithm levels below are provisional Quip assignments
+until the working group's registry exists. `hd.ts` uses only the experimental
+level `0x7FFF_FFFF`. The stateful suites have no level until the paper's
+recovery profile is settled.
 
 | Level | Suite |
 |---|---|
-| `0x100` | H1, EdMl44 (ed25519 + ML-DSA-44) |
-| `0x200` | H2, EdFn512 (ed25519 + FN-DSA-512) |
-| `0x300` | H3, SrMl44 (sr25519 + ML-DSA-44) |
-| `0x400` | H4, SrFn512 (sr25519 + FN-DSA-512) |
-| `0x0500`-`0x0FFF` | reserved for future hybrid suites |
-| `0x7FFF_FFFF` | experimental (hd.ts default, the EVM SDK's SHRINCS keys) |
+| `0x102` | H1, EdMl44 |
+| `0x202` | H2, EdFn512 |
+| `0x302` | H3, SrMl44 |
+| `0x402` | H4, SrFn512 |
 
-The low byte of each suite level is reserved to that suite. The stateful
-suites have no level.
+`bip39_root_seed_from_mnemonic` returns `seed64`, the BIP-39 root seed. The
+BIP-39 root seed is never a key. `pq_seed` and `ed25519_bip44_seed` derive
+leaves from it.
 
-Properties:
-- Suites are separated twice: by the algorithm level, and by the suite
-  label in the section 9 `info`.
-- The classical and post-quantum halves come from the HKDF split, so
-  neither half's seed reveals the other's.
-- No step uses a classical secret scalar, so the hard-derivation reuse of an
-  sr25519 or ed25519 secret (GregoAI wp-2 finding G-003) cannot occur.
-- One phrase never shares a key between two suites.
-- Every level is hardened, so there is no public derivation.
+The classical seed comes from one of two wallet derivations:
 
-The bindings expose the same function: `pqhybridsign_abi::hybrid_leaf`,
-`pqhs_hybrid_leaf`, Python `hybrid_leaf` and JavaScript `hybridLeaf`.
-`scripts/quip-hd-leaf-crosscheck.py` recomputes the KATs with the Python
-standard library only.
+- `ed25519_bip44_seed`: the BIP-44 path `m/44'/354'/account'/0'/index'` of
+  `seed64`, with BIP32-Ed25519 child keys, as Ledger, Talisman and polkadot.js
+  `hdLedger` derive it. Wallets that use SLIP-10 for ed25519 derive a
+  different key at the same path. Coin type 354 serves every network, so one
+  mnemonic gives one account everywhere. Use it for ed25519 keys only.
+- `substrate_sr25519_seed` and `substrate_ed25519_seed`: the Substrate secret
+  URI `mnemonic//junction//...`, as `subkey`, polkadot.js and Talisman derive
+  it. The root is the mini-secret, PBKDF2-HMAC-SHA512 over the mnemonic's
+  entropy, salted with `"mnemonic" || password`, first 32 bytes. Each hard
+  junction then derives a child: schnorrkel hard derivation for sr25519, and
+  `blake2_256(SCALE("Ed25519HDKD") || seed || chain code)` for ed25519. A
+  decimal junction is a little-endian `u64` chain code, and any other name is
+  its SCALE encoding, hashed when longer than 32 bytes, as in `sp-core`.
+  Soft junctions and `///` passwords are refused. So are `0x` and `+`
+  junctions, numbers above `u64::MAX`, and a path or password not in Unicode
+  NFC, because polkadot.js and `sp-core` read them differently.
+
+Subwallets follow each wallet's convention. A BIP-44 or QUIP HD subwallet is
+an `account` or `index` level, as MetaMask increments the address index, and
+a Substrate subwallet is a junction such as `//0`, `//1` or `//polkadot`.
+Pair the classical and post-quantum leaves at the same index. Every level is
+hardened, so each subwallet needs the root.
+
+The Substrate root is PBKDF2 over the entropy, and the BIP-39 root is PBKDF2
+over the mnemonic text. Neither reveals the other or the mnemonic. The BIP-44
+seed and the QUIP HD seed share `seed64`, and each comes from it through
+hardened HMAC steps under different keys.
+
+The PBKDF2 and HMAC states, the NFKD copies of the mnemonic and the passphrase,
+and every node are wiped after use. The crate cannot reach these copies, which
+can still hold secret data:
+
+- `bip39`'s parser stack and the `compress512` stack frames.
+- The `unicode-normalization` decomposition buffer.
+- The `hmac` state of the BIP32-Ed25519 root chain code.
+- The BLAKE2b state of the ed25519 junctions, and schnorrkel's transcript for
+  the sr25519 junctions.
 
 ## Error handling
 
@@ -920,6 +966,20 @@ them apart handles all of them wrongly.
 | `JournalKeyMismatch` (ABI 18) | The journal is not this key's journal, whatever its counters say. | Reopen the journal that belongs to this key. Not a reason to rotate. |
 | `StatelessBudgetExhausted` (ABI 19) | The few-time bound for this key's stateless material is spent. Nothing was spent on the refused attempt. | Permanent for this material. Rotate to material that actually differs. Do not raise the bound. |
 | `BudgetStoreFailed` (ABI 20) | The budget store could not read or durably record the spend. Nothing was recorded. | Transient. Repair the storage fault; the same unit is still available. |
+
+An entropy failure during hedged signing or hedged VRF generation returns its
+own error, `EntropyFailure` (ABI 25). The failure is transient. It spends no
+leaf and no budget unit, so a retry is safe. After any error from a signing
+or proving call, the caller's output buffer holds zeros, and
+VRF output derivation keeps the same rule for the output it
+derives.
+
+Merlin encodes the length of each transcript field as a `u32` and panics on a
+longer field. The sr25519 code checks the label, the message, the VRF input,
+the VRF output context and the output slice against that ceiling before it
+uses a transcript. The composite layer checks the length of the complete
+`M'` before it builds one. A longer input returns `TranscriptTooLong` (ABI 1, `BadLength`)
+from signing, and verification returns `false`.
 
 Library code holds no `unwrap` or `expect` outside tests.
 
@@ -1029,7 +1089,7 @@ confirm it. `hybrid-ed25519-mldsa44-v1` holds 25 characters, and the registry
 lists 26 bytes. Every row is characters plus one.
 
 Section 9 does not say whether that null byte belongs inside the HKDF `info`
-string. The two readings give different keys from one master seed, and no
+string. The two readings give different keys from one root seed, and no
 layer raises an error. This design pins one reading: `Label` means the full
 null-terminated registry value, in `M'` and in `info` alike. A golden vector
 covers the choice, and the crate documentation states it.
@@ -1041,7 +1101,7 @@ Recommendation: state the rule in section 9 of the specification.
 Section 9 requires suite-separated HKDF. Section 22 records that the shipped
 `quip-crypto-primitives` uses a fixed `info` value of `pq` for every suite,
 tracked as QuipNetwork/quip-validator#9. A conforming crate gives different
-component keys from the same master seed than the deployed EdMl44 and SrMl44 code.
+component keys from the same root seed than the deployed EdMl44 and SrMl44 code.
 
 Both sides are self-consistent. This is a recorded incompatibility, not a
 defect. The golden vectors state which derivation they cover.

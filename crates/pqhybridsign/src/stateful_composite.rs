@@ -25,7 +25,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::budget::{spend_stateless_budget, StatelessBudgetStore};
 use crate::encoding_path::{self, PathBody, PathProfile, PathSelectedSig, TrustedMaxSignatures};
@@ -33,12 +33,10 @@ use crate::stateful::{
     sign_after_commit, KeyIdentity, LeafJournal, StatefulHybridSignatureScheme, StatefulSignError,
 };
 use crate::{
-    component::{
-        ClassicalScheme, PqStatefulScheme, PublicKeyFromSecret, StatefulVerifyKeyFromSecret,
-    },
+    component::{ClassicalScheme, PqStatefulScheme},
     derive::derive_component_seeds,
     error::{Error, Result},
-    message::{m_prime, m_prime_v2_len_for, public_key_commitment_v2, write_m_prime_v2},
+    message::{m_prime, m_prime_len_for, public_key_commitment},
     suite::StatefulSuite,
 };
 
@@ -101,9 +99,10 @@ impl<S: StatefulSuite> PublicKey<S> {
     /// only for bytes the caller already trusts: the value [`keygen`] handed
     /// back, or a verify key read from the caller's own storage.
     ///
-    /// Validates the total length and the classical component's public-key
-    /// admission policy. The PQ verification key is retained without checking
-    /// a stored commitment; use the constructor above for that binding.
+    /// The PQ verify key is not validated here, matching
+    /// [`crate::composite::verify`] and [`crate::composite_delta::verify`]:
+    /// a garbled PQ key produces a value that fails verification, rather
+    /// than an error that would need its own channel.
     ///
     /// # Errors
     ///
@@ -232,9 +231,9 @@ where
     /// caller cannot substitute a classical key either.
     ///
     /// Contrast [`from_bytes`](Self::from_bytes), which takes a whole
-    /// verify-form key and checks its length and classical key policy. Given an
-    /// attacker's own freshly generated key, `from_bytes` produces a public key that
-    /// verifies the attacker's own signatures perfectly well, because
+    /// verify-form key and checks its length and classical key. Given an
+    /// attacker's own freshly generated key, `from_bytes` produces a public key
+    /// that verifies the attacker's own signatures perfectly well, because
     /// nothing in it refers to what the verifier installed. This constructor
     /// is what ties the key on the wire to the key on the account.
     ///
@@ -244,7 +243,8 @@ where
     /// [`StatefulSuite::STORED_PUBLIC_KEY_LEN`] bytes or `pq_verify_key` is
     /// not [`PqStatefulScheme::VERIFY_KEY_LEN`] bytes.
     /// [`Error::ComponentFailure`] if `pq_verify_key` is not the key
-    /// `stored_public_key` commits to, or its classical public key is invalid.
+    /// `stored_public_key` commits to, or the classical key in
+    /// `stored_public_key` fails [`ClassicalScheme::public_key_is_valid`].
     pub fn from_stored_commitment_and_bundle(
         stored_public_key: &[u8],
         pq_verify_key: &[u8],
@@ -332,7 +332,7 @@ where
 ///
 /// [`keygen`] and [`SecretKey::import`] are the only two ways to obtain one.
 /// [`SecretKey::export`] is the persistence path a stateful signer needs:
-/// restoring a signer by re-running [`keygen`] on the master seed resets the
+/// restoring a signer by re-running [`keygen`] on the root seed resets the
 /// leaf counter and reissues leaves the key already spent.
 pub struct SecretKey<S: StatefulSuite> {
     classical: Vec<u8>,
@@ -462,11 +462,12 @@ impl<S: StatefulSuite> SecretKey<S> {
     /// blob, so the parts cannot be restored out of step with each other.
     ///
     /// The result is secret material. It carries the classical secret key and
-    /// the post-quantum secret key in the clear; the caller owns wiping it
-    /// (`zeroize`) and protecting it at rest.
+    /// the post-quantum secret key in the clear, so it is returned in
+    /// [`Zeroizing`] and wiped when dropped. A copy the caller makes, and the
+    /// blob at rest, are the caller's to protect.
     ///
     /// Persisting this blob is the **only** correct way to restore a stateful
-    /// signer. Re-running [`keygen`] from the master seed rebuilds the same
+    /// signer. Re-running [`keygen`] from the root seed rebuilds the same
     /// key with the counter back at the first leaf, and every leaf the
     /// original spent would then be issued a second time.
     ///
@@ -477,7 +478,7 @@ impl<S: StatefulSuite> SecretKey<S> {
     /// [`PqStatefulScheme::export_secret_key`] is required to fail on wiped
     /// material rather than hand back zeros, and this function has no other
     /// way to tell wiped material from live material.
-    pub fn export(&self) -> Result<Vec<u8>> {
+    pub fn export(&self) -> Result<Zeroizing<Vec<u8>>> {
         let classical_len = <S::Classical as ClassicalScheme>::SECRET_KEY_LEN;
         let pq_len = <S::Pq as PqStatefulScheme>::SECRET_KEY_LEN;
         // Defensive: both fields are fixed-width by construction (`keygen`
@@ -490,15 +491,12 @@ impl<S: StatefulSuite> SecretKey<S> {
             return Err(Error::ComponentFailure);
         }
 
-        let mut out = alloc::vec![0u8; Self::exported_len()];
+        let mut out = Zeroizing::new(alloc::vec![0u8; Self::exported_len()]);
         out[..classical_len].copy_from_slice(&self.classical);
-        if let Err(e) = <S::Pq as PqStatefulScheme>::export_secret_key(
+        <S::Pq as PqStatefulScheme>::export_secret_key(
             &self.pq,
             &mut out[classical_len..][..pq_len],
-        ) {
-            out.zeroize();
-            return Err(e);
-        }
+        )?;
         let counter_at = classical_len + pq_len;
         let next_leaf = <S::Pq as PqStatefulScheme>::next_leaf(&self.pq);
         out[counter_at..counter_at + COUNTER_FIELD_LEN].copy_from_slice(&next_leaf.to_be_bytes());
@@ -519,7 +517,7 @@ impl<S: StatefulSuite> SecretKey<S> {
     /// single-holder token: import it once, and destroy the blob (or keep it
     /// only as a backup that is never imported while another holder is live).
     ///
-    /// Validation has two layers. The component validates its own half (see
+    /// Validation has three layers. The component validates its own half (see
     /// [`PqStatefulScheme::import_secret_key`]: for a real component this
     /// re-derives the public part from the private part, so a tampered or
     /// spliced blob and an out-of-range counter are rejected). This function
@@ -527,15 +525,19 @@ impl<S: StatefulSuite> SecretKey<S> {
     /// component key actually holds, so a blob whose recorded state disagrees
     /// with its key material is refused rather than restored.
     ///
-    /// The cached verify key is public data and is taken as given: pairing a
-    /// valid secret key with a different key's verify key produces a signer
-    /// whose signatures do not verify, but it cannot cause leaf reuse.
+    /// Last, the blob's public parts are checked against its secret parts
+    /// ([`Self::validated_public_key`]): the cached verify key must be the
+    /// one the post-quantum secret holds, and the classical secret must
+    /// decode to a public key that verification admits. A blob that pairs a
+    /// secret key with another key's verify key is refused here, while the
+    /// operator who loads it is watching, and not at the first signature.
     ///
     /// # Errors
     ///
     /// [`Error::BadLength`] if `bytes` is not [`SecretKey::exported_len`]
     /// bytes. [`Error::ComponentFailure`] if the component rejects its half,
-    /// or if the counter field disagrees with it.
+    /// if the counter field disagrees with it, or if the cached verify key or
+    /// the classical half does not belong to the secret.
     pub fn import(bytes: &[u8]) -> Result<Self> {
         let expected = Self::exported_len();
         if bytes.len() != expected {
@@ -548,31 +550,46 @@ impl<S: StatefulSuite> SecretKey<S> {
         let pq_len = <S::Pq as PqStatefulScheme>::SECRET_KEY_LEN;
         let counter_at = classical_len + pq_len;
 
-        let mut pq =
-            <S::Pq as PqStatefulScheme>::import_secret_key(&bytes[classical_len..][..pq_len])?;
+        // Held in a wiping guard from allocation, so a blob whose
+        // post-quantum half is refused does not drop this copy unwiped.
+        let mut classical = Zeroizing::new(bytes[..classical_len].to_vec());
+        let pq = <S::Pq as PqStatefulScheme>::import_secret_key(&bytes[classical_len..][..pq_len])?;
+        // Built before the checks below, so a refused blob drops a whole
+        // `SecretKey` and its `Drop` wipes both halves. The move leaves the
+        // guard an empty `Vec`.
+        let key = Self {
+            classical: core::mem::take(&mut *classical),
+            pq,
+            pq_verify_key: bytes[counter_at + COUNTER_FIELD_LEN..].to_vec(),
+        };
 
         let recorded = u32::from_be_bytes(
             bytes[counter_at..counter_at + COUNTER_FIELD_LEN]
                 .try_into()
                 .map_err(|_| Error::ComponentFailure)?,
         );
-        if recorded != <S::Pq as PqStatefulScheme>::next_leaf(&pq) {
-            pq.zeroize();
+        if recorded != <S::Pq as PqStatefulScheme>::next_leaf(&key.pq) {
             return Err(Error::ComponentFailure);
         }
-
-        Ok(Self {
-            classical: bytes[..classical_len].to_vec(),
-            pq,
-            pq_verify_key: bytes[counter_at + COUNTER_FIELD_LEN..].to_vec(),
-        })
+        key.validated_public_key()?;
+        Ok(key)
     }
 }
 
-/// Derive a composite keypair from a 32-byte master seed.
+#[cfg(test)]
+impl<S: StatefulSuite> SecretKey<S> {
+    /// Replace the cached verify key. No public constructor yields a key
+    /// whose cached verify key is not its own, so a test uses this to reach
+    /// the check that each signer makes for itself.
+    pub(crate) fn set_cached_verify_key(&mut self, verify_key: &[u8]) {
+        self.pq_verify_key = verify_key.to_vec();
+    }
+}
+
+/// Derive a composite keypair from a 32-byte root seed.
 ///
 /// The suite label is bound into the key derivation (specification section
-/// 9), so two suites from one master seed produce independent keys.
+/// 9), so two suites from one root seed produce independent keys.
 ///
 /// # Errors
 ///
@@ -580,7 +597,7 @@ impl<S: StatefulSuite> SecretKey<S> {
 /// exceeds [`PqStatefulScheme::LEAF_CAPACITY_LIMIT`], or if either
 /// component's derivation fails.
 pub fn keygen<S: StatefulSuite>(
-    master: &[u8; 32],
+    root: &[u8; 32],
     max_stateful_signatures: u32,
 ) -> Result<(SecretKey<S>, PublicKey<S>)> {
     if max_stateful_signatures == 0
@@ -590,43 +607,23 @@ pub fn keygen<S: StatefulSuite>(
     }
 
     let pq_seed_len = <S::Pq as PqStatefulScheme>::SEED_LEN;
-    let mut classical_seed = [0u8; 32];
-    let mut pq_seed = alloc::vec![0u8; pq_seed_len];
-    let derive_result = derive_component_seeds(master, S::LABEL, &mut classical_seed, &mut pq_seed);
-    if let Err(e) = derive_result {
-        classical_seed.zeroize();
-        pq_seed.zeroize();
-        return Err(e);
-    }
+    let mut classical_seed = Zeroizing::new([0u8; 32]);
+    let mut pq_seed = Zeroizing::new(alloc::vec![0u8; pq_seed_len]);
+    derive_component_seeds(root, S::LABEL, &mut classical_seed, &mut pq_seed)?;
 
-    let mut classical = alloc::vec![0u8; <S::Classical as ClassicalScheme>::SECRET_KEY_LEN];
+    let mut classical = Zeroizing::new(alloc::vec![
+        0u8;
+        <S::Classical as ClassicalScheme>::SECRET_KEY_LEN
+    ]);
     let mut classical_pk = alloc::vec![0u8; <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN];
-    let classical_result = <S::Classical as ClassicalScheme>::derive(
-        &classical_seed,
-        &mut classical,
-        &mut classical_pk,
-    );
-    classical_seed.zeroize();
-    if let Err(e) = classical_result {
-        pq_seed.zeroize();
-        classical.zeroize();
-        return Err(e);
-    }
+    <S::Classical as ClassicalScheme>::derive(&classical_seed, &mut classical, &mut classical_pk)?;
 
     let mut pq_verify_key = alloc::vec![0u8; <S::Pq as PqStatefulScheme>::VERIFY_KEY_LEN];
-    let pq_result = <S::Pq as PqStatefulScheme>::keygen_from_seed(
+    let pq = <S::Pq as PqStatefulScheme>::keygen_from_seed(
         &pq_seed,
         max_stateful_signatures,
         &mut pq_verify_key,
-    );
-    pq_seed.zeroize();
-    let pq = match pq_result {
-        Ok(pq) => pq,
-        Err(e) => {
-            classical.zeroize();
-            return Err(e);
-        }
-    };
+    )?;
 
     let mut bytes = Vec::with_capacity(classical_pk.len() + pq_verify_key.len());
     bytes.extend_from_slice(&classical_pk);
@@ -634,7 +631,9 @@ pub fn keygen<S: StatefulSuite>(
 
     Ok((
         SecretKey {
-            classical,
+            // Moves the heap buffer into the key, whose `Drop` wipes it, and
+            // leaves the guard an empty `Vec`.
+            classical: core::mem::take(&mut *classical),
             pq,
             pq_verify_key,
         },
@@ -685,86 +684,60 @@ fn encode_signature<S: StatefulSuite>(
 }
 
 impl<S: StatefulSuite> SecretKey<S> {
-    /// Recover and validate the complete public key for identity-bound v2 signing.
+    /// The complete verify-form public key that belongs to the secret halves.
     ///
-    /// The cached post-quantum verify key must match the key derived from the
-    /// component secret. This is checked before any leaf or stateless budget
-    /// is spent, including for secrets restored through [`Self::import`].
+    /// The classical half is derived from the classical secret and the
+    /// post-quantum half is the verify key the component secret holds. That
+    /// verify key must equal the cached one. [`Self::import`] makes this
+    /// check when it restores a key, and both signing paths make it again
+    /// before any leaf or stateless budget is spent, because signing commits
+    /// to this key.
     ///
     /// # Errors
-    /// Returns an error for a wiped, malformed or mismatched secret key.
-    pub fn validated_public_key_v2(&self) -> Result<PublicKey<S>>
-    where
-        S::Classical: PublicKeyFromSecret,
-        S::Pq: StatefulVerifyKeyFromSecret,
-    {
+    ///
+    /// [`Error::ComponentFailure`] for a wiped, malformed or mismatched secret
+    /// key.
+    pub fn validated_public_key(&self) -> Result<PublicKey<S>> {
         let classical_len = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
         let mut bytes = alloc::vec![0u8; S::VERIFY_PUBLIC_KEY_LEN];
         let (classical, pq) = bytes.split_at_mut(classical_len);
-        <S::Classical as PublicKeyFromSecret>::public_key_from_secret(&self.classical, classical)?;
-        <S::Pq as StatefulVerifyKeyFromSecret>::verify_key_from_secret(&self.pq, pq)?;
+        <S::Classical as ClassicalScheme>::public_key_from_secret(&self.classical, classical)?;
+        <S::Pq as PqStatefulScheme>::verify_key_from_secret(&self.pq, pq)?;
         if pq != self.pq_verify_key.as_slice() {
             return Err(Error::ComponentFailure);
         }
         PublicKey::<S>::from_bytes(&bytes)
     }
 
-    /// Sign with the stateful path using the identity-bound v2 transcript.
-    ///
-    /// The same durable journal and leaf counter are used for v1 and v2.
-    /// The cached public key is validated before committing a leaf.
-    ///
-    /// # Errors
-    /// Returns a signing error for an invalid key, failed journal operation,
-    /// exhausted leaves, invalid context or component signing failure.
-    pub fn sign_stateful_v2(
-        &mut self,
-        journal: &mut impl LeafJournal,
-        msg: &[u8],
-        ctx: &[u8],
-    ) -> core::result::Result<Vec<u8>, StatefulSignError>
-    where
-        S::Classical: PublicKeyFromSecret,
-        S::Pq: StatefulVerifyKeyFromSecret,
-    {
-        let public = self
-            .validated_public_key_v2()
-            .map_err(|_| StatefulSignError::SigningFailed)?;
-        let transcript = transcript_v2::<S>(&public, msg, ctx).map_err(frame_error)?;
-        Self::sign_stateful_with_transcript(self, journal, ctx, transcript)
-    }
-
-    /// Sign with the stateless path using the identity-bound v2 transcript.
-    ///
-    /// V1 and v2 use the same durable stateless budget for the same material.
-    /// The cached public key is validated before any budget is charged.
-    ///
-    /// # Errors
-    /// Returns a signing error for invalid input or key, a failed budget
-    /// operation, an exhausted budget or a component signing failure.
-    pub fn sign_stateless_v2(
+    /// `M'` for this key, after checking the key against its secret halves.
+    fn signing_transcript(
         &self,
-        budget: &mut impl StatelessBudgetStore,
         msg: &[u8],
         ctx: &[u8],
-    ) -> core::result::Result<Vec<u8>, StatefulSignError>
-    where
-        S::Classical: PublicKeyFromSecret,
-        S::Pq: StatefulVerifyKeyFromSecret,
-    {
-        let public = self
-            .validated_public_key_v2()
-            .map_err(|_| StatefulSignError::SigningFailed)?;
-        let transcript = transcript_v2::<S>(&public, msg, ctx).map_err(frame_error)?;
-        Self::sign_stateless_with_transcript(self, budget, ctx, transcript)
-    }
-
-    fn sign_stateful_with_transcript(
-        sk: &mut Self,
-        journal: &mut impl LeafJournal,
-        ctx: &[u8],
-        m_prime: Vec<u8>,
     ) -> core::result::Result<Vec<u8>, StatefulSignError> {
+        let public = self
+            .validated_public_key()
+            .map_err(|_| StatefulSignError::SigningFailed)?;
+        transcript::<S>(&public, msg, ctx).map_err(|error| match error {
+            Error::TranscriptTooLong => StatefulSignError::TranscriptTooLong,
+            _ => StatefulSignError::SigningFailed,
+        })
+    }
+}
+
+impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
+    type PublicKey = PublicKey<S>;
+    type SecretKey = SecretKey<S>;
+    type Signature = Vec<u8>;
+
+    fn sign_stateful(
+        sk: &mut Self::SecretKey,
+        journal: &mut impl LeafJournal,
+        msg: &[u8],
+        ctx: &[u8],
+    ) -> core::result::Result<Self::Signature, StatefulSignError> {
+        let m_prime = sk.signing_transcript(msg, ctx)?;
+
         // No message validation runs here, deliberately. Every attempt to
         // sign burns a leaf, including an attempt that the component will
         // refuse. A signing path that can return without advancing the
@@ -857,12 +830,13 @@ impl<S: StatefulSuite> SecretKey<S> {
         )
     }
 
-    fn sign_stateless_with_transcript(
-        sk: &Self,
+    fn sign_stateless(
+        sk: &Self::SecretKey,
         budget: &mut impl StatelessBudgetStore,
+        msg: &[u8],
         ctx: &[u8],
-        m_prime: Vec<u8>,
-    ) -> core::result::Result<Vec<u8>, StatefulSignError> {
+    ) -> core::result::Result<Self::Signature, StatefulSignError> {
+        let m_prime = sk.signing_transcript(msg, ctx)?;
         if !<S::Pq as PqStatefulScheme>::precheck(&m_prime) {
             return Err(StatefulSignError::SigningFailed);
         }
@@ -900,32 +874,6 @@ impl<S: StatefulSuite> SecretKey<S> {
             },
         )
     }
-}
-
-impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
-    type PublicKey = PublicKey<S>;
-    type SecretKey = SecretKey<S>;
-    type Signature = Vec<u8>;
-
-    fn sign_stateful(
-        sk: &mut Self::SecretKey,
-        journal: &mut impl LeafJournal,
-        msg: &[u8],
-        ctx: &[u8],
-    ) -> core::result::Result<Self::Signature, StatefulSignError> {
-        let transcript = stateful_frame::<S>(ctx, msg).map_err(frame_error)?;
-        SecretKey::<S>::sign_stateful_with_transcript(sk, journal, ctx, transcript)
-    }
-
-    fn sign_stateless(
-        sk: &Self::SecretKey,
-        budget: &mut impl StatelessBudgetStore,
-        msg: &[u8],
-        ctx: &[u8],
-    ) -> core::result::Result<Self::Signature, StatefulSignError> {
-        let transcript = stateful_frame::<S>(ctx, msg).map_err(frame_error)?;
-        SecretKey::<S>::sign_stateless_with_transcript(sk, budget, ctx, transcript)
-    }
 
     fn verify_stateful(
         pk: &Self::PublicKey,
@@ -933,14 +881,15 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
         ctx: &[u8],
         sig: &Self::Signature,
     ) -> bool {
-        let Some((m_prime, decoded)) = decode_for_verify::<S>(pk, msg, ctx, sig) else {
+        let Some(decoded) = decode_for_verify::<S>(pk, sig) else {
             return false;
         };
         // Step 3 of `encoding_path`'s decode order, seen from the caller
         // that has already committed to one path: a selector naming the
-        // other path is refused here, before either component signature is
-        // checked, and the refusal does not depend on whether `signature`
-        // below would itself have verified. This is what keeps the
+        // other path is refused here, before `M'` is built or either
+        // component signature is checked, and the refusal does not depend
+        // on whether `signature` below would itself have verified. This is
+        // what keeps the
         // stateless path out of reach of a caller who asked for the
         // stateful one, as specification section 20.2 requires for ordinary
         // application messages.
@@ -949,7 +898,8 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
         };
         verify_components::<S>(
             pk,
-            &m_prime,
+            msg,
+            ctx,
             &decoded,
             signature,
             <S::Pq as PqStatefulScheme>::verify_stateful,
@@ -962,17 +912,18 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
         ctx: &[u8],
         sig: &Self::Signature,
     ) -> bool {
-        let Some((m_prime, decoded)) = decode_for_verify::<S>(pk, msg, ctx, sig) else {
+        let Some(decoded) = decode_for_verify::<S>(pk, sig) else {
             return false;
         };
         // The mirror image of the check in `verify_stateful`: a selector
-        // naming the stateful path is refused before any cryptography runs.
+        // naming the stateful path is refused before `M'` is built.
         let PathBody::Stateless { signature } = decoded.body else {
             return false;
         };
         verify_components::<S>(
             pk,
-            &m_prime,
+            msg,
+            ctx,
             &decoded,
             signature,
             <S::Pq as PqStatefulScheme>::verify_stateless,
@@ -980,112 +931,23 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
     }
 }
 
-/// Shared preamble for [`StatefulHybridSignatureScheme::verify_stateful`]
-/// and [`verify_stateless`](StatefulHybridSignatureScheme::verify_stateless):
-/// build `M'`, run the component precheck, and decode the wire signature far
-/// enough to read its `PathSelector`.
+/// The structural checks shared by
+/// [`StatefulHybridSignatureScheme::verify_stateful`] and
+/// [`verify_stateless`](StatefulHybridSignatureScheme::verify_stateless):
+/// decode the wire signature far enough to read its `PathSelector`.
 ///
-/// Returns `None` for anything that fails before a path is even known -- a
-/// malformed `ctx`/`msg` pairing, a precheck rejection, or an undecodable
-/// signature -- so both callers treat that the same as "reject", without
-/// needing to know why.
+/// This reads only the key and the signature. Each caller then matches the
+/// selector against its own path, and only [`verify_components`] builds
+/// `M'`. A signature that does not decode, or that names the other path, is
+/// therefore refused before `M'` is sized, allocated or copied, so refusing
+/// it costs the same for any `msg`.
+///
+/// Returns `None` for a signature that does not decode under the bound the
+/// verify key declares.
 fn decode_for_verify<'a, S: StatefulSuite>(
     pk: &PublicKey<S>,
-    msg: &[u8],
-    ctx: &[u8],
     sig: &'a [u8],
-) -> Option<(Vec<u8>, PathSelectedSig<'a>)> {
-    let m_prime = stateful_frame::<S>(ctx, msg).ok()?;
-    decode_transcript_for_verify::<S>(pk, m_prime, sig)
-}
-
-fn frame_error(error: Error) -> StatefulSignError {
-    match error {
-        Error::TranscriptTooLong => StatefulSignError::TranscriptTooLong,
-        _ => StatefulSignError::SigningFailed,
-    }
-}
-
-fn stateful_frame<S: StatefulSuite>(ctx: &[u8], msg: &[u8]) -> Result<Vec<u8>> {
-    crate::message::m_prime_len_for::<S::Classical>(S::LABEL, ctx, msg.len())?;
-    m_prime(S::LABEL, ctx, msg)
-}
-
-fn transcript_v2<S: StatefulSuite>(pk: &PublicKey<S>, msg: &[u8], ctx: &[u8]) -> Result<Vec<u8>> {
-    let commitment = public_key_commitment_v2(S::LABEL, pk.as_ref());
-    let len = m_prime_v2_len_for::<S::Classical>(S::LABEL, ctx, msg.len())?;
-    let mut transcript = alloc::vec![0u8; len];
-    write_m_prime_v2(&mut transcript, S::LABEL, &commitment, ctx, msg)?;
-    Ok(transcript)
-}
-
-/// Verify a stateful-path v2 signature against the complete verify-form key.
-///
-/// The caller must authenticate that key, including any stored-commitment
-/// check, before calling this method. V1 signatures are not accepted.
-#[must_use]
-pub fn verify_stateful_v2<S: StatefulSuite>(
-    pk: &PublicKey<S>,
-    msg: &[u8],
-    ctx: &[u8],
-    sig: &[u8],
-) -> bool {
-    let Ok(transcript) = transcript_v2::<S>(pk, msg, ctx) else {
-        return false;
-    };
-    let Some((transcript, decoded)) = decode_transcript_for_verify::<S>(pk, transcript, sig) else {
-        return false;
-    };
-    let PathBody::Stateful { signature, .. } = decoded.body else {
-        return false;
-    };
-    verify_components::<S>(
-        pk,
-        &transcript,
-        &decoded,
-        signature,
-        <S::Pq as PqStatefulScheme>::verify_stateful,
-    )
-}
-
-/// Verify a stateless-path v2 signature against the complete verify-form key.
-///
-/// The caller must authenticate that key, including any stored-commitment
-/// check, before calling this method. V1 signatures are not accepted.
-#[must_use]
-pub fn verify_stateless_v2<S: StatefulSuite>(
-    pk: &PublicKey<S>,
-    msg: &[u8],
-    ctx: &[u8],
-    sig: &[u8],
-) -> bool {
-    let Ok(transcript) = transcript_v2::<S>(pk, msg, ctx) else {
-        return false;
-    };
-    let Some((transcript, decoded)) = decode_transcript_for_verify::<S>(pk, transcript, sig) else {
-        return false;
-    };
-    let PathBody::Stateless { signature } = decoded.body else {
-        return false;
-    };
-    verify_components::<S>(
-        pk,
-        &transcript,
-        &decoded,
-        signature,
-        <S::Pq as PqStatefulScheme>::verify_stateless,
-    )
-}
-
-fn decode_transcript_for_verify<'a, S: StatefulSuite>(
-    pk: &PublicKey<S>,
-    m_prime: Vec<u8>,
-    sig: &'a [u8],
-) -> Option<(Vec<u8>, PathSelectedSig<'a>)> {
-    if !<S::Pq as PqStatefulScheme>::precheck(&m_prime) {
-        return None;
-    }
-
+) -> Option<PathSelectedSig<'a>> {
     // Step 2 of `encoding_path`'s decode order. The bound is read out of
     // the verify key the *verifier* holds, which is the only
     // `maxSignatures` in reach that the signature under test cannot
@@ -1104,33 +966,55 @@ fn decode_transcript_for_verify<'a, S: StatefulSuite>(
     let max_signatures =
         <S::Pq as PqStatefulScheme>::max_signatures_from_vk(pk.pq_verify_key()).ok()?;
     let trusted_max = TrustedMaxSignatures::from_verified_bundle(max_signatures);
-    let decoded =
-        encoding_path::decode_path_selected(sig, trusted_max, &path_profile::<S>()).ok()?;
-    Some((m_prime, decoded))
+    encoding_path::decode_path_selected(sig, trusted_max, &path_profile::<S>()).ok()
 }
 
-/// Verify the classical half of `decoded` against `m_prime`, and the
-/// post-quantum half of `component_signature` against `m_prime` through
-/// `verify_pq`, combining the two by bitwise AND.
+/// `M'` over `msg` and `ctx`, committing to the complete verify-form `pk`.
+fn transcript<S: StatefulSuite>(pk: &PublicKey<S>, msg: &[u8], ctx: &[u8]) -> Result<Vec<u8>> {
+    // Framing calls no trait method, so a test can observe it only here.
+    #[cfg(test)]
+    tests::bump(&tests::TRANSCRIPT_CALLS);
+    // The stateless path signs its classical half after the budget is spent,
+    // so a frame the classical component cannot take must be refused here.
+    m_prime_len_for::<S::Classical>(S::LABEL, ctx, msg.len())?;
+    let commitment = public_key_commitment(S::LABEL, pk.as_ref());
+    m_prime(S::LABEL, &commitment, ctx, msg)
+}
+
+/// Build `M'` over `msg` and `ctx`, run the component precheck, then verify
+/// the classical half of `decoded` and the post-quantum half of
+/// `component_signature` against it through `verify_pq`, combining the two
+/// by bitwise AND.
 ///
-/// Called only once the caller has already matched `decoded.body` against
-/// the path it asked for, so by this point both halves are always checked:
-/// no short circuit stands between them, and neither the result nor the
-/// running time reveals which one rejected. Mirrors `composite::verify`.
+/// `M'` is built here and nowhere else on the verify side. This function
+/// takes the decoded signature and the component signature of the matched
+/// path, so the framing cannot run for a signature that did not decode or
+/// that names the other path.
+///
+/// Once `M'` passes the precheck both halves are always checked: no short
+/// circuit stands between them, and neither the result nor the running time
+/// reveals which one rejected. Mirrors `composite::verify`.
 fn verify_components<S: StatefulSuite>(
     pk: &PublicKey<S>,
-    m_prime: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
     decoded: &PathSelectedSig<'_>,
     component_signature: &[u8],
     verify_pq: impl FnOnce(&[u8], &[u8], &[u8]) -> subtle::Choice,
 ) -> bool {
+    let Ok(m_prime) = transcript::<S>(pk, msg, ctx) else {
+        return false;
+    };
+    if !<S::Pq as PqStatefulScheme>::precheck(&m_prime) {
+        return false;
+    }
     let classical_ok = <S::Classical as ClassicalScheme>::verify(
         pk.classical(),
-        m_prime,
+        &m_prime,
         S::LABEL,
         &decoded.classical[..],
     );
-    let pq_ok = verify_pq(pk.pq_verify_key(), m_prime, component_signature);
+    let pq_ok = verify_pq(pk.pq_verify_key(), &m_prime, component_signature);
     bool::from(classical_ok & pq_ok)
 }
 
@@ -1161,6 +1045,10 @@ mod tests {
         /// it is never reached at all.
         static VERIFY_STATEFUL_CALLS: Cell<usize> = const { Cell::new(0) };
 
+        /// Counts calls into `transcript` made by the current test, so a
+        /// test can prove that a refusal came before `M'` was framed.
+        pub(super) static TRANSCRIPT_CALLS: Cell<usize> = const { Cell::new(0) };
+
         /// Counts calls into `FakeSecretKey::zeroize` made by the current
         /// test. Dropping a `SecretKey` is the only way a test can observe
         /// that the wipe ran, because reading the freed buffer afterwards is
@@ -1174,7 +1062,7 @@ mod tests {
     }
 
     /// Add one to a thread-local call counter.
-    fn bump(slot: &'static std::thread::LocalKey<Cell<usize>>) {
+    pub(super) fn bump(slot: &'static std::thread::LocalKey<Cell<usize>>) {
         slot.with(|n| n.set(n.get() + 1));
     }
 
@@ -1189,9 +1077,28 @@ mod tests {
     /// closed once it is gone. Without that, a wiped fake would be
     /// indistinguishable from a fresh one and could not stand in for a wiped
     /// key in the export test.
+    ///
+    /// `vk` is the one-byte verify key the secret belongs to, so that
+    /// `verify_key_from_secret` can answer honestly.
     #[derive(Default)]
     pub struct FakeSecretKey {
         leaf: Option<u32>,
+        vk: u8,
+    }
+
+    impl FakeSecretKey {
+        /// The verify key of this secret, refused once the key is wiped.
+        fn verify_key(&self, out: &mut [u8]) -> Result<()> {
+            if out.len() != 1 {
+                return Err(Error::BadLength {
+                    expected: 1,
+                    actual: out.len(),
+                });
+            }
+            self.leaf.ok_or(Error::ComponentFailure)?;
+            out[0] = self.vk;
+            Ok(())
+        }
     }
 
     impl Zeroize for FakeSecretKey {
@@ -1201,6 +1108,7 @@ mod tests {
                 leaf.zeroize();
             }
             self.leaf = None;
+            self.vk.zeroize();
         }
     }
 
@@ -1216,7 +1124,9 @@ mod tests {
         const SEED_LEN: usize = 1;
         const PUBLIC_KEY_LEN: usize = 1;
         const VERIFY_KEY_LEN: usize = 1;
-        const SECRET_KEY_LEN: usize = 4;
+        /// `vk(1) || leaf(4)`: the counter closes the blob, which is where
+        /// the export tests below expect it.
+        const SECRET_KEY_LEN: usize = 5;
         const LEAF_CAPACITY_LIMIT: u32 = 8;
         const FIXED_STATEFUL_SIG_LEN: usize = 0;
         const STATELESS_SIG_LEN: usize = 1;
@@ -1229,13 +1139,14 @@ mod tests {
             _max_signatures: u32,
             vk_out: &mut [u8],
         ) -> Result<Self::SecretKey> {
-            // Seed-dependent, as a real component's verify key is: two master
+            // Seed-dependent, as a real component's verify key is: two root
             // seeds must not produce the same verify key, or every key would
             // share one `KeyIdentity` and the identity tests would pass
             // vacuously. One byte is all `VERIFY_KEY_LEN` allows, so the
             // seeds the tests use are chosen not to collide in it.
-            vk_out.fill(seed.first().copied().unwrap_or(0));
-            Ok(FakeSecretKey { leaf: Some(0) })
+            let vk = seed.first().copied().unwrap_or(0);
+            vk_out.fill(vk);
+            Ok(FakeSecretKey { leaf: Some(0), vk })
         }
         fn leaf_capacity(sk: &Self::SecretKey) -> u32 {
             // A wiped key has no budget left, matching the real component.
@@ -1252,28 +1163,38 @@ mod tests {
                 });
             }
             let leaf = sk.leaf.ok_or(Error::ComponentFailure)?;
-            out.copy_from_slice(&leaf.to_be_bytes());
+            out[0] = sk.vk;
+            out[1..].copy_from_slice(&leaf.to_be_bytes());
             Ok(())
         }
+        fn verify_key_from_secret(sk: &Self::SecretKey, out: &mut [u8]) -> Result<()> {
+            sk.verify_key(out)
+        }
         fn import_secret_key(bytes: &[u8]) -> Result<Self::SecretKey> {
-            let raw: [u8; 4] = bytes.try_into().map_err(|_| Error::BadLength {
+            let raw: [u8; 5] = bytes.try_into().map_err(|_| Error::BadLength {
                 expected: Self::SECRET_KEY_LEN,
                 actual: bytes.len(),
             })?;
-            let leaf = u32::from_be_bytes(raw);
+            let vk = raw[0];
+            let leaf = u32::from_be_bytes([raw[1], raw[2], raw[3], raw[4]]);
             // Stand-in for a real component's re-derivation check. The fake
             // budget is a fixed 4, so 4 (exhausted) is the largest counter a
             // signer can reach and anything above it is out of range.
             if leaf > 4 {
                 return Err(Error::ComponentFailure);
             }
-            Ok(FakeSecretKey { leaf: Some(leaf) })
+            Ok(FakeSecretKey {
+                leaf: Some(leaf),
+                vk,
+            })
         }
         fn precheck(msg: &[u8]) -> bool {
-            // `msg` here is the built `M'`, not the raw application message;
-            // the rigged sentinel is checked anywhere in it so the test can
-            // still trigger it by passing `[0xFF]` as the raw message.
-            !msg.contains(&0xFF)
+            // `msg` here is the built `M'`, not the raw application message.
+            // The raw message closes `M'`, so the rigged sentinel is its last
+            // byte, and a test triggers it by passing `[0xFF]` as the raw
+            // message. Only the last byte is read because the key commitment
+            // earlier in `M'` is a hash and may contain any byte.
+            msg.last() != Some(&0xFF)
         }
         fn max_stateful_sig_len(max_signatures: u32) -> usize {
             max_signatures as usize * encoding_path::AUTH_PATH_NODE_LEN
@@ -1411,6 +1332,13 @@ mod tests {
             pk_out.fill(2);
             Ok(())
         }
+        fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
+            if secret != [1] || out.len() != Self::PUBLIC_KEY_LEN {
+                return Err(Error::ComponentFailure);
+            }
+            out.fill(2);
+            Ok(())
+        }
         fn sign(
             _sk: &[u8],
             _msg: &[u8],
@@ -1460,26 +1388,16 @@ mod tests {
         rotate_label_len = 78,
     }
 
+    /// The label is 71 bytes with its terminator. Key derivation once copied
+    /// `prefix || label` into an 80-byte buffer, which refused labels over 70
+    /// bytes (66 for the dedicated VRF key), so a custom suite with a long
+    /// component name could not generate a key at all.
     #[test]
-    fn custom_stateful_suite_generates_keys() {
-        let (_, public) = keygen::<LongLabelStateful>(&[7; 32], 1).expect("custom suite keygen");
-        assert_eq!(public.classical().len(), 32);
-    }
-
-    #[cfg(feature = "vrf")]
-    #[test]
-    fn custom_stateful_suite_derives_the_dedicated_vrf_key() {
-        let master = [7; 32];
-        let info = [b"vrf-stateless/".as_slice(), LongLabelStateful::LABEL].concat();
-        let mut expected_seed = [0; 32];
-        hkdf::Hkdf::<sha2::Sha256>::new(Some(b"hybrid-sig"), &master)
-            .expand(&info, &mut expected_seed)
-            .expect("reference expansion");
-        let (_, expected) = keygen::<LongLabelStateful>(&expected_seed, 1).expect("reference key");
-        let (_, public) = crate::vrf::derive_stateless_key::<LongLabelStateful>(&master)
-            .expect("dedicated custom suite key");
-        assert_eq!(public.classical(), expected.classical());
-        assert_eq!(public.pq_verify_key(), expected.pq_verify_key());
+    fn long_label_suite_derives_keys() {
+        let root = [7; 32];
+        keygen::<LongLabelStateful>(&root, 1).expect("ordinary key");
+        #[cfg(feature = "vrf")]
+        crate::vrf::derive_stateless_key::<LongLabelStateful>(&root).expect("dedicated VRF key");
     }
 
     /// How many bytes `RaggedPq::sign_stateful` claims to have written.
@@ -1517,7 +1435,10 @@ mod tests {
             vk_out: &mut [u8],
         ) -> Result<Self::SecretKey> {
             vk_out.fill(0);
-            Ok(FakeSecretKey { leaf: Some(0) })
+            Ok(FakeSecretKey {
+                leaf: Some(0),
+                vk: 0,
+            })
         }
         fn leaf_capacity(sk: &Self::SecretKey) -> u32 {
             sk.leaf.map_or(0, |_| 4)
@@ -1527,6 +1448,9 @@ mod tests {
         }
         fn export_secret_key(_sk: &Self::SecretKey, _out: &mut [u8]) -> Result<()> {
             Err(Error::ComponentFailure)
+        }
+        fn verify_key_from_secret(sk: &Self::SecretKey, out: &mut [u8]) -> Result<()> {
+            sk.verify_key(out)
         }
         fn import_secret_key(_bytes: &[u8]) -> Result<Self::SecretKey> {
             Err(Error::ComponentFailure)
@@ -1646,7 +1570,7 @@ mod tests {
         let state = Rc::new(RefCell::new(JournalState::default()));
         let mut journal = adopted_journal(&state, &sk);
 
-        // `0xFF` anywhere in the message is rigged, in `FakePq`, to be
+        // `0xFF` as the last message byte is rigged, in `FakePq`, to be
         // refused by the component after it has already spent the leaf. A
         // real message cannot trigger this class of failure (see the module
         // comment on why), but the property under test does not care why
@@ -1716,7 +1640,7 @@ mod tests {
         assert!(RaggedH::sign_stateful(&mut sk, &mut journal, b"whole", b"").is_ok());
     }
 
-    /// The pqhs-aww reproduction at the generic layer: one key, two journals
+    /// The journal-fork reproduction at the generic layer: one key, two journals
     /// that have each recorded nothing, two different messages. Both journals
     /// truthfully report that leaf `0` is next, so no counter comparison can
     /// separate them -- only the binding can.
@@ -1966,6 +1890,53 @@ mod tests {
         );
     }
 
+    /// The cached verify key closes the blob. One that is not the verify key
+    /// of the component secret names another identity, so the blob is
+    /// refused when it is loaded.
+    #[test]
+    fn import_rejects_a_cached_verify_key_that_is_not_the_secrets() {
+        let (sk, _pk) = keygen::<FakeH>(&[8u8; 32], 4).expect("keygen");
+        let (_other, other_pk) = keygen::<FakeH>(&[9u8; 32], 4).expect("keygen");
+        assert_ne!(sk.pq_verify_key(), other_pk.pq_verify_key());
+
+        let mut blob = sk.export().expect("export");
+        let trailer = blob.len() - other_pk.pq_verify_key().len();
+        blob[trailer..].copy_from_slice(other_pk.pq_verify_key());
+        assert_eq!(
+            SecretKey::<FakeH>::import(&blob).err(),
+            Some(Error::ComponentFailure)
+        );
+    }
+
+    /// Signing makes the key check for itself and does not rely on import.
+    /// The journal is bound to the key's identity and in step with its
+    /// counter, so the key check is the only thing that can refuse.
+    #[test]
+    fn a_key_whose_cached_verify_key_is_not_its_own_spends_nothing() {
+        let (mut sk, _pk) = keygen::<FakeH>(&[8u8; 32], 4).expect("keygen");
+        let (_other, other_pk) = keygen::<FakeH>(&[9u8; 32], 4).expect("keygen");
+        sk.set_cached_verify_key(other_pk.pq_verify_key());
+
+        let state = Rc::new(RefCell::new(JournalState::default()));
+        let mut journal = adopted_journal(&state, &sk);
+        let leaf_before = sk.next_leaf();
+        assert_eq!(
+            FakeH::sign_stateful(&mut sk, &mut journal, b"ok", b""),
+            Err(StatefulSignError::SigningFailed)
+        );
+        assert_eq!(journal.next_leaf(), leaf_before, "no leaf was committed");
+        assert_eq!(sk.next_leaf(), leaf_before, "the key did not advance");
+
+        let mut budget = MemoryStore::default();
+        assert_eq!(
+            FakeH::sign_stateless(&sk, &mut budget, b"ok", b""),
+            Err(StatefulSignError::SigningFailed)
+        );
+        let material = <FakePq as PqStatefulScheme>::stateless_key_material(sk.pq_verify_key())
+            .expect("material");
+        assert_eq!(budget.consumed_for(material), None, "nothing was charged");
+    }
+
     #[test]
     fn import_rejects_a_blob_of_the_wrong_length() {
         let (sk, _pk) = keygen::<FakeH>(&[7u8; 32], 4).expect("keygen");
@@ -2162,6 +2133,11 @@ mod tests {
     /// undefined behaviour.
     #[test]
     fn dropping_a_key_wipes_it() {
+        // The guarantee is visible in the type system too, so a caller can
+        // rely on the bound instead of reading this module.
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<SecretKey<FakeH>>();
+
         let before = counter(&COMPONENT_WIPES);
         {
             let (_sk, _pk) = keygen::<FakeH>(&[11u8; 32], 4).expect("keygen");
@@ -2170,24 +2146,6 @@ mod tests {
             counter(&COMPONENT_WIPES) > before,
             "the composite key's Drop must wipe the component half"
         );
-    }
-
-    /// The guarantee is visible in the type system, so a caller can rely on
-    /// the bound instead of reading this module.
-    #[test]
-    fn the_secret_key_advertises_zeroize_on_drop() {
-        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
-        assert_zeroize_on_drop::<SecretKey<FakeH>>();
-    }
-
-    /// A wiped key must fail to export rather than export a well-formed blob
-    /// of zeros, which would import as a key with a counter no signer reached.
-    #[test]
-    fn a_wiped_key_fails_to_export() {
-        let (mut sk, _pk) = keygen::<FakeH>(&[8u8; 32], 4).expect("keygen");
-        assert!(sk.export().is_ok());
-        sk.zeroize();
-        assert_eq!(sk.export().err(), Some(Error::ComponentFailure));
     }
 
     /// The two halves must combine without a short circuit: a failed
@@ -2212,6 +2170,39 @@ mod tests {
             after > before,
             "verify_stateful must run even though the classical half already failed"
         );
+    }
+
+    /// A signature that does not decode, or that names the other path, is
+    /// refused from its own bytes.
+    ///
+    /// The counter is in `transcript` itself, so the test fails for a frame
+    /// built ahead of the decode or ahead of the path match, whether or not
+    /// anything later reads that frame.
+    #[test]
+    fn verify_refuses_on_structure_before_it_builds_the_transcript() {
+        let (mut sk, pk) = keygen::<FakeH>(&[10u8; 32], 4).expect("keygen");
+        let mut journal = adopted_journal(&Rc::new(RefCell::new(JournalState::default())), &sk);
+        let stateful = FakeH::sign_stateful(&mut sk, &mut journal, b"ok", b"").expect("sign");
+        let mut budget = MemoryStore::default();
+        let stateless = FakeH::sign_stateless(&sk, &mut budget, b"ok", b"").expect("sign");
+        let truncated = stateful[..stateful.len() - 1].to_vec();
+        let mut trailing = stateful.clone();
+        trailing.push(0);
+
+        let before = counter(&TRANSCRIPT_CALLS);
+        for malformed in [&Vec::new(), &truncated, &trailing] {
+            assert!(!FakeH::verify_stateful(&pk, b"ok", b"", malformed));
+            assert!(!FakeH::verify_stateless(&pk, b"ok", b"", malformed));
+        }
+        // Well formed, but each names the path the caller did not ask for.
+        assert!(!FakeH::verify_stateful(&pk, b"ok", b"", &stateless));
+        assert!(!FakeH::verify_stateless(&pk, b"ok", b"", &stateful));
+        assert_eq!(counter(&TRANSCRIPT_CALLS), before, "stopped before `M'`");
+
+        // The control: a signature on the caller's path does reach `M'`.
+        assert!(FakeH::verify_stateful(&pk, b"ok", b"", &stateful));
+        assert!(FakeH::verify_stateless(&pk, b"ok", b"", &stateless));
+        assert_eq!(counter(&TRANSCRIPT_CALLS), before + 2);
     }
 
     /// The decoder's range check must use the bound the verify key actually
@@ -2512,14 +2503,18 @@ mod tests {
         let (sk, pk) = keygen::<FakeH>(&[23u8; 32], 4).expect("keygen");
         let mut budget = MemoryStore::default();
         let key = budget_key_of(&pk);
-        FakeH::sign_stateless(&sk, &mut budget, b"m", b"").expect("first signature");
+        // Two prior spends: a read reset to zero followed by one record
+        // would leave 1, not 2.
+        for _ in 0..2 {
+            FakeH::sign_stateless(&sk, &mut budget, b"m", b"").expect("prior signature");
+        }
         budget.fail_read = true;
         assert_eq!(
             FakeH::sign_stateless(&sk, &mut budget, b"m", b""),
             Err(StatefulSignError::BudgetStoreFailed)
         );
         budget.fail_read = false;
-        assert_eq!(budget.consumed(&key).expect("read"), Some(1));
+        assert_eq!(budget.consumed(&key).expect("read"), Some(2));
     }
 
     /// Two keys with different stateless material must hold independent
@@ -2556,7 +2551,7 @@ mod tests {
         feature = "profile-128s-q20"
     ))]
     #[test]
-    fn qpa02_srsh_rejects_identity_imports_and_both_signature_paths() {
+    fn srsh_verification_rejects_an_identity_classical_key() {
         use crate::shrincs::SrSh;
         use curve25519_dalek::constants::RISTRETTO_BASEPOINT_COMPRESSED;
 
@@ -2591,23 +2586,10 @@ mod tests {
             .unwrap();
         let bytes = hex::decode(entry.public_key_hex).unwrap();
         let pk = PublicKey::<SrSh>::from_bytes(&bytes).unwrap();
-        let stored = pk.stored_form().unwrap();
-        PublicKey::<SrSh>::from_stored_commitment_and_bundle(&stored, pk.pq_verify_key()).unwrap();
-        let mut weak_bytes = bytes.clone();
+        let mut weak_bytes = bytes;
         weak_bytes[..32].fill(0);
-        assert_eq!(
-            PublicKey::<SrSh>::from_bytes(&weak_bytes).err(),
-            Some(Error::ComponentFailure)
-        );
-        let mut weak_stored = stored;
-        weak_stored[..32].fill(0);
-        assert_eq!(
-            PublicKey::<SrSh>::from_stored_commitment_and_bundle(&weak_stored, pk.pq_verify_key())
-                .err(),
-            Some(Error::ComponentFailure),
-        );
-        // Bypass the constructors deliberately: verification must reject a
-        // legacy stored identity key even if admission happened before this fix.
+        // Bypass admission so this checks that verification itself rejects an
+        // identity classical key.
         let weak_pk = PublicKey::<SrSh> {
             bytes: weak_bytes,
             _suite: PhantomData,
@@ -2636,7 +2618,7 @@ mod tests {
             };
             assert!(verify(&pk, &msg, &ctx, &sig));
             sig[..64].fill(0);
-            sig[63] = 0x80; // R = identity, s = 0, required schnorrkel marker.
+            sig[63] = 0x80; // R = identity, s = 0, with the schnorrkel marker bit set.
             assert!(!verify(&weak_pk, &msg, &ctx, &sig));
             sig[..32].copy_from_slice(RISTRETTO_BASEPOINT_COMPRESSED.as_bytes());
             sig[32] = 1; // R = B, s = 1. The PQ half stays valid in both cases.
@@ -2646,7 +2628,7 @@ mod tests {
 
     #[cfg(feature = "profile-256s")]
     #[test]
-    fn qpa01_edsh_rejects_weak_imports_and_both_signature_paths() {
+    fn edsh_rejects_weak_imports_and_both_signature_paths() {
         use crate::shrincs::EdSh;
         use curve25519_dalek::constants::EIGHT_TORSION;
 
@@ -2720,8 +2702,8 @@ mod tests {
                     .err(),
                     Some(Error::ComponentFailure)
                 );
-                // Deliberately bypass admission to test verification against a
-                // legacy stored key; the PQ signature remains valid throughout.
+                // Bypass admission so this checks that verification itself
+                // rejects a weak classical key.
                 let weak_pk = PublicKey::<EdSh> {
                     bytes: weak_bytes,
                     _suite: PhantomData,

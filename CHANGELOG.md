@@ -2,110 +2,145 @@
 
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.2.0 (unreleased)
 
-### Security
+Reworks the `mnemonic` feature, which is now on by default. A recovery
+phrase derives the classical and the post-quantum half of a key on separate
+paths. The classical half can then be an existing Polkadot, Ledger or
+Talisman account, and it does not expose the post-quantum half.
+Every signature, VRF proof and rotation authorization now binds the full
+composite public key, so none made by an earlier release verifies. Every key
+from a raw root seed is unchanged. The version is 0.2.0 because public
+functions are removed or changed, and every version field is 0.2.0.
 
-- QPA-04 follow-up: reject an `undefined` JavaScript budget read rather than
-  treating it as an untracked key. Callbacks must return `null` for a confirmed
-  missing entry; callbacks relying on `undefined` must be updated. Python
-  callbacks must return an integer count rather than `True` or `False`.
-- QPA-04: fail closed on budget read failures before recording or signing.
-  `StatelessBudgetStore::consumed` now returns `Result<Option<u64>, Error>`;
-  implementers must distinguish a missing entry from a read error. C budget
-  callbacks must write zero and return zero for a missing entry; nonzero now
-  means read failure. Existing C callbacks using nonzero for missing entries
-  fail closed until migrated. Python and JavaScript callback APIs are unchanged.
-- QPA-02: reject identity sr25519 public keys in SrMl44, SrFn512 and SrSh
-  signature verification, public-key admission, rotation targets, VRF
-  verification and VRF output derivation. These paths share one checked
-  parser. Generated keys, signatures and wire formats are unchanged;
-  existing consensus deployments require coordinated activation.
-- QPA-01: reject small-order Ed25519 public keys, including alternate
-  encodings, in EdMl44, EdFn512 and EdSh signature verification. Expose
-  `ClassicalScheme::public_key_is_valid` for external admission; enforce it
-  in stateful public-key constructors and on rotation targets. Generated
-  keys, signatures and wire formats are unchanged. This narrows consensus
-  acceptance and requires coordinated activation in existing deployments.
+### Changed
 
-### Validation
+- Breaking: every signature, VRF proof and rotation statement binds the full
+  composite public key. `M'` is now `0x02 || Label || C || len(ctx) || ctx ||
+  M`, where `C` commits to the complete public key. See DESIGN.md, "Message
+  binding". A classical half from one key and a post-quantum half from
+  another no longer verify together. Signatures and proofs from earlier
+  releases do not verify, and there is no compatibility mode. Key derivation
+  is unchanged.
+- Lattice signing and VRF evaluation take a `composite::SigningKey`, built by
+  `composite::signing_key` or `signing_key_from_secret`, or by the
+  `composite_delta` functions of the same names. `signing_key` derives the
+  public key from the secret and refuses a supplied public key that differs
+  from it. `signing_key_from_secret` derives the public key and commits to
+  it, with nothing to compare it with, so a secret assembled from the halves
+  of two keys is a signing key for that composite identity. Neither
+  function takes a secret that does not decode, an ML-DSA-44 secret whose
+  stored public-key hash does not match its public key, or a secret whose
+  classical public key verification refuses.
+- `stateful_composite::SecretKey::import` refuses a blob whose cached verify
+  key or classical half does not belong to the secret. EdSh and SrSh
+  signing, `vrf::sign_stateless` and `rotation::sign_rotation` make the same
+  check before they spend a leaf or budget.
+  `stateful_composite::SecretKey::validated_public_key` returns the checked
+  key.
+- `rotation::sign_rotation` now requires `S::Pq: CommittedVerifyKey`. Before
+  it charges the budget, it refuses a payload whose current commitment is
+  not the key's, and a payload whose next classical public key verification
+  refuses.
+- `ClassicalScheme` and `PqScheme` require `public_key_from_secret`, and
+  `PqStatefulScheme` requires `verify_key_from_secret`.
+- `message::write_m_prime` and `m_prime` take the key commitment from
+  `message::public_key_commitment`, and `message::PREFIX` is `0x02`.
+  `rotation::write_m_prime_rotation` and `m_prime_rotation` take the current
+  verify-form public key. `vrf::bound_input` and `vrf::VRF_DOMAIN` give the
+  bound VRF input and domain.
+- New golden vectors `tests/vectors/h1.json` to `h4.json` and new stateless
+  fixtures replace the old ones. The H5 and H6 vectors move to
+  `tests/vectors/shrincs-<profile>/`, one pair per SHRINCS profile.
+- The 32-byte hybrid seed is now called the root seed, and the 64-byte
+  BIP-39 output is the BIP-39 root seed. `MASTER_SEED_LEN` becomes
+  `ROOT_SEED_LEN` (32) in the ABI, and C `PQHS_MASTER_SEED_LEN` becomes
+  `PQHS_ROOT_SEED_LEN` (32). The 64-byte length is `BIP39_ROOT_SEED_LEN`,
+  and `PQHS_BIP39_ROOT_SEED_LEN` in C. The hard-junction parameter
+  `parent_master` is `parent_root` in Python, and `parentMaster` is
+  `parentRoot` in JavaScript. The VRF key parameter `master` is `root` in
+  every binding. The fixture and golden vector key `master_seed_hex` is
+  `root_seed_hex`. No key or vector value changes.
+- A stateless budget store now reports a failed read as an error, and the
+  call fails with `BudgetStoreFailed` before the store records a spend.
+  `StatelessBudgetStore::consumed` returns `Result<Option<u64>, Error>`. A C
+  `consumed` callback writes zero and returns zero for material it has never
+  tracked, and any nonzero return is a read failure. A JavaScript `consumed`
+  callback returns `null` for that material, and `undefined` is now an error.
+  A Python `consumed` callback must not return `True` or `False`.
+- After any error from a signing or proving call, the caller's output buffer
+  holds zeros. The call zeroes the whole passed buffer, including bytes past
+  the signature or proof length. The rule covers the signing functions in
+  `composite` and `composite_delta`, the proving functions in `vrf`,
+  `rotation::sign_rotation`, and every signing and proving function in the
+  ABI and in C, the stateful ones included. It covers an argument rejection
+  and a panic. In C, an output pointer that is itself rejected cannot be
+  cleared.
+- `Falcon512::sign` and `Falcon512::sign_deterministic` return `BadLength`,
+  not `ComponentFailure`, for a secret key of the wrong length.
 
-- QPA-02 regressions cover both identity-key forgeries with a valid PQ
-  signature, malformed keys, honest signatures, VRF entry points, rotation,
-  both SrSh signature paths and imports across all four profiles, shared ABI
-  dispatch and the npm API.
-- Keep native release packaging and C++/Python artifact smoke tests on Linux
-  AMD64 runners. Build the C archive for an explicit AMD64 target and reject
-  other build hosts so ARM64 libraries cannot be mislabeled as AMD64.
-- QPA-01 regression coverage now includes the npm API and every SHRINCS
-  profile. Cross-suite golden tests accept rejection during key admission
-  and still test verification with an admissible classical key paired with
-  the wrong PQ key.
-- Normalize generated TypeScript `InitOutput` property order across builds
-  so the npm declaration check detects API changes without failing on Wasm
-  export ordering. Add regression coverage for ordering and signature drift.
-- Align the Rust smoke example with the packaged `0.1.0` crate so artifact
-  validation exercises the fixed library.
-## 0.1.1 (unreleased)
+### Removed
 
-Adds QUIP HD v1 behind a new, off-by-default `quip-hd` feature. With the
-feature off nothing changes. With it on, every existing key, signature,
-verification result and wire format is unchanged: QUIP HD only adds a way
-to derive a master seed from a recovery phrase.
+- `mnemonic::master_seed_from_mnemonic`, with
+  `pqhybridsign_abi::master_seed_from_mnemonic`, C
+  `pqhs_master_seed_from_mnemonic`, Python `master_seed_from_mnemonic` and
+  JavaScript `masterSeedFromMnemonic`. Its output was the Substrate secret
+  seed, which is also the classical key of an ordinary Substrate account
+  made from the same phrase. Used as a hybrid root seed, that classical
+  key gave every hybrid key, post-quantum half included.
+  `bip39_root_seed_from_mnemonic` replaces it and returns the 64-byte BIP-39
+  root seed, which is never a key. The Substrate seed is now
+  `mnemonic::substrate_sr25519_seed` and `substrate_ed25519_seed`, and it
+  seeds only the classical half.
 
 ### Added
 
-- `quip_hd` (feature `quip-hd`): QUIP HD v1 as the QUIP EVM SDK's
-  `hd.ts` defines it. Standard BIP-39 (`mnemonic_to_seed`, with NFKD on the
-  phrase and the passphrase and hd.ts's whitespace rules), the master node
-  and hardened child derivation, `QuipHdPath` and `derive_quip_seed`. It
-  reproduces every `hd.test.ts` vector.
-- `quip_hd::hybrid_leaf(suite, phrase, passphrase, account, index)` and
-  `HybridSuite`: one 32-byte leaf per stateless suite at the registered
-  algorithm levels `0x100` (EdMl44), `0x200` (EdFn512), `0x300` (SrMl44) and
-  `0x400` (SrFn512). It is the suite's seed for `keypair_from_seed`. The
-  registry is in DESIGN.md, "QUIP HD v1".
-- `Error::HdIndexOutOfRange` and `Error::HdSeedTooShort` (feature-gated;
-  the enum is `#[non_exhaustive]`). `Error::InvalidMnemonic` now also exists
-  under `quip-hd`.
-- Bindings, through the ABI layer, which enables `quip-hd`:
-  - `pqhybridsign_abi::hybrid_leaf`, with `AbiError::HdIndexOutOfRange` (23)
-    and `AbiError::HdSeedTooShort` (24);
-  - C: `pqhs_hybrid_leaf`, with `PQHS_ERR_HD_INDEX_OUT_OF_RANGE` (23) and
-    `PQHS_ERR_HD_SEED_TOO_SHORT` (24);
-  - Python: `hybrid_leaf`, with `HdIndexOutOfRangeError` and
-    `HdSeedTooShortError`;
-  - JavaScript: `hybridLeaf`, whose account and index must be integers in
-    [0, 2^31).
-- `scripts/quip-hd-leaf-crosscheck.py`, a standard-library recomputation of
-  the leaf KATs.
+- `mnemonic::bip39_root_seed_from_mnemonic`: the 64-byte BIP-39 root seed.
+- `mnemonic::pq_seed` and `HybridSuite`: the post-quantum seed of a stateless
+  suite's key at an `account` and `index` of the BIP-39 root seed, by QUIP
+  HD v1 as the QUIP EVM SDK's `hd.ts` derives it. The algorithm levels are
+  provisional.
+- `mnemonic::ed25519_bip44_seed`: the ed25519 seed at the BIP-44 path
+  `m/44'/354'/account'/0'/index'` of the BIP-39 root seed, as Ledger,
+  Talisman and polkadot.js `hdLedger` derive it.
+- `mnemonic::substrate_sr25519_seed` and `substrate_ed25519_seed`: the
+  classical seed of a Substrate secret URI with hard junctions, such as
+  `phrase//0` or `phrase//polkadot//0`, as `subkey`, polkadot.js and
+  Talisman derive it.
+- `composite::keypair_from_component_seeds` and
+  `composite_delta::keypair_from_component_seeds`: a keypair from separate
+  classical and post-quantum seeds. See DESIGN.md, "Mnemonic derivation".
+- `Error::HdIndexOutOfRange` and `Error::InvalidDerivationPath`, behind the
+  feature.
+- `Error::EntropyFailure`: hedged signing and hedged VRF generation return it
+  when the random source reports an error. The failure is transient and
+  spends nothing, so a retry is safe. The ABI has `AbiError::EntropyFailure`
+  (25), C has `PQHS_ERR_ENTROPY_FAILURE` (25) and Python has
+  `EntropyFailureError`. JavaScript throws an `Error` whose message names the
+  entropy failure.
+- `Error::TranscriptTooLong` and `StatefulSignError::TranscriptTooLong`:
+  signing returns it for a message that sr25519 cannot take, where it
+  panicked before. The ABI reports `AbiError::BadLength` (1). A classical
+  component states its limit in the new provided constant
+  `ClassicalScheme::MAX_TRANSCRIPT_FIELD_LEN`.
+- Bindings: the five seed functions and `keygen_from_component_seeds`, with
+  `AbiError::HdIndexOutOfRange` (23) and `AbiError::InvalidDerivationPath`
+  (24) in the ABI. C has the same names with a `pqhs_` prefix,
+  `PQHS_BIP39_ROOT_SEED_LEN`, `PQHS_ERR_HD_INDEX_OUT_OF_RANGE` (23) and
+  `PQHS_ERR_INVALID_DERIVATION_PATH` (24). Python has the same names,
+  `HdIndexOutOfRangeError` and `InvalidDerivationPathError`. JavaScript has
+  `bip39RootSeedFromMnemonic`, `pqSeed`, `ed25519Bip44Seed`,
+  `substrateSr25519Seed`, `substrateEd25519Seed` and
+  `keygenFromComponentSeeds`.
 
 ### Dependencies
 
-- `quip-hd` enables `bip39/alloc`, which brings `unicode-normalization`
-  0.1.26 and `tinyvec` 1.13.3. BIP-39 requires NFKD, and `@scure/bip39`
-  applies it. The `mnemonic` feature does not use them.
-
-### Behaviour changes for the Quip Substrate profile
-
-These come with the SDK fork and the validator adopting this release (QUIP
-HD v1 as the Substrate key derivation), not from this crate alone:
-
-- Phrase-derived hybrid keys change. A recovery phrase now derives through
-  QUIP HD v1, not Substrate's entropy-based seed with sr25519/ed25519 hard
-  derivation. Existing phrase keystores re-derive to different keys.
-- For hybrid suites, `from_phrase(p).derive(//1) != from_string("p//1")`.
-  Junctions on a phrase are QUIP HD levels, resolved inside
-  `from_string_with_seed`, while `Pair::derive` applies the HKDF junction to
-  a seed.
-- `0x…//j` (a raw seed with junctions) gives a different key. The junction is
-  now `derive_hard_junction` (HKDF), not sr25519/ed25519 hard derivation.
-- `0X` (uppercase) is rejected as a seed prefix.
-- Non-canonical numeric junctions (`//01`, `//+1`, `//2147483648` and
-  above) are rejected, rather than silently selecting another account.
-- `AuthorityPair::from_string` for BABE and GRANDPA forwards to the hybrid
-  pair's `from_string_with_seed`, so an app-crypto key and its inner pair
-  agree on SURIs with junctions.
+- The default `mnemonic` feature adds `bip39`, `unicode-normalization`
+  0.1.26, `tinyvec` 1.13.3 and `blake2` 0.10.6 to every default build, and
+  makes `hmac` a direct dependency. A build that never handles a recovery phrase can turn
+  default features off.
+- `pbkdf2` is no longer a dependency, and `sha2` gains its `compress`
+  feature. PBKDF2-HMAC-SHA512 runs in this crate so its state can be wiped.
 
 ## 0.1.0
 

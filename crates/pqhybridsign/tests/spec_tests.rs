@@ -31,7 +31,12 @@
 //
 // `composite_sizes_match_the_specification` is an extra size check, not one
 // of the numbered tests.
-use pqhybridsign::composite::{keypair_from_seed, sign, sign_deterministic, verify_with_scratch};
+#[path = "signing_key/mod.rs"]
+mod signing_key;
+
+use pqhybridsign::composite::{
+    keypair_from_seed, sign, sign_deterministic, signing_key_from_secret, verify,
+};
 use pqhybridsign::suite::Suite;
 use pqhybridsign::{EdMl44, SrMl44};
 use rand_core::OsRng;
@@ -65,8 +70,15 @@ macro_rules! suite_tests {
             fn t1_round_trip() {
                 let (sk, pk) = keys!($suite, 1);
                 let mut sig = vec![0u8; <$suite as Suite>::SIGNATURE_LEN];
-                sign::<$suite>(&sk, b"hello", b"ctx", &mut OsRng, &mut sig).expect("sign");
-                assert!(verify_with_scratch::<$suite>(&pk, b"hello", b"ctx", &sig, None).unwrap());
+                sign::<$suite>(
+                    &signing_key::fixed::<$suite>(&sk),
+                    b"hello",
+                    b"ctx",
+                    &mut OsRng,
+                    &mut sig,
+                )
+                .expect("sign");
+                assert!(verify::<$suite>(&pk, b"hello", b"ctx", &sig));
             }
 
             #[test]
@@ -74,8 +86,22 @@ macro_rules! suite_tests {
                 let (sk, _) = keys!($suite, 3);
                 let mut a = vec![0u8; <$suite as Suite>::SIGNATURE_LEN];
                 let mut b = vec![0u8; <$suite as Suite>::SIGNATURE_LEN];
-                sign_deterministic::<$suite>(&sk, b"m", b"c", b"nonce", &mut a).expect("sign");
-                sign_deterministic::<$suite>(&sk, b"m", b"c", b"nonce", &mut b).expect("sign");
+                sign_deterministic::<$suite>(
+                    &signing_key::fixed::<$suite>(&sk),
+                    b"m",
+                    b"c",
+                    b"nonce",
+                    &mut a,
+                )
+                .expect("sign");
+                sign_deterministic::<$suite>(
+                    &signing_key::fixed::<$suite>(&sk),
+                    b"m",
+                    b"c",
+                    b"nonce",
+                    &mut b,
+                )
+                .expect("sign");
                 assert_eq!(a, b);
             }
 
@@ -83,16 +109,30 @@ macro_rules! suite_tests {
             fn t5_cross_mode_interop() {
                 let (sk, pk) = keys!($suite, 5);
                 let mut sig = vec![0u8; <$suite as Suite>::SIGNATURE_LEN];
-                sign_deterministic::<$suite>(&sk, b"m", b"c", b"n", &mut sig).expect("sign");
-                assert!(verify_with_scratch::<$suite>(&pk, b"m", b"c", &sig, None).unwrap());
+                sign_deterministic::<$suite>(
+                    &signing_key::fixed::<$suite>(&sk),
+                    b"m",
+                    b"c",
+                    b"n",
+                    &mut sig,
+                )
+                .expect("sign");
+                assert!(verify::<$suite>(&pk, b"m", b"c", &sig));
             }
 
             #[test]
             fn t6_domain_separation_by_context() {
                 let (sk, pk) = keys!($suite, 6);
                 let mut sig = vec![0u8; <$suite as Suite>::SIGNATURE_LEN];
-                sign_deterministic::<$suite>(&sk, b"m", b"ctx-a", b"n", &mut sig).expect("sign");
-                assert!(!verify_with_scratch::<$suite>(&pk, b"m", b"ctx-b", &sig, None).unwrap());
+                sign_deterministic::<$suite>(
+                    &signing_key::fixed::<$suite>(&sk),
+                    b"m",
+                    b"ctx-a",
+                    b"n",
+                    &mut sig,
+                )
+                .expect("sign");
+                assert!(!verify::<$suite>(&pk, b"m", b"ctx-b", &sig));
             }
 
             #[test]
@@ -111,32 +151,40 @@ macro_rules! suite_tests {
                 assert_eq!(pk_bytes, pk, "public key marshaling must be exact");
 
                 let mut sig = vec![0u8; <$suite as Suite>::SIGNATURE_LEN];
-                sign_deterministic::<$suite>(&sk_bytes, b"m", b"c", b"n", &mut sig)
-                    .expect("sign with the round-tripped secret key");
-                assert!(verify_with_scratch::<$suite>(&pk_bytes, b"m", b"c", &sig, None).unwrap());
+                sign_deterministic::<$suite>(
+                    &signing_key::fixed::<$suite>(&sk_bytes),
+                    b"m",
+                    b"c",
+                    b"n",
+                    &mut sig,
+                )
+                .expect("sign with the round-tripped secret key");
+                assert!(verify::<$suite>(&pk_bytes, b"m", b"c", &sig));
 
                 // A key of the wrong length is a length error, not a panic.
-                assert!(
-                    sign_deterministic::<$suite>(&sk_bytes[..64], b"m", b"c", b"n", &mut sig)
-                        .is_err()
-                );
-                assert!(
-                    !verify_with_scratch::<$suite>(&pk_bytes[..32], b"m", b"c", &sig, None)
-                        .unwrap()
-                );
+                let mut scratch = vec![0u8; <$suite as Suite>::PUBLIC_KEY_LEN];
+                assert!(signing_key_from_secret::<$suite>(&sk_bytes[..64], &mut scratch).is_err());
+                assert!(!verify::<$suite>(&pk_bytes[..32], b"m", b"c", &sig));
             }
 
             #[test]
             fn t8_signature_marshaling_round_trip() {
                 let (sk, pk) = keys!($suite, 8);
                 let mut sig = vec![0u8; <$suite as Suite>::SIGNATURE_LEN];
-                sign_deterministic::<$suite>(&sk, b"m", b"c", b"n", &mut sig).expect("sign");
+                sign_deterministic::<$suite>(
+                    &signing_key::fixed::<$suite>(&sk),
+                    b"m",
+                    b"c",
+                    b"n",
+                    &mut sig,
+                )
+                .expect("sign");
 
                 let bytes = marshal_halves(&sig, 64);
                 assert_eq!(bytes.len(), <$suite as Suite>::SIGNATURE_LEN);
                 assert_eq!(bytes, sig, "signature marshaling must be exact");
                 assert!(
-                    verify_with_scratch::<$suite>(&pk, b"m", b"c", &bytes, None).unwrap(),
+                    verify::<$suite>(&pk, b"m", b"c", &bytes),
                     "a round-tripped signature must still verify"
                 );
             }
@@ -145,33 +193,31 @@ macro_rules! suite_tests {
             fn t9_classical_only_verification_is_rejected() {
                 let (sk, pk) = keys!($suite, 9);
                 let mut sig = vec![0u8; <$suite as Suite>::SIGNATURE_LEN];
-                sign_deterministic::<$suite>(&sk, b"m", b"c", b"n", &mut sig).expect("sign");
+                sign_deterministic::<$suite>(
+                    &signing_key::fixed::<$suite>(&sk),
+                    b"m",
+                    b"c",
+                    b"n",
+                    &mut sig,
+                )
+                .expect("sign");
                 // Specification test 9: the classical half of a hybrid
                 // signature, presented on its own, must never verify. Its
                 // 64 bytes are a valid ed25519 or sr25519 signature over
                 // `M'`, so a classical-only verifier would accept them.
                 let classical_only = sig[..64].to_vec();
-                assert!(
-                    !verify_with_scratch::<$suite>(&pk, b"m", b"c", &classical_only, None).unwrap()
-                );
+                assert!(!verify::<$suite>(&pk, b"m", b"c", &classical_only));
                 // The same holds against the classical half of the key.
-                assert!(!verify_with_scratch::<$suite>(
-                    &pk[..32],
-                    b"m",
-                    b"c",
-                    &classical_only,
-                    None
-                )
-                .unwrap());
-                assert!(!verify_with_scratch::<$suite>(&pk[..32], b"m", b"c", &sig, None).unwrap());
+                assert!(!verify::<$suite>(&pk[..32], b"m", b"c", &classical_only));
+                assert!(!verify::<$suite>(&pk[..32], b"m", b"c", &sig));
                 // A signature with the post-quantum half zeroed must fail.
                 let mut tampered = sig.clone();
                 tampered[64..].fill(0);
-                assert!(!verify_with_scratch::<$suite>(&pk, b"m", b"c", &tampered, None).unwrap());
+                assert!(!verify::<$suite>(&pk, b"m", b"c", &tampered));
                 // A signature with the classical half zeroed must fail.
                 let mut tampered = sig.clone();
                 tampered[..64].fill(0);
-                assert!(!verify_with_scratch::<$suite>(&pk, b"m", b"c", &tampered, None).unwrap());
+                assert!(!verify::<$suite>(&pk, b"m", b"c", &tampered));
             }
 
             #[test]
@@ -179,8 +225,22 @@ macro_rules! suite_tests {
                 let (sk, _) = keys!($suite, 10);
                 let mut a = vec![0u8; <$suite as Suite>::SIGNATURE_LEN];
                 let mut b = vec![0u8; <$suite as Suite>::SIGNATURE_LEN];
-                sign_deterministic::<$suite>(&sk, b"m1", b"c", b"n", &mut a).expect("sign");
-                sign_deterministic::<$suite>(&sk, b"m2", b"c", b"n", &mut b).expect("sign");
+                sign_deterministic::<$suite>(
+                    &signing_key::fixed::<$suite>(&sk),
+                    b"m1",
+                    b"c",
+                    b"n",
+                    &mut a,
+                )
+                .expect("sign");
+                sign_deterministic::<$suite>(
+                    &signing_key::fixed::<$suite>(&sk),
+                    b"m2",
+                    b"c",
+                    b"n",
+                    &mut b,
+                )
+                .expect("sign");
                 assert_ne!(&a[..64], &b[..64], "classical halves must differ");
             }
 
@@ -204,13 +264,20 @@ fn t6_cross_suite_signatures_never_verify() {
     let mut pk1 = vec![0u8; <EdMl44 as Suite>::PUBLIC_KEY_LEN];
     keypair_from_seed::<EdMl44>(&[42u8; 32], &mut sk1, &mut pk1).expect("keygen");
     let mut sig = vec![0u8; <EdMl44 as Suite>::SIGNATURE_LEN];
-    sign_deterministic::<EdMl44>(&sk1, b"m", b"c", b"n", &mut sig).expect("sign");
-    assert!(verify_with_scratch::<EdMl44>(&pk1, b"m", b"c", &sig, None).unwrap());
-    assert!(!verify_with_scratch::<SrMl44>(&pk1, b"m", b"c", &sig, None).unwrap());
+    sign_deterministic::<EdMl44>(
+        &signing_key::fixed::<EdMl44>(&sk1),
+        b"m",
+        b"c",
+        b"n",
+        &mut sig,
+    )
+    .expect("sign");
+    assert!(verify::<EdMl44>(&pk1, b"m", b"c", &sig));
+    assert!(!verify::<SrMl44>(&pk1, b"m", b"c", &sig));
 }
 
 #[test]
-fn one_master_seed_gives_two_independent_suites() {
+fn one_root_seed_gives_two_independent_suites() {
     // Specification section 9: suite-separated derivation. Without it, EdMl44
     // and SrMl44 would share a post-quantum key.
     let mut sk1 = vec![0u8; <EdMl44 as Suite>::SECRET_KEY_LEN];
@@ -234,8 +301,22 @@ fn t2_ed_ml44_hedged_signing_varies_in_the_post_quantum_half_only() {
     let (sk, pk) = keys!(EdMl44, 2);
     let mut a = vec![0u8; <EdMl44 as Suite>::SIGNATURE_LEN];
     let mut b = vec![0u8; <EdMl44 as Suite>::SIGNATURE_LEN];
-    sign::<EdMl44>(&sk, b"m", b"c", &mut OsRng, &mut a).expect("sign");
-    sign::<EdMl44>(&sk, b"m", b"c", &mut OsRng, &mut b).expect("sign");
+    sign::<EdMl44>(
+        &signing_key::fixed::<EdMl44>(&sk),
+        b"m",
+        b"c",
+        &mut OsRng,
+        &mut a,
+    )
+    .expect("sign");
+    sign::<EdMl44>(
+        &signing_key::fixed::<EdMl44>(&sk),
+        b"m",
+        b"c",
+        &mut OsRng,
+        &mut b,
+    )
+    .expect("sign");
     assert_eq!(
         &a[..64],
         &b[..64],
@@ -246,8 +327,8 @@ fn t2_ed_ml44_hedged_signing_varies_in_the_post_quantum_half_only() {
         &b[64..],
         "the hedged ML-DSA-44 half must draw fresh randomness"
     );
-    assert!(verify_with_scratch::<EdMl44>(&pk, b"m", b"c", &a, None).unwrap());
-    assert!(verify_with_scratch::<EdMl44>(&pk, b"m", b"c", &b, None).unwrap());
+    assert!(verify::<EdMl44>(&pk, b"m", b"c", &a));
+    assert!(verify::<EdMl44>(&pk, b"m", b"c", &b));
 }
 
 #[test]
@@ -257,8 +338,22 @@ fn t2_hedged_signing_is_not_deterministic_for_sr25519() {
     let (sk, _) = keys!(SrMl44, 2);
     let mut a = vec![0u8; <SrMl44 as Suite>::SIGNATURE_LEN];
     let mut b = vec![0u8; <SrMl44 as Suite>::SIGNATURE_LEN];
-    sign::<SrMl44>(&sk, b"m", b"c", &mut OsRng, &mut a).expect("sign");
-    sign::<SrMl44>(&sk, b"m", b"c", &mut OsRng, &mut b).expect("sign");
+    sign::<SrMl44>(
+        &signing_key::fixed::<SrMl44>(&sk),
+        b"m",
+        b"c",
+        &mut OsRng,
+        &mut a,
+    )
+    .expect("sign");
+    sign::<SrMl44>(
+        &signing_key::fixed::<SrMl44>(&sk),
+        b"m",
+        b"c",
+        &mut OsRng,
+        &mut b,
+    )
+    .expect("sign");
     assert_ne!(
         &a[..64],
         &b[..64],
