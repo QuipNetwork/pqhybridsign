@@ -971,6 +971,9 @@ fn decode_for_verify<'a, S: StatefulSuite>(
 
 /// `M'` over `msg` and `ctx`, committing to the complete verify-form `pk`.
 fn transcript<S: StatefulSuite>(pk: &PublicKey<S>, msg: &[u8], ctx: &[u8]) -> Result<Vec<u8>> {
+    // Framing calls no trait method, so a test can observe it only here.
+    #[cfg(test)]
+    tests::bump(&tests::TRANSCRIPT_CALLS);
     // The stateless path signs its classical half after the budget is spent,
     // so a frame the classical component cannot take must be refused here.
     m_prime_len_for::<S::Classical>(S::LABEL, ctx, msg.len())?;
@@ -1042,10 +1045,9 @@ mod tests {
         /// it is never reached at all.
         static VERIFY_STATEFUL_CALLS: Cell<usize> = const { Cell::new(0) };
 
-        /// Counts calls into `FakePq::precheck` made by the current test.
-        /// The precheck is the first reader of `M'`, so a count that did not
-        /// move shows that verification stopped before it used one.
-        static PRECHECK_CALLS: Cell<usize> = const { Cell::new(0) };
+        /// Counts calls into `transcript` made by the current test, so a
+        /// test can prove that a refusal came before `M'` was framed.
+        pub(super) static TRANSCRIPT_CALLS: Cell<usize> = const { Cell::new(0) };
 
         /// Counts calls into `FakeSecretKey::zeroize` made by the current
         /// test. Dropping a `SecretKey` is the only way a test can observe
@@ -1060,7 +1062,7 @@ mod tests {
     }
 
     /// Add one to a thread-local call counter.
-    fn bump(slot: &'static std::thread::LocalKey<Cell<usize>>) {
+    pub(super) fn bump(slot: &'static std::thread::LocalKey<Cell<usize>>) {
         slot.with(|n| n.set(n.get() + 1));
     }
 
@@ -1187,7 +1189,6 @@ mod tests {
             })
         }
         fn precheck(msg: &[u8]) -> bool {
-            bump(&PRECHECK_CALLS);
             // `msg` here is the built `M'`, not the raw application message.
             // The raw message closes `M'`, so the rigged sentinel is its last
             // byte, and a test triggers it by passing `[0xFF]` as the raw
@@ -2174,12 +2175,9 @@ mod tests {
     /// A signature that does not decode, or that names the other path, is
     /// refused from its own bytes.
     ///
-    /// `M'` is built only inside `verify_components`, directly ahead of the
-    /// precheck, and that function needs the decoded signature and the
-    /// matched component signature. The function signatures hold the order;
-    /// this test holds that no refusal on structure reaches that function.
-    /// It cannot see a frame that some other code builds and never passes
-    /// to the precheck, because the framing has no hook of its own.
+    /// The counter is in `transcript` itself, so the test fails for a frame
+    /// built ahead of the decode or ahead of the path match, whether or not
+    /// anything later reads that frame.
     #[test]
     fn verify_refuses_on_structure_before_it_builds_the_transcript() {
         let (mut sk, pk) = keygen::<FakeH>(&[10u8; 32], 4).expect("keygen");
@@ -2191,7 +2189,7 @@ mod tests {
         let mut trailing = stateful.clone();
         trailing.push(0);
 
-        let before = counter(&PRECHECK_CALLS);
+        let before = counter(&TRANSCRIPT_CALLS);
         for malformed in [&Vec::new(), &truncated, &trailing] {
             assert!(!FakeH::verify_stateful(&pk, b"ok", b"", malformed));
             assert!(!FakeH::verify_stateless(&pk, b"ok", b"", malformed));
@@ -2199,12 +2197,12 @@ mod tests {
         // Well formed, but each names the path the caller did not ask for.
         assert!(!FakeH::verify_stateful(&pk, b"ok", b"", &stateless));
         assert!(!FakeH::verify_stateless(&pk, b"ok", b"", &stateful));
-        assert_eq!(counter(&PRECHECK_CALLS), before, "stopped before `M'`");
+        assert_eq!(counter(&TRANSCRIPT_CALLS), before, "stopped before `M'`");
 
         // The control: a signature on the caller's path does reach `M'`.
         assert!(FakeH::verify_stateful(&pk, b"ok", b"", &stateful));
         assert!(FakeH::verify_stateless(&pk, b"ok", b"", &stateless));
-        assert_eq!(counter(&PRECHECK_CALLS), before + 2);
+        assert_eq!(counter(&TRANSCRIPT_CALLS), before + 2);
     }
 
     /// The decoder's range check must use the bound the verify key actually
