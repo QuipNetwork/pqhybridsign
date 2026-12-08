@@ -966,8 +966,8 @@ them apart handles all of them wrongly.
 
 An entropy failure during hedged signing or hedged VRF generation returns its
 own error, `EntropyFailure` (ABI 25). The failure is transient. It spends no
-leaf and no budget unit, so a retry is safe. On any error, the core signing
-and proving functions zero the caller's output buffer.
+leaf and no budget unit, so a retry is safe. After any error from a signing
+or proving call, the caller's output buffer holds zeros.
 
 Library code holds no `unwrap` or `expect` outside tests.
 

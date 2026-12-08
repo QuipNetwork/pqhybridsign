@@ -164,6 +164,9 @@ fn export_checked<S: StatefulSuite>(
 ///
 /// Returns the number of bytes written into `sig_out`.
 ///
+/// After any error, all of `sig_out` holds zeros, including bytes past the
+/// signature length.
+///
 /// # Errors
 ///
 /// [`AbiError::JournalKeyMismatch`] if `journal` is not bound to this key;
@@ -180,10 +183,10 @@ pub fn sign_stateful_with_handle(
     ctx: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    match &mut handle.inner {
+    crate::output::zeroed_on_error(sig_out, |sig_out| match &mut handle.inner {
         Inner::EdSh(sk) => sign_one::<EdSh>(sk, journal, msg, ctx, sig_out),
         Inner::SrSh(sk) => sign_one::<SrSh>(sk, journal, msg, ctx, sig_out),
-    }
+    })
 }
 
 fn sign_one<S: StatefulSuite>(
@@ -209,6 +212,9 @@ fn sign_one<S: StatefulSuite>(
 ///
 /// Returns the number of bytes written into `sig_out`.
 ///
+/// After any error, all of `sig_out` holds zeros, including bytes past the
+/// signature length.
+///
 /// # Errors
 ///
 /// [`AbiError::StatelessBudgetExhausted`] if this key's few-time budget is
@@ -222,10 +228,10 @@ pub fn sign_stateless_with_handle(
     ctx: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    match &handle.inner {
+    crate::output::zeroed_on_error(sig_out, |sig_out| match &handle.inner {
         Inner::EdSh(sk) => sign_one_stateless::<EdSh>(sk, budget, msg, ctx, sig_out),
         Inner::SrSh(sk) => sign_one_stateless::<SrSh>(sk, budget, msg, ctx, sig_out),
-    }
+    })
 }
 
 fn sign_one_stateless<S: StatefulSuite>(

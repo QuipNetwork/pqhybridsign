@@ -68,12 +68,14 @@ functions are removed or changed, and every version field is 0.2.0.
   tracked, and any nonzero return is a read failure. A JavaScript `consumed`
   callback returns `null` for that material, and `undefined` is now an error.
   A Python `consumed` callback must not return `True` or `False`.
-- The signing functions in `composite` and `composite_delta`, the proving
-  functions in `vrf`, and `rotation::sign_rotation` zero the whole output
-  buffer on any error. In C, `pqhs_sign`, `pqhs_sign_deterministic`,
-  `pqhs_vrf_prove`, `pqhs_vrf_prove_deterministic` and
-  `pqhs_vrf_prove_stateless` zero it when signing or proving fails. A call
-  rejected before that work starts leaves the buffer unchanged.
+- After any error from a signing or proving call, the caller's output buffer
+  holds zeros. The call zeroes the whole passed buffer, including bytes past
+  the signature or proof length. The rule covers the signing functions in
+  `composite` and `composite_delta`, the proving functions in `vrf`,
+  `rotation::sign_rotation`, and every signing and proving function in the
+  ABI and in C, the stateful ones included. It covers an argument rejection
+  and a panic. In C, an output pointer that is itself rejected cannot be
+  cleared.
 
 ### Removed
 

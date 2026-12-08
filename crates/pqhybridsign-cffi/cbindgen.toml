@@ -36,8 +36,11 @@ header = """/* SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Every argument that can be checked before work starts is checked before
  * work starts: the suite, every pointer, and the exact length of every
- * fixed-size buffer. A call rejected on one of those has changed nothing
- * the caller can observe, so it is safe to fix the argument and call again.
+ * fixed-size buffer. A call rejected on one of those has spent no leaf and
+ * no budget unit and has changed no key, so it is safe to fix the argument
+ * and call again. The one thing it does change is the signature or proof
+ * output buffer, which holds zeros after every error; see "The caller owns
+ * every buffer" below.
  *
  * Three cases on the stateful path are different, and all three are
  * deliberate.
@@ -68,17 +71,22 @@ header = """/* SPDX-License-Identifier: AGPL-3.0-or-later
  * Every buffer parameter is a pointer plus a length. Passed this way, this
  * library never allocates a buffer it hands back, and never retains one
  * after a call returns. A length is always checked against what the call
- * needs before anything is written -- a caller-supplied length is never
+ * needs before any result is written -- a caller-supplied length is never
  * trusted past that check -- and a buffer that is too small comes back as
- * an error code, never a partial write past its bound. A null pointer is
+ * an error code, never a write past its bound. A null pointer is
  * likewise always an error code and never a dereference; a null pointer
  * paired with a length of 0 is read as an empty buffer, not an error.
  *
- * pqhs_sign, pqhs_sign_deterministic, pqhs_vrf_prove,
- * pqhs_vrf_prove_deterministic and pqhs_vrf_prove_stateless zero their
- * whole output buffer when signing or proving fails, so a failed call
- * leaves no usable data in it. A call rejected before that work starts
- * leaves the buffer unchanged.
+ * After any nonzero return from a signing or proving call, the caller's
+ * output buffer (`sig_out` or `proof_out`) holds zeros. That is all
+ * `sig_out_len` or `proof_out_len` bytes, including bytes past the
+ * signature or proof length, and it holds for every signing and proving
+ * function here and for every error code, an argument rejection and
+ * PQHS_ERR_PANIC included. The one exception is an output pointer that is
+ * itself unusable -- null with a nonzero length, or a length above
+ * PTRDIFF_MAX -- because there is no memory to clear. `sk_out` is not
+ * covered by this rule; "What an error code means" above says when it is
+ * written.
  *
  * No two pointer arguments to one call may refer to overlapping memory.
  * pqhs_sign_stateful detects and refuses the one overlap a C integrator is

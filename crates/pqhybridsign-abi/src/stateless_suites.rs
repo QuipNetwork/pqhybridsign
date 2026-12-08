@@ -108,9 +108,8 @@ pub(crate) fn delta_key<S: DeltaSuite>(sk: &[u8]) -> Result<SigningKey<'_, S>, A
 /// Hedged signing for `suite`. Returns the number of bytes written into
 /// `sig_out`.
 ///
-/// On error, `sig_out` holds no usable data. An error from signing zeroes
-/// the whole buffer. A suite or `sk` rejected before signing starts leaves
-/// it unchanged.
+/// After any error, all of `sig_out` holds zeros, including bytes past the
+/// signature length.
 ///
 /// # Errors
 ///
@@ -128,7 +127,7 @@ pub fn sign(
     rng: &mut impl CryptoRngCore,
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    match suite {
+    crate::output::zeroed_on_error(sig_out, |sig_out| match suite {
         Suite::EdMl44 => {
             composite::sign::<EdMl44>(&fixed_key::<EdMl44>(sk)?, msg, ctx, rng, sig_out)?;
             Ok(<EdMl44 as CoreSuite>::SIGNATURE_LEN)
@@ -146,7 +145,7 @@ pub fn sign(
                 .map_err(Into::into)
         }
         Suite::EdSh | Suite::SrSh => Err(AbiError::WrongEntryPointForSuite),
-    }
+    })
 }
 
 /// Deterministic signing for `suite`. Returns the number of bytes written
@@ -154,6 +153,9 @@ pub fn sign(
 ///
 /// See [`pqhybridsign::composite::sign_deterministic`] for which
 /// components honour `nonce`; not every suite does.
+///
+/// After any error, all of `sig_out` holds zeros, including bytes past the
+/// signature length.
 ///
 /// # Errors
 ///
@@ -166,7 +168,7 @@ pub fn sign_deterministic(
     nonce: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    match suite {
+    crate::output::zeroed_on_error(sig_out, |sig_out| match suite {
         Suite::EdMl44 => {
             composite::sign_deterministic::<EdMl44>(
                 &fixed_key::<EdMl44>(sk)?,
@@ -204,7 +206,7 @@ pub fn sign_deterministic(
         )
         .map_err(Into::into),
         Suite::EdSh | Suite::SrSh => Err(AbiError::WrongEntryPointForSuite),
-    }
+    })
 }
 
 #[cfg(test)]

@@ -42,6 +42,15 @@ static int expect_true(const char *what, int condition) {
     return 1;
 }
 
+/* Whether every byte of `buf` is zero: the state of a signature or proof
+ * buffer after any nonzero return. */
+static int all_zero(const uint8_t *buf, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        if (buf[i] != 0) return 0;
+    }
+    return 1;
+}
+
 struct byte_span {
     const uint8_t *data;
     size_t len;
@@ -588,20 +597,15 @@ static int check_stateless_error_cases(void) {
     rc = pqhs_sign(1, sk, sk_len, msg, sizeof(msg), NULL, 0, sig, 1, &sig_len);
     failures += expect_true("short sig_out rejected", rc != PQHS_OK);
 
-    /* A null sig_written, on a call that would otherwise succeed. The
-     * signature must not be produced: an error code here used to arrive
-     * after the work was done, which invites the caller to sign again. */
-    memset(sig, 0, sig_max_len);
+    /* A null sig_written, on a call that would otherwise succeed. The call
+     * is refused before it signs: an error code here used to arrive after
+     * the work was done, which invites the caller to sign again. After any
+     * nonzero return sig_out holds zeros, so what an earlier call left in a
+     * reused buffer is gone. */
+    memset(sig, 0xa5, sig_max_len);
     rc = pqhs_sign(1, sk, sk_len, msg, sizeof(msg), NULL, 0, sig, sig_max_len, NULL);
     failures += expect_rc("null sig_written rejected", rc, PQHS_ERR_NULL_POINTER);
-    int untouched = 1;
-    for (size_t i = 0; i < sig_max_len; i++) {
-        if (sig[i] != 0) {
-            untouched = 0;
-            break;
-        }
-    }
-    failures += expect_true("null sig_written left sig_out untouched", untouched);
+    failures += expect_true("null sig_written left sig_out zeroed", all_zero(sig, sig_max_len));
 
     rc = pqhs_sign_deterministic(1, sk, sk_len, msg, sizeof(msg), NULL, 0, NULL, 0, sig,
                                   sig_max_len, NULL);
@@ -618,8 +622,10 @@ static int check_stateless_error_cases(void) {
                           PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE);
 
     /* An unknown suite code. */
+    memset(sig, 0xa5, sig_max_len);
     rc = pqhs_sign(99, sk, sk_len, msg, sizeof(msg), NULL, 0, sig, sig_max_len, &sig_len);
     failures += expect_rc("unknown suite rejected", rc, PQHS_ERR_INVALID_SUITE);
+    failures += expect_true("unknown suite left sig_out zeroed", all_zero(sig, sig_max_len));
 
 done:
     free(sk);
@@ -840,8 +846,8 @@ static int check_stateful_error_cases(void) {
                                  sig_max_len, &sig_len);
         failures += expect_rc("a failed budget read refuses the signature", rc,
                               PQHS_ERR_BUDGET_STORE_FAILED);
-        failures += expect_true("a failed budget read writes no signature",
-                                sig_len == 0 && sig[0] == 0xa5 && sig[sig_max_len - 1] == 0xa5);
+        failures += expect_true("a failed budget read leaves sig_out zeroed",
+                                sig_len == 0 && all_zero(sig, sig_max_len));
         failures += expect_true("a failed budget read keeps the count", g_budget_count == 2);
     }
     g_budget_read_fails = 0;

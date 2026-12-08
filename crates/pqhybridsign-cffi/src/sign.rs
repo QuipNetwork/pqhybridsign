@@ -7,15 +7,15 @@ use std::os::raw::c_int;
 use rand_core::OsRng;
 
 use crate::error::{PQHS_ERR_NULL_POINTER, PQHS_OK};
-use crate::ffi::{borrow_slice, borrow_slice_mut, guard, write_out};
+use crate::ffi::{borrow_slice, borrow_slice_mut, guard, guard_output, write_out};
 use crate::suite::suite_from_code;
 
 /// Hedged (randomized) signing for `suite`. Writes the signature into
 /// `sig_out` and the number of bytes written into `*sig_written`.
 ///
-/// On a nonzero return, `sig_out` holds no usable data. An error from
-/// signing zeroes the whole buffer. A call rejected before signing starts
-/// leaves it unchanged.
+/// After any nonzero return, all of `sig_out` holds zeros, including bytes
+/// past the signature length. A `sig_out` pointer that is itself rejected cannot
+/// be cleared.
 ///
 /// # Errors
 ///
@@ -53,7 +53,7 @@ pub unsafe extern "C" fn pqhs_sign(
     sig_out_len: usize,
     sig_written: *mut usize,
 ) -> c_int {
-    guard(move || {
+    let call = move || {
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -89,7 +89,10 @@ pub unsafe extern "C" fn pqhs_sign(
             },
             Err(e) => crate::error::code_of(e),
         }
-    })
+    };
+    // SAFETY: the caller guarantees `sig_out`, if non-null, is valid for writes
+    // of `sig_out_len` bytes, and `call` keeps no reference to it.
+    unsafe { guard_output(sig_out, sig_out_len, call) }
 }
 
 /// Deterministic signing for `suite`. Writes the signature into `sig_out`
@@ -98,6 +101,10 @@ pub unsafe extern "C" fn pqhs_sign(
 /// Not every component honours `nonce`; see
 /// `pqhybridsign::composite::sign_deterministic`'s documentation for
 /// which do.
+///
+/// After any nonzero return, all of `sig_out` holds zeros, including bytes
+/// past the signature length. A `sig_out` pointer that is itself rejected cannot
+/// be cleared.
 ///
 /// # Errors
 ///
@@ -122,7 +129,7 @@ pub unsafe extern "C" fn pqhs_sign_deterministic(
     sig_out_len: usize,
     sig_written: *mut usize,
 ) -> c_int {
-    guard(move || {
+    let call = move || {
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -159,7 +166,10 @@ pub unsafe extern "C" fn pqhs_sign_deterministic(
             },
             Err(e) => crate::error::code_of(e),
         }
-    })
+    };
+    // SAFETY: the caller guarantees `sig_out`, if non-null, is valid for writes
+    // of `sig_out_len` bytes, and `call` keeps no reference to it.
+    unsafe { guard_output(sig_out, sig_out_len, call) }
 }
 
 /// Verify `sig` over `msg` under `ctx` for `suite`, against `pk`. Covers all
@@ -340,7 +350,7 @@ mod tests {
 
     #[test]
     fn sign_rejects_ed_sh_and_sr_sh() {
-        let mut sig = [0u8; 4096];
+        let mut sig = [0xa5u8; 4096];
         let mut n = 0usize;
         for code in [5u8, 6u8] {
             // SAFETY: `sig` is a live local buffer of the length passed.
@@ -360,6 +370,162 @@ mod tests {
             };
             assert_eq!(rc, PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE);
         }
+        assert!(sig.iter().all(|&b| b == 0), "a refused call zeroes sig_out");
+    }
+
+    /// After any nonzero return, `sig_out` holds zeros. Each row is refused
+    /// for a different reason, most of them before the library looks at the
+    /// buffer, and the buffer starts out holding a signature from an earlier
+    /// call with spare bytes after it.
+    #[test]
+    fn every_refused_call_leaves_a_zeroed_sig_out() {
+        let suite = pqhybridsign_abi::Suite::SrMl44;
+        let mut sk = vec![0u8; pqhybridsign_abi::secret_key_len(suite)];
+        let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
+        let seed = [33u8; 32];
+        let sig_len = pqhybridsign_abi::signature_len(suite);
+        let long_ctx = [0u8; 256];
+        // SAFETY: every pointer below is a live local buffer of the length
+        // passed.
+        let rc = unsafe {
+            pqhs_keygen_from_seed(
+                3,
+                seed.as_ptr(),
+                32,
+                sk.as_mut_ptr(),
+                sk.len(),
+                pk.as_mut_ptr(),
+                pk.len(),
+            )
+        };
+        assert_eq!(rc, PQHS_OK);
+
+        struct Row {
+            name: &'static str,
+            code: u8,
+            sk_len: usize,
+            msg: *const u8,
+            ctx_len: usize,
+            sig_out_len: usize,
+            null_written: bool,
+            expected: c_int,
+        }
+        let good = |name, expected| Row {
+            name,
+            code: 3,
+            sk_len: sk.len(),
+            msg: b"m".as_ptr(),
+            ctx_len: 0,
+            sig_out_len: sig_len + 32,
+            null_written: false,
+            expected,
+        };
+        let rows = [
+            Row {
+                code: 99,
+                ..good("unknown suite", crate::error::PQHS_ERR_INVALID_SUITE)
+            },
+            Row {
+                code: 5,
+                ..good("stateful suite", PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE)
+            },
+            Row {
+                sk_len: sk.len() - 1,
+                ..good("short secret key", crate::error::PQHS_ERR_BAD_LENGTH)
+            },
+            Row {
+                ctx_len: 256,
+                ..good("long context", crate::error::PQHS_ERR_CONTEXT_TOO_LONG)
+            },
+            Row {
+                sig_out_len: sig_len - 1,
+                ..good(
+                    "short buffer",
+                    crate::error::PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL,
+                )
+            },
+            Row {
+                null_written: true,
+                ..good("null sig_written", PQHS_ERR_NULL_POINTER)
+            },
+            Row {
+                msg: std::ptr::null(),
+                ..good("null message", PQHS_ERR_NULL_POINTER)
+            },
+        ];
+        for row in rows {
+            for deterministic in [false, true] {
+                let mut sig = vec![0xa5u8; sig_len + 32];
+                let mut n = 0usize;
+                let written: *mut usize = if row.null_written {
+                    std::ptr::null_mut()
+                } else {
+                    &mut n
+                };
+                // SAFETY: every pointer is null under test or a live local
+                // buffer at least as long as the length passed.
+                let rc = unsafe {
+                    if deterministic {
+                        pqhs_sign_deterministic(
+                            row.code,
+                            sk.as_ptr(),
+                            row.sk_len,
+                            row.msg,
+                            1,
+                            long_ctx.as_ptr(),
+                            row.ctx_len,
+                            std::ptr::null(),
+                            0,
+                            sig.as_mut_ptr(),
+                            row.sig_out_len,
+                            written,
+                        )
+                    } else {
+                        pqhs_sign(
+                            row.code,
+                            sk.as_ptr(),
+                            row.sk_len,
+                            row.msg,
+                            1,
+                            long_ctx.as_ptr(),
+                            row.ctx_len,
+                            sig.as_mut_ptr(),
+                            row.sig_out_len,
+                            written,
+                        )
+                    }
+                };
+                assert_eq!(rc, row.expected, "{}", row.name);
+                assert!(
+                    sig[..row.sig_out_len].iter().all(|&b| b == 0),
+                    "{} (deterministic: {deterministic})",
+                    row.name
+                );
+                // Bytes past the length the caller passed are not the
+                // library's to write.
+                assert!(sig[row.sig_out_len..].iter().all(|&b| b == 0xa5));
+            }
+        }
+
+        // A null `sig_out` with a nonzero length is the one buffer that
+        // cannot be cleared. The call is refused and nothing is written.
+        let mut n = 0usize;
+        // SAFETY: the null `sig_out` under test is never dereferenced.
+        let rc = unsafe {
+            pqhs_sign(
+                3,
+                sk.as_ptr(),
+                sk.len(),
+                b"m".as_ptr(),
+                1,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                sig_len,
+                &mut n,
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_NULL_POINTER);
     }
 
     #[test]
@@ -408,7 +574,8 @@ mod tests {
         let mut sk = vec![0u8; pqhybridsign_abi::secret_key_len(pqhybridsign_abi::Suite::EdMl44)];
         let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(pqhybridsign_abi::Suite::EdMl44)];
         let seed = [21u8; 32];
-        let mut sig = vec![0u8; pqhybridsign_abi::signature_len(pqhybridsign_abi::Suite::EdMl44)];
+        let mut sig =
+            vec![0xa5u8; pqhybridsign_abi::signature_len(pqhybridsign_abi::Suite::EdMl44)];
         // SAFETY: every pointer below is either null with a zero length, the
         // null `sig_written` under test, or a live, correctly sized local
         // buffer for the duration of the call.
@@ -440,6 +607,11 @@ mod tests {
                 ),
                 PQHS_ERR_NULL_POINTER
             );
+            assert!(
+                sig.iter().all(|&b| b == 0),
+                "sig_out holds zeros after a call that is refused"
+            );
+            sig.fill(0xa5);
             assert_eq!(
                 pqhs_sign_deterministic(
                     1,
@@ -460,7 +632,7 @@ mod tests {
         }
         assert!(
             sig.iter().all(|&b| b == 0),
-            "nothing may be written into sig_out for a call that is refused"
+            "sig_out holds zeros after a call that is refused"
         );
     }
 

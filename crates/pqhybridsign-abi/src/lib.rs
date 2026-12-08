@@ -71,6 +71,7 @@ behaviour, and every function here is written to be called from one.
 
 mod error;
 mod handle;
+mod output;
 mod seed;
 mod sizes;
 mod stateful_suites;

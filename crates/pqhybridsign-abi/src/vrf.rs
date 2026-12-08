@@ -126,9 +126,8 @@ where
 /// That failure is transient and spends nothing, so the same call is safe
 /// to retry.
 ///
-/// On error, `proof_out` holds no usable data. An error from proving zeroes
-/// the whole buffer. A suite or `sk` rejected before proving starts leaves
-/// it unchanged.
+/// After any error, all of `proof_out` holds zeros, including bytes past the
+/// proof length.
 pub fn vrf_prove(
     suite: Suite,
     sk: &[u8],
@@ -136,13 +135,13 @@ pub fn vrf_prove(
     rng: &mut impl rand_core::CryptoRngCore,
     proof_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    match suite {
+    crate::output::zeroed_on_error(proof_out, |proof_out| match suite {
         Suite::EdMl44 => prove_fixed::<EdMl44>(sk, input, rng, proof_out),
         Suite::SrMl44 => prove_fixed::<SrMl44>(sk, input, rng, proof_out),
         Suite::EdFn512 => prove_delta::<EdFn512>(sk, input, rng, proof_out),
         Suite::SrFn512 => prove_delta::<SrFn512>(sk, input, rng, proof_out),
         Suite::EdSh | Suite::SrSh => Err(AbiError::WrongEntryPointForSuite),
-    }
+    })
 }
 
 fn prove_fixed<S: CoreSuite>(
@@ -182,6 +181,9 @@ where
 ///
 /// Returns the number of bytes written into `proof_out`.
 ///
+/// After any error, all of `proof_out` holds zeros, including bytes past the
+/// proof length.
+///
 /// # Errors
 ///
 /// The same as [`vrf_prove`].
@@ -191,13 +193,13 @@ pub fn vrf_prove_deterministic(
     input: &[u8],
     proof_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    match suite {
+    crate::output::zeroed_on_error(proof_out, |proof_out| match suite {
         Suite::EdMl44 => prove_fixed_deterministic::<EdMl44>(sk, input, proof_out),
         Suite::SrMl44 => prove_fixed_deterministic::<SrMl44>(sk, input, proof_out),
         Suite::EdFn512 => prove_delta_deterministic::<EdFn512>(sk, input, proof_out),
         Suite::SrFn512 => prove_delta_deterministic::<SrFn512>(sk, input, proof_out),
         Suite::EdSh | Suite::SrSh => Err(AbiError::WrongEntryPointForSuite),
-    }
+    })
 }
 
 fn prove_fixed_deterministic<S: CoreSuite>(
@@ -478,7 +480,9 @@ fn write_exact(out: &mut [u8], src: &[u8]) -> Result<(), AbiError> {
 /// [`AbiError::ComponentFailure`] if a component rejects its key.
 /// [`AbiError::EntropyFailure`] if `rng` reports an error. That failure is
 /// transient and spends no budget unit, so the same call is safe to retry.
-/// On any error, all of `proof_out` is zeroed, so it holds no usable data.
+///
+/// After any error, all of `proof_out` holds zeros, including bytes past the
+/// proof length.
 pub fn vrf_prove_stateless(
     key: &VrfStatelessKey,
     budget: &mut impl StatelessBudgetStore,
@@ -486,10 +490,10 @@ pub fn vrf_prove_stateless(
     rng: &mut impl rand_core::CryptoRngCore,
     proof_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    match &key.inner {
+    crate::output::zeroed_on_error(proof_out, |proof_out| match &key.inner {
         Inner::EdSh(sk) => prove_stateless_suite(sk, budget, input, rng, proof_out),
         Inner::SrSh(sk) => prove_stateless_suite(sk, budget, input, rng, proof_out),
-    }
+    })
 }
 
 fn prove_stateless_suite<S: StatefulSuite>(

@@ -8,7 +8,9 @@ use rand_core::OsRng;
 use pqhybridsign_abi::{VrfStatelessKey, VRF_OUTPUT_LEN};
 
 use crate::error::{code_of, PQHS_ERR_BAD_LENGTH, PQHS_ERR_NULL_POINTER, PQHS_OK};
-use crate::ffi::{borrow_slice, borrow_slice_mut, guard, guard_infallible, write_out};
+use crate::ffi::{
+    borrow_slice, borrow_slice_mut, guard, guard_infallible, guard_output, write_out,
+};
 use crate::stateful::{FfiBudget, PqhsStatelessBudget};
 use crate::suite::suite_from_code;
 
@@ -60,9 +62,9 @@ pub unsafe extern "C" fn pqhs_vrf_proof_len(suite: u8, out: *mut usize) -> c_int
 /// [`crate::pqhs_sign`] refuses them: a call that looks free and is not is
 /// the worst failure mode this crate could offer.
 ///
-/// On a nonzero return, `proof_out` holds no usable data. An error from
-/// proving zeroes the whole buffer. A call rejected before proving starts
-/// leaves it unchanged.
+/// After any nonzero return, all of `proof_out` holds zeros, including bytes
+/// past the proof length. A `proof_out` pointer that is itself rejected cannot
+/// be cleared.
 ///
 /// # Errors
 ///
@@ -95,7 +97,7 @@ pub unsafe extern "C" fn pqhs_vrf_prove(
     proof_out_len: usize,
     proof_written: *mut usize,
 ) -> c_int {
-    guard(move || {
+    let call = move || {
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -125,7 +127,10 @@ pub unsafe extern "C" fn pqhs_vrf_prove(
             },
             Err(e) => code_of(e),
         }
-    })
+    };
+    // SAFETY: the caller guarantees `proof_out`, if non-null, is valid for writes
+    // of `proof_out_len` bytes, and `call` keeps no reference to it.
+    unsafe { guard_output(proof_out, proof_out_len, call) }
 }
 
 /// Evaluate the hybrid VRF for `suite` with a reproducible classical proof.
@@ -134,6 +139,10 @@ pub unsafe extern "C" fn pqhs_vrf_prove(
 ///
 /// ED-ML-44 through SR-FN-512 only, on the same terms as [`pqhs_vrf_prove`]: ED-SH and SR-SH
 /// spend a few-time budget unit and prove through [`pqhs_vrf_prove_stateless`].
+///
+/// After any nonzero return, all of `proof_out` holds zeros, including bytes
+/// past the proof length. A `proof_out` pointer that is itself rejected cannot
+/// be cleared.
 ///
 /// # Errors
 ///
@@ -153,7 +162,7 @@ pub unsafe extern "C" fn pqhs_vrf_prove_deterministic(
     proof_out_len: usize,
     proof_written: *mut usize,
 ) -> c_int {
-    guard(move || {
+    let call = move || {
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -180,7 +189,10 @@ pub unsafe extern "C" fn pqhs_vrf_prove_deterministic(
             },
             Err(e) => code_of(e),
         }
-    })
+    };
+    // SAFETY: the caller guarantees `proof_out`, if non-null, is valid for writes
+    // of `proof_out_len` bytes, and `call` keeps no reference to it.
+    unsafe { guard_output(proof_out, proof_out_len, call) }
 }
 
 /// Verify a hybrid VRF `proof` over `input` for `suite`, against `pk`.
@@ -514,9 +526,9 @@ pub unsafe extern "C" fn pqhs_vrf_key_free(key: *mut PqhsVrfKey) {
 /// [`PqhsStatelessBudget`] for the durability contract the callbacks must
 /// honour.
 ///
-/// On a nonzero return, `proof_out` holds no usable data. An error from
-/// proving zeroes the whole buffer. A call rejected before proving starts
-/// leaves it unchanged.
+/// After any nonzero return, all of `proof_out` holds zeros, including bytes
+/// past the proof length. A `proof_out` pointer that is itself rejected cannot
+/// be cleared.
 ///
 /// # Errors
 ///
@@ -556,7 +568,7 @@ pub unsafe extern "C" fn pqhs_vrf_prove_stateless(
     proof_out_len: usize,
     proof_written: *mut usize,
 ) -> c_int {
-    guard(move || {
+    let call = move || {
         if key.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
@@ -601,7 +613,10 @@ pub unsafe extern "C" fn pqhs_vrf_prove_stateless(
             },
             Err(e) => code_of(e),
         }
-    })
+    };
+    // SAFETY: the caller guarantees `proof_out`, if non-null, is valid for writes
+    // of `proof_out_len` bytes, and `call` keeps no reference to it.
+    unsafe { guard_output(proof_out, proof_out_len, call) }
 }
 
 #[cfg(test)]
@@ -1278,6 +1293,167 @@ mod tests {
             consumed: Some(test_consumed),
             record: Some(test_record),
         }
+    }
+
+    /// After any nonzero return, `proof_out` holds zeros. Each row is
+    /// refused before the library looks at the buffer, which starts out
+    /// holding a proof from an earlier call.
+    #[test]
+    fn every_refused_proof_call_leaves_a_zeroed_proof_out() {
+        let (sk, _pk) = ed_ml44_keypair();
+        let mut proof_len = 0usize;
+        // SAFETY: `proof_len` is a live local `usize`.
+        assert_eq!(unsafe { pqhs_vrf_proof_len(1, &mut proof_len) }, PQHS_OK);
+
+        // (name, suite code, secret key length, buffer length, null
+        // `proof_written`, expected code)
+        let rows = [
+            (
+                "unknown suite",
+                99u8,
+                sk.len(),
+                proof_len,
+                false,
+                crate::error::PQHS_ERR_INVALID_SUITE,
+            ),
+            (
+                "stateful suite",
+                5,
+                sk.len(),
+                proof_len,
+                false,
+                PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE,
+            ),
+            (
+                "short secret key",
+                1,
+                sk.len() - 1,
+                proof_len,
+                false,
+                PQHS_ERR_BAD_LENGTH,
+            ),
+            (
+                "short buffer",
+                1,
+                sk.len(),
+                proof_len - 1,
+                false,
+                crate::error::PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL,
+            ),
+            (
+                "null proof_written",
+                1,
+                sk.len(),
+                proof_len,
+                true,
+                PQHS_ERR_NULL_POINTER,
+            ),
+        ];
+        for (name, code, sk_len, out_len, null_written, expected) in rows {
+            for deterministic in [false, true] {
+                let mut proof = vec![0xa5u8; proof_len];
+                let mut n = 0usize;
+                let written: *mut usize = if null_written {
+                    std::ptr::null_mut()
+                } else {
+                    &mut n
+                };
+                // SAFETY: every pointer is null under test or a live local
+                // buffer at least as long as the length passed.
+                let rc = unsafe {
+                    if deterministic {
+                        pqhs_vrf_prove_deterministic(
+                            code,
+                            sk.as_ptr(),
+                            sk_len,
+                            INPUT.as_ptr(),
+                            INPUT.len(),
+                            proof.as_mut_ptr(),
+                            out_len,
+                            written,
+                        )
+                    } else {
+                        pqhs_vrf_prove(
+                            code,
+                            sk.as_ptr(),
+                            sk_len,
+                            INPUT.as_ptr(),
+                            INPUT.len(),
+                            proof.as_mut_ptr(),
+                            out_len,
+                            written,
+                        )
+                    }
+                };
+                assert_eq!(rc, expected, "{name}");
+                assert!(
+                    proof[..out_len].iter().all(|&b| b == 0),
+                    "{name} (deterministic: {deterministic})"
+                );
+            }
+        }
+    }
+
+    // Derives a key, so it costs the same keygen as the test below.
+    #[test]
+    fn a_refused_stateless_proof_leaves_a_zeroed_proof_out_and_spends_nothing() {
+        BUDGET.with(|b| b.borrow_mut().clear());
+        let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(pqhybridsign_abi::Suite::EdSh)];
+        let mut key_out: *mut PqhsVrfKey = std::ptr::null_mut();
+        let root = [14u8; 32];
+        // SAFETY: every pointer below is a live local buffer of the length
+        // passed.
+        let rc = unsafe {
+            pqhs_vrf_key_derive(
+                5,
+                root.as_ptr(),
+                root.len(),
+                pk.as_mut_ptr(),
+                pk.len(),
+                &mut key_out,
+            )
+        };
+        assert_eq!(rc, PQHS_OK);
+        let mut proof_len = 0usize;
+        // SAFETY: `proof_len` is a live local `usize`.
+        assert_eq!(unsafe { pqhs_vrf_proof_len(5, &mut proof_len) }, PQHS_OK);
+        let budget = test_budget();
+        let mut written = 0usize;
+
+        for (name, null_budget, null_written) in [
+            ("null budget", true, false),
+            ("null proof_written", false, true),
+        ] {
+            let mut proof = vec![0xa5u8; proof_len];
+            let budget_ptr: *const PqhsStatelessBudget = if null_budget {
+                std::ptr::null()
+            } else {
+                &budget
+            };
+            let written_ptr: *mut usize = if null_written {
+                std::ptr::null_mut()
+            } else {
+                &mut written
+            };
+            // SAFETY: `key_out` is the live handle derived above; every
+            // other pointer is null under test or a live local.
+            let rc = unsafe {
+                pqhs_vrf_prove_stateless(
+                    key_out,
+                    budget_ptr,
+                    INPUT.as_ptr(),
+                    INPUT.len(),
+                    proof.as_mut_ptr(),
+                    proof.len(),
+                    written_ptr,
+                )
+            };
+            assert_eq!(rc, PQHS_ERR_NULL_POINTER, "{name}");
+            assert!(proof.iter().all(|&b| b == 0), "{name}");
+        }
+        assert!(BUDGET.with(|b| b.borrow().is_empty()));
+        // SAFETY: `key_out` was derived above and has not been freed.
+        unsafe { pqhs_vrf_key_free(key_out) };
     }
 
     // `VrfStatelessKey::derive` runs a real keygen: fast at profile-256s

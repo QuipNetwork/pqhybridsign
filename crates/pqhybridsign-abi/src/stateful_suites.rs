@@ -205,6 +205,11 @@ pub fn require_bound_key(journal: &impl LeafJournal, key: KeyIdentity) -> Result
 ///
 /// Returns the number of bytes written into `sig_out` on success.
 ///
+/// After any error, all of `sig_out` holds zeros, including bytes past the
+/// signature length.
+/// That holds whether or not the failed call spent a leaf, so `sig_out` says
+/// nothing about the key: read `sk_out` and the error for that.
+///
 /// # Performance
 ///
 /// This function calls `SecretKey::import`, which re-derives the hypertree
@@ -235,13 +240,13 @@ pub fn sign_stateful(
     sk_out: &mut [u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    match suite {
+    crate::output::zeroed_on_error(sig_out, |sig_out| match suite {
         Suite::EdSh => sign_stateful_suite::<EdSh>(sk, journal, msg, ctx, sk_out, sig_out),
         Suite::SrSh => sign_stateful_suite::<SrSh>(sk, journal, msg, ctx, sk_out, sig_out),
         Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
             Err(AbiError::WrongEntryPointForSuite)
         }
-    }
+    })
 }
 
 fn sign_stateful_suite<S: StatefulSuite>(
@@ -303,6 +308,9 @@ fn sign_stateful_suite<S: StatefulSuite>(
 /// not change that material continues the same count rather than starting a
 /// new one.
 ///
+/// After any error, all of `sig_out` holds zeros, including bytes past the
+/// signature length.
+///
 /// # Errors
 ///
 /// [`AbiError::WrongEntryPointForSuite`] for EdMl44-SrFn512. [`AbiError::BadLength`]
@@ -320,13 +328,13 @@ pub fn sign_stateless(
     ctx: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    match suite {
+    crate::output::zeroed_on_error(sig_out, |sig_out| match suite {
         Suite::EdSh => sign_stateless_suite::<EdSh>(sk, budget, msg, ctx, sig_out),
         Suite::SrSh => sign_stateless_suite::<SrSh>(sk, budget, msg, ctx, sig_out),
         Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
             Err(AbiError::WrongEntryPointForSuite)
         }
-    }
+    })
 }
 
 fn sign_stateless_suite<S: StatefulSuite>(

@@ -363,7 +363,11 @@ fn a_stateful_key_blob_with_another_keys_verify_key_is_refused_and_spends_nothin
         Err(AbiError::ComponentFailure)
     );
     assert_eq!(journal.next_leaf(), 0, "no leaf was committed");
-    assert!(sk_out.iter().chain(&sig).all(|byte| *byte == 0x55));
+    // The refused call never wrote the key back. The signature buffer holds
+    // zeros, as it does after every error.
+    assert!(sk_out.iter().all(|byte| *byte == 0x55));
+    assert!(sig.iter().all(|byte| *byte == 0));
+    sig.fill(0x55);
 
     let mut budget = MemoryBudget::default();
     assert_eq!(
@@ -371,6 +375,7 @@ fn a_stateful_key_blob_with_another_keys_verify_key_is_refused_and_spends_nothin
         Err(AbiError::ComponentFailure)
     );
     assert_eq!(budget.total(), 0, "nothing was charged");
+    assert!(sig.iter().all(|byte| *byte == 0));
 
     assert_eq!(
         pqhybridsign_abi::StatefulKeyHandle::open(Suite::EdSh, &swapped).err(),

@@ -34,8 +34,11 @@
  *
  * Every argument that can be checked before work starts is checked before
  * work starts: the suite, every pointer, and the exact length of every
- * fixed-size buffer. A call rejected on one of those has changed nothing
- * the caller can observe, so it is safe to fix the argument and call again.
+ * fixed-size buffer. A call rejected on one of those has spent no leaf and
+ * no budget unit and has changed no key, so it is safe to fix the argument
+ * and call again. The one thing it does change is the signature or proof
+ * output buffer, which holds zeros after every error; see "The caller owns
+ * every buffer" below.
  *
  * Three cases on the stateful path are different, and all three are
  * deliberate.
@@ -66,17 +69,22 @@
  * Every buffer parameter is a pointer plus a length. Passed this way, this
  * library never allocates a buffer it hands back, and never retains one
  * after a call returns. A length is always checked against what the call
- * needs before anything is written -- a caller-supplied length is never
+ * needs before any result is written -- a caller-supplied length is never
  * trusted past that check -- and a buffer that is too small comes back as
- * an error code, never a partial write past its bound. A null pointer is
+ * an error code, never a write past its bound. A null pointer is
  * likewise always an error code and never a dereference; a null pointer
  * paired with a length of 0 is read as an empty buffer, not an error.
  *
- * pqhs_sign, pqhs_sign_deterministic, pqhs_vrf_prove,
- * pqhs_vrf_prove_deterministic and pqhs_vrf_prove_stateless zero their
- * whole output buffer when signing or proving fails, so a failed call
- * leaves no usable data in it. A call rejected before that work starts
- * leaves the buffer unchanged.
+ * After any nonzero return from a signing or proving call, the caller's
+ * output buffer (`sig_out` or `proof_out`) holds zeros. That is all
+ * `sig_out_len` or `proof_out_len` bytes, including bytes past the
+ * signature or proof length, and it holds for every signing and proving
+ * function here and for every error code, an argument rejection and
+ * PQHS_ERR_PANIC included. The one exception is an output pointer that is
+ * itself unusable -- null with a nonzero length, or a length above
+ * PTRDIFF_MAX -- because there is no memory to clear. `sk_out` is not
+ * covered by this rule; "What an error code means" above says when it is
+ * written.
  *
  * No two pointer arguments to one call may refer to overlapping memory.
  * pqhs_sign_stateful detects and refuses the one overlap a C integrator is
@@ -1048,9 +1056,9 @@ int pqhs_derive_hard_junction_path(const uint8_t *parent,
  * Hedged (randomized) signing for `suite`. Writes the signature into
  * `sig_out` and the number of bytes written into `*sig_written`.
  *
- * On a nonzero return, `sig_out` holds no usable data. An error from
- * signing zeroes the whole buffer. A call rejected before signing starts
- * leaves it unchanged.
+ * After any nonzero return, all of `sig_out` holds zeros, including bytes
+ * past the signature length. A `sig_out` pointer that is itself rejected cannot
+ * be cleared.
  *
  * # Errors
  *
@@ -1094,6 +1102,10 @@ int pqhs_sign(uint8_t suite,
  * Not every component honours `nonce`; see
  * `pqhybridsign::composite::sign_deterministic`'s documentation for
  * which do.
+ *
+ * After any nonzero return, all of `sig_out` holds zeros, including bytes
+ * past the signature length. A `sig_out` pointer that is itself rejected cannot
+ * be cleared.
  *
  * # Errors
  *
@@ -1369,6 +1381,11 @@ int pqhs_key_identity_from_secret_key(uint8_t suite,
  * Copy `sk` into `sk_out`'s buffer afterwards if that is the shape the
  * integration wants.
  *
+ * After any nonzero return, all of `sig_out` holds zeros, including bytes
+ * past the signature length. A `sig_out` pointer that is itself rejected
+ * cannot be cleared. That holds whether or not the failed call spent a
+ * leaf, so `sig_out` says nothing about the key.
+ *
  * # Performance
  *
  * This function calls `SecretKey::import`, which re-derives the hypertree
@@ -1433,6 +1450,10 @@ int pqhs_sign_stateful(uint8_t suite,
  * `budget` before the signature is built -- the same order
  * [`pqhs_sign_stateful`] commits its leaf in. See [`PqhsStatelessBudget`]
  * for the durability contract the callbacks must honour.
+ *
+ * After any nonzero return, all of `sig_out` holds zeros, including bytes
+ * past the signature length. A `sig_out` pointer that is itself rejected
+ * cannot be cleared.
  *
  * # Errors
  *
@@ -1761,6 +1782,11 @@ int pqhs_stateful_key_identity(const PqhsStatefulKey *key, uint8_t *out, size_t 
  * signer, including a failed one.** Export and persist it either way.
  * See [`PqhsStatefulKey`].
  *
+ * After any nonzero return, all of `sig_out` holds zeros, including bytes
+ * past the signature length. A `sig_out` pointer that is itself rejected
+ * cannot be cleared. That holds whether or not the failed call spent a
+ * leaf, so `sig_out` says nothing about the key.
+ *
  * # Errors
  *
  * `PQHS_ERR_JOURNAL_KEY_MISMATCH` if `journal` is not bound to this key;
@@ -1805,6 +1831,10 @@ int pqhs_stateful_key_sign(PqhsStatefulKey *key,
  * required and no leaf journal substitutes for it, on the same terms.
  * The stateless path does not advance the key, so there is nothing new
  * to export afterwards.
+ *
+ * After any nonzero return, all of `sig_out` holds zeros, including bytes
+ * past the signature length. A `sig_out` pointer that is itself rejected
+ * cannot be cleared.
  *
  * # Errors
  *
@@ -1868,9 +1898,9 @@ int pqhs_vrf_proof_len(uint8_t suite, size_t *out);
  * [`crate::pqhs_sign`] refuses them: a call that looks free and is not is
  * the worst failure mode this crate could offer.
  *
- * On a nonzero return, `proof_out` holds no usable data. An error from
- * proving zeroes the whole buffer. A call rejected before proving starts
- * leaves it unchanged.
+ * After any nonzero return, all of `proof_out` holds zeros, including bytes
+ * past the proof length. A `proof_out` pointer that is itself rejected cannot
+ * be cleared.
  *
  * # Errors
  *
@@ -1909,6 +1939,10 @@ int pqhs_vrf_prove(uint8_t suite,
  *
  * ED-ML-44 through SR-FN-512 only, on the same terms as [`pqhs_vrf_prove`]: ED-SH and SR-SH
  * spend a few-time budget unit and prove through [`pqhs_vrf_prove_stateless`].
+ *
+ * After any nonzero return, all of `proof_out` holds zeros, including bytes
+ * past the proof length. A `proof_out` pointer that is itself rejected cannot
+ * be cleared.
  *
  * # Errors
  *
@@ -2098,9 +2132,9 @@ void pqhs_vrf_key_free(PqhsVrfKey *key);
  * [`PqhsStatelessBudget`] for the durability contract the callbacks must
  * honour.
  *
- * On a nonzero return, `proof_out` holds no usable data. An error from
- * proving zeroes the whole buffer. A call rejected before proving starts
- * leaves it unchanged.
+ * After any nonzero return, all of `proof_out` holds zeros, including bytes
+ * past the proof length. A `proof_out` pointer that is itself rejected cannot
+ * be cleared.
  *
  * # Errors
  *
