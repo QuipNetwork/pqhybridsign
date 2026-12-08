@@ -11,7 +11,7 @@ use fn_dsa::{
     FN_DSA_LOGN_512, HASH_ID_RAW,
 };
 use subtle::Choice;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 /// FN-DSA-512 post-quantum component (Falcon), `fn-dsa` crate 0.4.0.
 ///
@@ -21,16 +21,6 @@ use zeroize::{Zeroize, Zeroizing};
 /// it is a wire-format property, not a component property.
 #[derive(Clone, Copy, Debug)]
 pub struct Falcon512;
-
-impl crate::component::PublicKeyFromSecret for Falcon512 {
-    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
-        check_len(secret, Self::SECRET_KEY_LEN)?;
-        check_len(out, Self::PUBLIC_KEY_LEN)?;
-        let key = SigningKey512::decode(secret).ok_or(Error::ComponentFailure)?;
-        key.to_verifying_key(out);
-        Ok(())
-    }
-}
 
 /// FN-DSA's domain-separation context. Empty: `M'` already binds the suite
 /// label, and using the FN-DSA context as well would add a second,
@@ -54,6 +44,14 @@ impl PqScheme for Falcon512 {
     /// specification, so this is `false` and `sign_deterministic` below
     /// derives its own seed instead.
     const IS_DETERMINISTIC: bool = false;
+
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
+        check_len(secret, Self::SECRET_KEY_LEN)?;
+        check_len(out, Self::PUBLIC_KEY_LEN)?;
+        let key = SigningKey512::decode(secret).ok_or(Error::ComponentFailure)?;
+        key.to_verifying_key(out);
+        Ok(())
+    }
 
     fn derive(seed: &[u8], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()> {
         let seed: &[u8; 32] = seed.try_into().map_err(|_| Error::BadLength {
@@ -81,7 +79,7 @@ impl PqScheme for Falcon512 {
         if sk.len() != Self::SECRET_KEY_LEN {
             return Err(Error::ComponentFailure);
         }
-        let mut seed = Zeroizing::new([0; 32]);
+        let mut seed = Zeroizing::new([0u8; 32]);
         rng.try_fill_bytes(&mut *seed)
             .map_err(|_| Error::ComponentFailure)?;
         sign_with_seed(sk, msg, &seed, sig_out)
@@ -91,10 +89,8 @@ impl PqScheme for Falcon512 {
     /// layout `Sr25519` uses, with a domain constant distinct to this
     /// component.
     fn sign_deterministic(sk: &[u8], msg: &[u8], nonce: &[u8], sig_out: &mut [u8]) -> Result<()> {
-        let mut seed = nonce_seed(sk, nonce, msg);
-        let result = sign_with_seed(sk, msg, &seed, sig_out);
-        seed.zeroize();
-        result
+        let seed = nonce_seed(sk, nonce, msg);
+        sign_with_seed(sk, msg, &seed, sig_out)
     }
 
     fn verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Choice {
@@ -136,7 +132,7 @@ fn check_len(buf: &[u8], want: usize) -> Result<()> {
 /// 4 bytes on a 32-bit target and 8 on a 64-bit one, and a nonce seed
 /// that depended on the pointer width of the machine that computed it
 /// would not survive being written down.
-fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> [u8; 32] {
+fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> Zeroizing<[u8; 32]> {
     let mut hasher = SecretSha512::new();
     hasher.update(NONCE_SEED_DOMAIN);
     hasher.update(&(sk.len() as u64).to_be_bytes());
@@ -145,11 +141,10 @@ fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> [u8; 32] {
     hasher.update(nonce);
     hasher.update(&(msg.len() as u64).to_be_bytes());
     hasher.update(msg);
-    let mut digest = [0u8; 64];
+    let mut digest = Zeroizing::new([0u8; 64]);
     hasher.finalize_into(&mut digest);
-    let mut seed = [0u8; 32];
+    let mut seed = Zeroizing::new([0u8; 32]);
     seed.copy_from_slice(&digest[..32]);
-    digest.zeroize();
     seed
 }
 

@@ -160,10 +160,6 @@ export class StatefulKey {
      */
     signStateful(journal: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
     /**
-     * Version-selected counterpart of `signStateful`. Pass "v1" or "v2" from protocol state.
-     */
-    signStatefulVersioned(version: string, journal: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
-    /**
      * Sign `msg` under `ctx` without spending a leaf, spending one unit
      * of the few-time stateless budget instead.
      *
@@ -181,10 +177,6 @@ export class StatefulKey {
      * threw is re-thrown unchanged.
      */
     signStateless(budget: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
-    /**
-     * Version-selected counterpart of `signStateless`. Pass "v1" or "v2" from protocol state.
-     */
-    signStatelessVersioned(version: string, budget: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
 }
 
 /**
@@ -232,11 +224,6 @@ export class VrfKey {
      * threw is re-thrown unchanged.
      */
     prove(budget: any, input: Uint8Array): Uint8Array;
-    /**
-     * Prove with the selected VRF version. Both versions share this key's
-     * durable budget. An unknown version is rejected before accessing the store.
-     */
-    proveVersioned(version: string, budget: any, input: Uint8Array): Uint8Array;
 }
 
 /**
@@ -269,7 +256,25 @@ export class VrfKey {
 export function adoptKey(journal: any, identity: Uint8Array): void;
 
 /**
- * Derive a hard-junction child master seed.
+ * The 64-byte BIP-39 root seed of a recovery phrase. It is not a key: pass
+ * it to `pqSeed` and `ed25519Bip44Seed`.
+ *
+ * # Secret copies
+ *
+ * `mnemonic`, `passphrase` and the seed buffer are wiped on every path. This
+ * function cannot reach the JavaScript strings, the returned `Uint8Array`,
+ * or the partial copy that wasm-bindgen's `passStringToWasm0` can leave in
+ * linear memory when it reallocates for non-ASCII input. The same holds for
+ * `substrateSr25519Seed` and `substrateEd25519Seed`.
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `mnemonic` is not a valid English BIP39 mnemonic.
+ */
+export function bip39RootSeedFromMnemonic(mnemonic: string, passphrase?: string | null): Uint8Array;
+
+/**
+ * Derive a hard-junction child root seed.
  *
  * # The re-keygen hazard
  *
@@ -282,17 +287,17 @@ export function adoptKey(journal: any, identity: Uint8Array): void;
  *
  * # Errors
  *
- * A JavaScript `Error` if `parentMaster` or `chainCode` is not exactly 32
+ * A JavaScript `Error` if `parentRoot` or `chainCode` is not exactly 32
  * bytes, or if the key derivation function fails.
  */
-export function deriveHardJunction(parent_master: Uint8Array, chain_code: Uint8Array): Uint8Array;
+export function deriveHardJunction(parent_root: Uint8Array, chain_code: Uint8Array): Uint8Array;
 
 /**
  * Apply a sequence of chain codes in order, each child becoming the next
  * parent (`[a, b]` means `deriveHardJunction(deriveHardJunction(parent,
  * a), b)`).
  *
- * **An empty `chainCodes` returns `parentMaster` unchanged.** That is the
+ * **An empty `chainCodes` returns `parentRoot` unchanged.** That is the
  * identity a path of no junctions should have; see
  * `pqhybridsign_abi::derive_hard_junction_path`.
  *
@@ -301,15 +306,15 @@ export function deriveHardJunction(parent_master: Uint8Array, chain_code: Uint8A
  *
  * # Errors
  *
- * A JavaScript `Error` if `parentMaster` is not exactly 32 bytes, if any
+ * A JavaScript `Error` if `parentRoot` is not exactly 32 bytes, if any
  * element of `chainCodes` is not a 32-byte `Uint8Array` -- naming its
  * index -- or if the key derivation function fails.
  */
-export function deriveHardJunctionPath(parent_master: Uint8Array, chain_codes: Array<any>): Uint8Array;
+export function deriveHardJunctionPath(parent_root: Uint8Array, chain_codes: Array<any>): Uint8Array;
 
 /**
  * Derive a dedicated VRF key for a stateful `suite` (`"ED-SH"` or `"SR-SH"`)
- * from a 32-byte master seed, disjoint from the identity key
+ * from a 32-byte root seed, disjoint from the identity key
  * (`pqhs-1l6`).
  *
  * Returns a plain JavaScript object with two properties: `key`, the
@@ -319,49 +324,22 @@ export function deriveHardJunctionPath(parent_master: Uint8Array, chain_codes: A
  *
  * # Errors
  *
- * A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`, if `master` is
+ * A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`, if `root` is
  * not exactly 32 bytes, or if derivation fails.
  */
-export function deriveVrfStatelessKey(suite: string, master: Uint8Array): any;
+export function deriveVrfStatelessKey(suite: string, root: Uint8Array): any;
 
 /**
- * The 32-byte master seed of `suite`'s key for a recovery phrase, by QUIP
- * HD v1: standard BIP-39 over the phrase text, then the hardened path
- * `m / 0x514E' / alg' / 20049' / account' / index'` at the suite's
- * algorithm level (ED-ML-44 `0x100`, ED-FN-512 `0x200`, SR-ML-44 `0x300`,
- * SR-FN-512 `0x400`). Pass it to `keygenFromSeed` with the same suite.
- *
- * Whitespace runs in `phrase` collapse, and the phrase and `passphrase`
- * (the BIP-39 passphrase, empty when omitted) are NFKD-normalized. This is
- * not `masterSeedFromMnemonic`, which is Substrate's derivation: the same
- * phrase gives a different key through the two.
- *
- * `account` and `index` default to 0. They are taken as JavaScript numbers
- * and must be integers in `[0, 2^31)`: a wasm-bindgen `u32` parameter would
- * wrap a negative or oversized number silently into another account.
- *
- * # Secret copies
- *
- * `passphrase` arrives as an owned `String` in wasm linear memory. It is
- * wrapped in `Zeroizing` before anything that can return early, so it is
- * wiped on every path: an unknown suite, a bad `account` or `index`, an
- * invalid phrase, and success. The leaf's own buffer is wiped after it is
- * copied out. `phrase` arrives as a `&str` borrowed from wasm-bindgen's
- * copy of the JavaScript string, which wasm-bindgen frees after the call
- * without wiping it. That copy, the JavaScript strings themselves and the
- * returned `Uint8Array` are host-side copies this function cannot reach.
- * So is one more: while wasm-bindgen's `passStringToWasm0` encodes a
- * non-ASCII string it can `realloc` its buffer, which leaves the partial
- * copy it outgrew in linear memory, unwiped.
+ * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of the
+ * BIP-39 root seed `root`: the same ed25519 account as Ledger and Talisman.
+ * `account` and `index` default to 0.
  *
  * # Errors
  *
- * A JavaScript `Error` if `suite` is not a suite name, or is ED-SH or
- * SR-SH ("this entry point does not accept this suite"), if `account` or
- * `index` is not an integer in `[0, 2^31)`, or if `phrase` is not a valid
- * English BIP39 mnemonic.
+ * A JavaScript `Error` if `root` is not 64 bytes, or if `account` or
+ * `index` is not an integer in `[0, 2^31)`.
  */
-export function hybridLeaf(suite: string, phrase: string, passphrase?: string | null, account?: number | null, index?: number | null): Uint8Array;
+export function ed25519Bip44Seed(root: Uint8Array, account?: number | null, index?: number | null): Uint8Array;
 
 /**
  * The 32-byte identity of the key `public_key` describes, for a stateful
@@ -397,7 +375,20 @@ export function keyIdentity(suite: string, public_key: Uint8Array): Uint8Array;
 export function keyIdentityFromSecretKey(suite: string, secret_key: Uint8Array): Uint8Array;
 
 /**
- * Derive a keypair for `suite` from a 32-byte master seed.
+ * Derive a keypair for `suite` from separately derived component seeds:
+ * a 32-byte classical seed (`substrateSr25519Seed`, `substrateEd25519Seed` or
+ * `ed25519Bip44Seed`) and a 32-byte
+ * post-quantum seed (`pqSeed`).
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `suite` is not one of the four stateless
+ * suites, or if a seed is not exactly 32 bytes.
+ */
+export function keygenFromComponentSeeds(suite: string, classical_seed: Uint8Array, pq_seed: Uint8Array): KeyPair;
+
+/**
+ * Derive a keypair for `suite` from a 32-byte root seed.
  *
  * # Errors
  *
@@ -408,7 +399,7 @@ export function keygenFromSeed(suite: string, seed: Uint8Array): KeyPair;
 
 /**
  * Derive a stateful keypair for `suite` (`"ED-SH"` or `"SR-SH"`) from a 32-byte
- * master seed, with a budget of `max_stateful_signatures` one-time leaves.
+ * root seed, with a budget of `max_stateful_signatures` one-time leaves.
  *
  * Returns a [`KeyPair`] whose `secretKey` is the exported blob
  * [`signStateful`](sign_stateful) reads and
@@ -431,29 +422,20 @@ export function keygenFromSeed(suite: string, seed: Uint8Array): KeyPair;
 export function keygenStatefulFromSeed(suite: string, seed: Uint8Array, max_stateful_signatures: number): KeyPair;
 
 /**
- * Turn an English BIP39 recovery phrase into a 32-byte master seed.
- *
- * This is Substrate's derivation, not standard BIP39: see
- * `pqhybridsign_abi::master_seed_from_mnemonic` for exactly which KDF runs
- * and over what. `password` defaults to the empty string when omitted.
+ * The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and `index`
+ * of the BIP-39 root seed `root` (DESIGN.md, "Mnemonic derivation"). Pass it
+ * with a classical seed to `keygenFromComponentSeeds` with the same suite.
+ * `account` and `index` default to 0. They are JavaScript numbers, because a
+ * wasm-bindgen `u32` would silently wrap a negative or oversized number into
+ * another account.
  *
  * # Errors
  *
- * A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic:
- * a wrong word count, an unknown word, or a bad checksum. The three are
- * not distinguished, because telling an attacker which part of a guessed
- * phrase was wrong narrows the search.
- *
- * # Secret copies
- *
- * `password` arrives as an owned `String` in wasm linear memory and is
- * wrapped in `Zeroizing` before anything else, so it is wiped on every
- * path. `phrase` is a `&str` borrowed from wasm-bindgen's copy of the
- * JavaScript string, which wasm-bindgen frees without wiping; see
- * `hybridLeaf` for the same host-side limits, including the partial copy
- * `passStringToWasm0` can leave when it reallocates for non-ASCII input.
+ * A JavaScript `Error` if `suite` is not a suite name, or is ED-SH or
+ * SR-SH ("this entry point does not accept this suite"), if `root` is not
+ * 64 bytes, or if `account` or `index` is not an integer in `[0, 2^31)`.
  */
-export function masterSeedFromMnemonic(phrase: string, password?: string | null): Uint8Array;
+export function pqSeed(suite: string, root: Uint8Array, account?: number | null, index?: number | null): Uint8Array;
 
 /**
  * The SHRINCS profile this build links against, for example
@@ -507,8 +489,9 @@ export function secretKeyLen(suite: string): number;
  * # Errors
  *
  * A JavaScript `Error` if `suite` is not one of the four stateless
- * suites, or if `secret_key` is not exactly
- * `pqhybridsign_wasm::secretKeyLen(suite)` bytes.
+ * suites, if `secret_key` is not exactly
+ * `pqhybridsign_wasm::secretKeyLen(suite)` bytes, or if `secret_key` does
+ * not decode or a half of it is inconsistent with itself.
  */
 export function sign(suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
 
@@ -523,11 +506,6 @@ export function sign(suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx
  * The same as [`sign`].
  */
 export function signDeterministic(suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, nonce: Uint8Array): Uint8Array;
-
-/**
- * Version-selected counterpart of `signDeterministic`. Pass "v1" or "v2" from protocol state.
- */
-export function signDeterministicVersioned(version: string, suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, nonce: Uint8Array): Uint8Array;
 
 /**
  * Sign `msg` under `ctx` for a stateful `suite` (`"ED-SH"` or `"SR-SH"`), spending
@@ -562,11 +540,6 @@ export function signDeterministicVersioned(version: string, suite: string, secre
 export function signStateful(suite: string, secret_key: Uint8Array, journal: any, msg: Uint8Array, ctx: Uint8Array): SignStatefulResult;
 
 /**
- * Version-selected counterpart of `signStateful`. Pass "v1" or "v2" from protocol state.
- */
-export function signStatefulVersioned(version: string, suite: string, secret_key: Uint8Array, journal: any, msg: Uint8Array, ctx: Uint8Array): SignStatefulResult;
-
-/**
  * Sign `msg` under `ctx` for a stateful `suite` without spending a leaf,
  * spending one unit of the few-time stateless budget instead.
  *
@@ -590,16 +563,6 @@ export function signStatefulVersioned(version: string, suite: string, secret_key
  * re-thrown unchanged.
  */
 export function signStateless(suite: string, secret_key: Uint8Array, budget: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
-
-/**
- * Version-selected counterpart of `signStateless`. Pass "v1" or "v2" from protocol state.
- */
-export function signStatelessVersioned(version: string, suite: string, secret_key: Uint8Array, budget: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
-
-/**
- * Version-selected counterpart of `sign`. Pass "v1" or "v2" from protocol state.
- */
-export function signVersioned(version: string, suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
 
 /**
  * Maximum signature length, in bytes, for `suite`. ED-FN-512, SR-FN-512, ED-SH and SR-SH are
@@ -642,6 +605,28 @@ export function signatureLen(suite: string): number;
  * A JavaScript `Error` if `suite` is not one of `"ED-ML-44"` through `"SR-SH"`.
  */
 export function storedPublicKeyLen(suite: string): number;
+
+/**
+ * The ed25519 seed of the Substrate secret URI `mnemonic` + `path`.
+ * Otherwise as `substrateSr25519Seed`.
+ *
+ * # Errors
+ *
+ * As `substrateSr25519Seed`.
+ */
+export function substrateEd25519Seed(mnemonic: string, password?: string | null, path?: string | null): Uint8Array;
+
+/**
+ * The sr25519 seed of the Substrate secret URI `mnemonic` + `path`, as
+ * `subkey`, polkadot.js and Talisman derive it. `path` is empty or absent
+ * for the root account, or hard junctions such as `//0` or `//polkadot//0`.
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `mnemonic` is not a valid English BIP39 mnemonic,
+ * or if `path` is not hard junctions only.
+ */
+export function substrateSr25519Seed(mnemonic: string, password?: string | null, path?: string | null): Uint8Array;
 
 /**
  * Verify `sig` over `msg` under `ctx` for `suite`, against `public_key`.
@@ -697,11 +682,6 @@ export function verify(suite: string, public_key: Uint8Array, msg: Uint8Array, c
 export function verifyStateful(suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
- * Version-selected counterpart of `verifyStateful`. Pass "v1" or "v2" from protocol state.
- */
-export function verifyStatefulVersioned(version: string, suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
  * Verify `sig` over `msg` under `ctx` for a stateful suite (`"ED-SH"` or
  * `"SR-SH"`), accepting only a signature produced by
  * [`signStateless`](sign_stateless), against one whole verify-form
@@ -717,21 +697,6 @@ export function verifyStatefulVersioned(version: string, suite: string, public_k
  * The same as [`verifyStateful`](verify_stateful).
  */
 export function verifyStateless(suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
- * Version-selected counterpart of `verifyStateless`. Pass "v1" or "v2" from protocol state.
- */
-export function verifyStatelessVersioned(version: string, suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
- * Version-selected counterpart of `verify`. Pass "v1" or "v2" from protocol state.
- */
-export function verifyVersioned(version: string, suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
- * Verify a v1 stateful-path signature against the trusted stored key.
- */
-export function verifyWithStoredPublicKey(suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
  * Verify `sig` over `msg` under `ctx` for a stateful suite (`"ED-SH"` or
@@ -773,11 +738,6 @@ export function verifyWithStoredPublicKey(suite: string, stored_public_key: Uint
 export function verifyWithStoredPublicKeyStateful(suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
- * Version-selected counterpart of `verifyWithStoredPublicKeyStateful`. Pass "v1" or "v2" from protocol state.
- */
-export function verifyWithStoredPublicKeyStatefulVersioned(version: string, suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
  * Verify `sig` over `msg` under `ctx` for a stateful suite (`"ED-SH"` or
  * `"SR-SH"`), accepting only a signature produced by
  * [`signStateless`](sign_stateless), against a signer-supplied verify key
@@ -797,11 +757,6 @@ export function verifyWithStoredPublicKeyStatefulVersioned(version: string, suit
 export function verifyWithStoredPublicKeyStateless(suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
- * Version-selected counterpart of `verifyWithStoredPublicKeyStateless`. Pass "v1" or "v2" from protocol state.
- */
-export function verifyWithStoredPublicKeyStatelessVersioned(version: string, suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
-
-/**
  * Derive 32 output bytes from a verified hybrid VRF proof.
  *
  * This verifies the proof first, the same check [`vrfVerify`](vrf_verify)
@@ -819,12 +774,6 @@ export function verifyWithStoredPublicKeyStatelessVersioned(version: string, sui
  * `publicKey` and `input`.
  */
 export function vrfMakeBytes(suite: string, public_key: Uint8Array, input: Uint8Array, proof: Uint8Array, context: Uint8Array): Uint8Array;
-
-/**
- * Verify under the selected VRF version and derive 32 bytes for `context`.
- * Changing to v2 changes the output for the same key, input and context.
- */
-export function vrfMakeBytesVersioned(version: string, suite: string, public_key: Uint8Array, input: Uint8Array, proof: Uint8Array, context: Uint8Array): Uint8Array;
 
 /**
  * Length in bytes of a hybrid VRF proof for `suite`.
@@ -865,17 +814,6 @@ export function vrfProve(suite: string, secret_key: Uint8Array, input: Uint8Arra
 export function vrfProveDeterministic(suite: string, secret_key: Uint8Array, input: Uint8Array): Uint8Array;
 
 /**
- * Deterministic counterpart of `vrfProveVersioned` for the four lattice suites.
- */
-export function vrfProveDeterministicVersioned(version: string, suite: string, secret_key: Uint8Array, input: Uint8Array): Uint8Array;
-
-/**
- * Prove using the VRF version selected by the enclosing protocol.
- * Pass "v2" to bind the proof to the complete composite public key.
- */
-export function vrfProveVersioned(version: string, suite: string, secret_key: Uint8Array, input: Uint8Array): Uint8Array;
-
-/**
  * Verify a hybrid VRF proof against `publicKey`. Total over all six
  * suites: verifying never spends anything, so there is nothing to keep
  * apart by statefulness.
@@ -887,9 +825,3 @@ export function vrfProveVersioned(version: string, suite: string, secret_key: Ui
  * A JavaScript `Error` if `suite` is not one of `"ED-ML-44"` through `"SR-SH"`.
  */
 export function vrfVerify(suite: string, public_key: Uint8Array, input: Uint8Array, proof: Uint8Array): boolean;
-
-/**
- * Verify under the version selected by trusted protocol state. Proofs carry no
- * version tag. For ED-SH and SR-SH, supply the trusted verify-form public key.
- */
-export function vrfVerifyVersioned(version: string, suite: string, public_key: Uint8Array, input: Uint8Array, proof: Uint8Array): boolean;

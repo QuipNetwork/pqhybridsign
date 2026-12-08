@@ -25,23 +25,22 @@
 //!
 //! The stateless SHRINCS signature (`PqStatefulScheme::sign_stateless_rotation`)
 //! grinds a target sum and costs seconds to produce. This file signs
-//! exactly twice, both in `fixture()` below, shared across every `#[test]`
-//! here through a `OnceLock`: every scenario reuses one of those two
-//! signatures' stateless halves, and where a scenario needs an ordinary
-//! (non-rotation) classical signature it reuses one cheap *stateful*
-//! composite signature computed in the same fixture (stateful signing does
-//! not grind). The second rotation signature exists because
-//! `current_commitment` is inside the signed message, so the only way to
-//! test a payload naming the wrong key while both halves stay genuinely
-//! valid is to sign that payload for real -- see `wrong_key_sig`. The
-//! cheap, fake-component equivalent of every case here lives in
-//! `pqhybridsign-core/src/rotation.rs`'s own test module.
+//! exactly once, in `fixture()` below, shared across every `#[test]` here
+//! through a `OnceLock`: every scenario reuses that signature's stateless
+//! half, and where a scenario needs an ordinary (non-rotation) classical
+//! signature it reuses one cheap *stateful* composite signature computed in
+//! the same fixture (stateful signing does not grind). The cheap,
+//! fake-component equivalent of every case here lives in
+//! `pqhybridsign/src/rotation.rs`'s own test module, which also checks that
+//! the verifier refuses a payload naming another key when both halves over
+//! it are valid.
 
 // Rotation AND-gate and payload binding are composition-layer behaviour and
 // do not depend on the SHRINCS parameter set.
 #![cfg(feature = "profile-256s")]
 
 use pqhybridsign::encoding_path;
+use pqhybridsign::error::Error;
 use pqhybridsign::rotation::{self, NextStoredPublicKey, RotationKind, RotationPayload};
 use pqhybridsign::shrincs::{keygen, EdSh, PublicKey, SecretKey};
 use pqhybridsign::stateful::{adopt_key, KeyIdentity, LeafJournal, StatefulHybridSignatureScheme};
@@ -138,10 +137,6 @@ struct Fixture {
     /// A payload identical to `payload_a` except that `current_commitment`
     /// names no key at all, rather than the key that signs it.
     payload_wrong_key: RotationPayload,
-    /// A genuine rotation signature over `payload_wrong_key`: both halves
-    /// valid, made by the same secret key over exactly those bytes. The
-    /// second (and last) expensive signature in this file.
-    wrong_key_sig: Vec<u8>,
     /// Retained so the attack/tamper cases can build fresh, cheap classical
     /// co-signatures with `rotation::sign_rotation_classical_half`.
     sk: SecretKey<EdSh>,
@@ -163,21 +158,11 @@ fn fixture() -> &'static Fixture {
         )
         .expect("sign_rotation");
 
-        // The same authorization against a commitment that is not this
-        // key's, signed for real so neither half can be what rejects it.
+        // The same authorization against a commitment that is not this key's.
         let payload_wrong_key = RotationPayload {
             current_commitment: [0x11u8; 32],
             ..payload_a
         };
-        let mut wrong_key_sig = vec![0u8; rotation::rotation_signature_len::<EdSh>()];
-        rotation::sign_rotation::<EdSh>(
-            &sk,
-            &mut MemoryBudget::default(),
-            CTX,
-            &payload_wrong_key,
-            &mut wrong_key_sig,
-        )
-        .expect("sign_rotation");
 
         let mut journal = MemoryJournal::adopted(sk.key_identity());
         let ordinary_sig = EdSh::sign_stateful(&mut sk, &mut journal, b"ordinary message", CTX)
@@ -189,7 +174,6 @@ fn fixture() -> &'static Fixture {
             honest_sig,
             ordinary_sig,
             payload_wrong_key,
-            wrong_key_sig,
             sk,
         }
     })
@@ -251,20 +235,18 @@ fn the_front_running_attack_fails() {
 // ---------------------------------------------------------------------
 
 #[test]
-fn an_invalid_stateless_half_is_rejected_even_with_a_valid_classical_half() {
+fn either_half_tampered_alone_is_rejected() {
     let f = fixture();
-    let mut sig = f.honest_sig.clone();
-    let last = sig.len() - 1;
-    sig[last] ^= 0x01;
-    assert!(rotation::verify_rotation::<EdSh>(&f.pk, CTX, &f.payload_a, &sig).is_none());
-}
-
-#[test]
-fn an_invalid_classical_half_is_rejected_even_with_a_valid_stateless_half() {
-    let f = fixture();
-    let mut sig = f.honest_sig.clone();
-    sig[0] ^= 0x01;
-    assert!(rotation::verify_rotation::<EdSh>(&f.pk, CTX, &f.payload_a, &sig).is_none());
+    // The first byte is in the classical half, the last in the stateless
+    // half; the other half stays valid each time.
+    for (half, at) in [("classical", 0), ("stateless", f.honest_sig.len() - 1)] {
+        let mut sig = f.honest_sig.clone();
+        sig[at] ^= 0x01;
+        assert!(
+            rotation::verify_rotation::<EdSh>(&f.pk, CTX, &f.payload_a, &sig).is_none(),
+            "a tampered {half} half must be rejected"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -347,20 +329,17 @@ fn install_returns_the_next_stored_key_differing_from_current_in_both_halves() {
 //    commitment scheme.
 // ---------------------------------------------------------------------
 
-/// The core-crate twin of this test proves the same property against a fake
-/// component. This one proves it against the real
-/// `ShrincsScheme::verify_committed_key` and `bundle::verify_bundle`, so the
-/// gate is not merely a test double agreeing with itself.
+/// The signer checks `current_commitment` against its own key before it
+/// charges the budget. This test proves that refusal against the real
+/// `ShrincsScheme::verify_committed_key` and `bundle::verify_bundle`, where
+/// the check is the only thing that can refuse the call, so the gate is not
+/// merely a test double agreeing with itself.
 ///
-/// `current_commitment` sits inside `M'_rotation`, so a payload naming a
-/// different key cannot be produced by mutating a signed one -- that would
-/// break both halves and the test would pass without the commitment check
-/// ever running. The fixture therefore signs `payload_wrong_key` for real.
-/// Both halves are valid by construction, over exactly these bytes, under
-/// the same secret key whose honest rotation
-/// `a_valid_rotation_verifies_and_installs_atomically` shows verifying. The
-/// commitment is the only thing that differs, so it is the only thing left
-/// that can reject.
+/// The verifier assertion that follows does not isolate the verifier's own
+/// check: the honest signature was made over another payload, so neither
+/// half verifies over this one either. The core-crate twin of this test
+/// isolates that check, against a fake component, with both halves signed
+/// over the payload that names another key.
 #[test]
 fn a_payload_naming_a_different_current_key_is_refused() {
     let f = fixture();
@@ -370,10 +349,19 @@ fn a_payload_naming_a_different_current_key_is_refused() {
         "the forged payload must actually name a different key"
     );
 
+    let mut budget = MemoryBudget::default();
+    let mut sig = vec![0x55u8; rotation::rotation_signature_len::<EdSh>()];
+    assert_eq!(
+        rotation::sign_rotation::<EdSh>(&f.sk, &mut budget, CTX, &f.payload_wrong_key, &mut sig),
+        Err(Error::ComponentFailure),
+        "the signer must refuse a payload whose current_commitment is not its key's"
+    );
+    assert_eq!(budget.total(), 0, "a refused rotation charges nothing");
+    assert!(sig.iter().all(|&byte| byte == 0x55));
+
     assert!(
-        rotation::verify_rotation::<EdSh>(&f.pk, CTX, &f.payload_wrong_key, &f.wrong_key_sig)
+        rotation::verify_rotation::<EdSh>(&f.pk, CTX, &f.payload_wrong_key, &f.honest_sig)
             .is_none(),
-        "a payload whose current_commitment is not this key's must be refused, \
-         even though both signatures over it are valid"
+        "a payload whose current_commitment is not this key's must be refused"
     );
 }

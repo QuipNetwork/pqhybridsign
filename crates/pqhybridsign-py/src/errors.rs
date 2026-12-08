@@ -116,17 +116,17 @@ sub_exception!(
     InvalidMnemonicError,
     "The recovery phrase is not a valid English BIP39 mnemonic: a wrong word count, an \
      unknown word, or a bad checksum. The three are not distinguished, because telling an \
-     attacker which part of a guessed phrase was wrong narrows the search."
+     attacker which part of a guessed mnemonic was wrong narrows the search."
 );
 sub_exception!(
     HdIndexOutOfRangeError,
-    "A QUIP HD account or index was 2**31 or more. Every level is hardened, so a level names \
-     the child before the 2**31 offset."
+    "A QUIP HD or BIP-44 account or index was 2**31 or more. Every level is hardened, so a \
+     level names the child before the 2**31 offset."
 );
 sub_exception!(
-    HdSeedTooShortError,
-    "A QUIP HD seed was shorter than 16 bytes. No function of this module raises it today; it \
-     mirrors the library's error so every code has an exception."
+    InvalidDerivationPathError,
+    "A Substrate derivation path was not hard junctions only: a soft (/) junction, a /// \
+     password, an empty or 0x junction, or a number above 2**64 - 1."
 );
 sub_exception!(
     InvalidProofError,
@@ -160,7 +160,7 @@ pub(crate) fn to_py_err(e: AbiError) -> PyErr {
         AbiError::InvalidMnemonic => InvalidMnemonicError::new_err(msg),
         AbiError::InvalidProof => InvalidProofError::new_err(msg),
         AbiError::HdIndexOutOfRange => HdIndexOutOfRangeError::new_err(msg),
-        AbiError::HdSeedTooShort => HdSeedTooShortError::new_err(msg),
+        AbiError::InvalidDerivationPath => InvalidDerivationPathError::new_err(msg),
         AbiError::ComponentFailure => ComponentFailureError::new_err(msg),
         // `AbiError` is `#[non_exhaustive]`, so this arm is required by the
         // compiler even though every variant that exists today now has its
@@ -241,6 +241,9 @@ pub(crate) fn register(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> 
         "HdIndexOutOfRangeError",
         py.get_type::<HdIndexOutOfRangeError>(),
     )?;
-    m.add("HdSeedTooShortError", py.get_type::<HdSeedTooShortError>())?;
+    m.add(
+        "InvalidDerivationPathError",
+        py.get_type::<InvalidDerivationPathError>(),
+    )?;
     Ok(())
 }

@@ -33,82 +33,60 @@
 // are covered; the composition layer this crate adds is not.
 //
 // Adding external or cross-implementation vectors is Cycle 2 work.
-use pqhybridsign::composite::{keypair_from_seed, sign_deterministic, verify};
 use pqhybridsign::{
-    component::PublicKeyFromSecret,
-    composite_delta, composite_v2, message,
+    component::{ClassicalScheme, PqScheme},
+    composite, composite_delta, encoding_delta, message,
     suite::{DeltaSuite, Suite},
 };
 use pqhybridsign::{EdFn512, EdMl44, SrFn512, SrMl44};
 
-#[derive(Debug, PartialEq, serde::Deserialize)]
-struct Inputs {
+#[derive(serde::Deserialize)]
+struct Vector {
+    key_commitment_hex: String,
+    transcript_hex: String,
     suite: String,
     label_hex: String,
     hkdf_info_includes_label_null_byte: bool,
-    master_seed_hex: String,
+    root_seed_hex: String,
     ctx_hex: String,
     msg_hex: String,
     nonce_hex: String,
     public_key_hex: String,
-}
-
-#[derive(serde::Deserialize)]
-struct Vector {
-    #[serde(flatten)]
-    inputs: Inputs,
     signature_hex: String,
 }
 
-#[derive(serde::Deserialize)]
-struct V2Vector {
-    #[serde(flatten)]
-    vector: Vector,
-    signature_version: String,
-    key_commitment_hex: String,
-    transcript_hex: String,
+/// The decoded inputs of one vector, after the checks every suite shares.
+struct Checked {
+    sk: Vec<u8>,
+    pk: Vec<u8>,
+    ctx: Vec<u8>,
+    msg: Vec<u8>,
+    nonce: Vec<u8>,
+    transcript: Vec<u8>,
+    signature: Vec<u8>,
 }
 
-impl V2Vector {
-    fn signature(&self, inputs: &Inputs) -> Vec<u8> {
-        assert_eq!(self.signature_version, "v2");
-        assert_eq!(&self.vector.inputs, inputs);
-        let label = hex::decode(&inputs.label_hex).expect("label");
-        let pk = hex::decode(&inputs.public_key_hex).expect("public key");
-        let ctx = hex::decode(&inputs.ctx_hex).expect("context");
-        let msg = hex::decode(&inputs.msg_hex).expect("message");
-        let commitment = message::public_key_commitment_v2(&label, &pk);
-        assert_eq!(hex::encode(commitment), self.key_commitment_hex);
-        let mut transcript = vec![0; message::m_prime_v2_len(&label, &ctx, &msg).expect("length")];
-        let n = message::write_m_prime_v2(&mut transcript, &label, &commitment, &ctx, &msg)
-            .expect("transcript");
-        assert_eq!(hex::encode(&transcript[..n]), self.transcript_hex);
-        hex::decode(&self.vector.signature_hex).expect("v2 signature")
-    }
-}
-
-fn check<S: Suite>(legacy: &Vector, v2: &V2Vector)
-where
-    S::Classical: PublicKeyFromSecret,
-    S::Pq: PublicKeyFromSecret,
-{
-    let v = &legacy.inputs;
-    let master: [u8; 32] = hex::decode(&v.master_seed_hex)
+/// Check what does not depend on the signature layout: the derived public
+/// key, the null-terminated label, the key commitment and the `M'` bytes.
+fn check_inputs(
+    v: &Vector,
+    suite_label: &[u8],
+    label_len: usize,
+    keypair: impl FnOnce(&[u8; 32]) -> (Vec<u8>, Vec<u8>),
+) -> Checked {
+    let root: [u8; 32] = hex::decode(&v.root_seed_hex)
         .expect("seed")
         .try_into()
         .expect("32 bytes");
-    let mut sk = vec![0u8; S::SECRET_KEY_LEN];
-    let mut pk = vec![0u8; S::PUBLIC_KEY_LEN];
-    keypair_from_seed::<S>(&master, &mut sk, &mut pk).expect("keygen");
+    let (sk, pk) = keypair(&root);
     assert_eq!(
         hex::encode(&pk),
         v.public_key_hex,
         "{} public key drifted",
         v.suite
     );
-
     assert_eq!(
-        hex::encode(S::LABEL),
+        hex::encode(suite_label),
         v.label_hex,
         "{} label drifted",
         v.suite
@@ -116,7 +94,12 @@ where
     // The registry label is null terminated, and the terminator is part of
     // the bytes that go into `M'` and into the HKDF info string.
     let label = hex::decode(&v.label_hex).expect("label");
-    assert_eq!(label.len(), 26, "{} label must be 26 bytes", v.suite);
+    assert_eq!(
+        label.len(),
+        label_len,
+        "{} label must be {label_len} bytes",
+        v.suite
+    );
     assert_eq!(
         label.last(),
         Some(&0u8),
@@ -133,122 +116,121 @@ where
 
     let ctx = hex::decode(&v.ctx_hex).expect("ctx");
     let msg = hex::decode(&v.msg_hex).expect("msg");
-    let nonce = hex::decode(&v.nonce_hex).expect("nonce");
-    let mut sig = vec![0u8; S::SIGNATURE_LEN];
-    sign_deterministic::<S>(&sk, &msg, &ctx, &nonce, &mut sig).expect("sign");
-    assert_eq!(
-        hex::encode(&sig),
-        legacy.signature_hex,
-        "{} signature drifted",
-        v.suite
+    let commitment = message::public_key_commitment(&label, &pk);
+    assert_eq!(hex::encode(commitment), v.key_commitment_hex);
+    // A buffer the test owns, so the vectors are also checked without the
+    // `alloc` feature.
+    let mut transcript = vec![0; message::m_prime_len(&label, &ctx, &msg).expect("length")];
+    message::write_m_prime(&mut transcript, &label, &commitment, &ctx, &msg).expect("transcript");
+    assert_eq!(hex::encode(&transcript), v.transcript_hex);
+    Checked {
+        sk,
+        pk,
+        ctx,
+        msg,
+        nonce: hex::decode(&v.nonce_hex).expect("nonce"),
+        transcript,
+        signature: hex::decode(&v.signature_hex).expect("signature"),
+    }
+}
+
+/// Verify each half of a signature directly over `transcript` with the
+/// component schemes. The composite functions build their transcript
+/// internally, so the vector pins the format only if each half also
+/// verifies over the checked-in bytes.
+fn assert_halves_sign_transcript<C: ClassicalScheme, P: PqScheme>(
+    label: &'static [u8],
+    pk: &[u8],
+    transcript: &[u8],
+    classical_sig: &[u8],
+    pq_sig: &[u8],
+) {
+    let (classical_pk, pq_pk) = pk.split_at(C::PUBLIC_KEY_LEN);
+    assert!(
+        bool::from(C::verify(classical_pk, transcript, label, classical_sig)),
+        "classical half does not sign the vector transcript"
     );
-    assert!(verify::<S>(&pk, &msg, &ctx, &sig));
-    let expected = v2.signature(v);
-    let key = composite_v2::fixed_signing_key::<S>(&sk, &pk, &mut vec![0; S::PUBLIC_KEY_LEN])
-        .expect("v2 signing key");
+    assert!(
+        bool::from(P::verify(pq_pk, transcript, pq_sig)),
+        "post-quantum half does not sign the vector transcript"
+    );
+}
+
+fn check<S: Suite>(v: &Vector) {
+    let c = check_inputs(v, S::LABEL, 26, |root| {
+        let mut sk = vec![0u8; S::SECRET_KEY_LEN];
+        let mut pk = vec![0u8; S::PUBLIC_KEY_LEN];
+        composite::keypair_from_seed::<S>(root, &mut sk, &mut pk).expect("keygen");
+        (sk, pk)
+    });
+    let key = composite::signing_key::<S>(&c.sk, &c.pk, &mut vec![0; S::PUBLIC_KEY_LEN])
+        .expect("signing key");
     let mut signed = vec![0; S::SIGNATURE_LEN];
-    composite_v2::sign_fixed(&key, &msg, &ctx, &nonce, &mut signed).expect("v2 sign");
-    assert_eq!(signed, expected);
-    assert!(composite_v2::verify_fixed::<S>(&pk, &msg, &ctx, &expected));
-    assert!(!verify::<S>(&pk, &msg, &ctx, &expected));
-    assert!(!composite_v2::verify_fixed::<S>(&pk, &msg, &ctx, &sig));
+    composite::sign_deterministic(&key, &c.msg, &c.ctx, &c.nonce, &mut signed).expect("sign");
+    assert_eq!(signed, c.signature, "{} signature drifted", v.suite);
+    let (classical_sig, pq_sig) = c.signature.split_at(S::SPLIT);
+    assert_halves_sign_transcript::<S::Classical, S::Pq>(
+        S::LABEL,
+        &c.pk,
+        &c.transcript,
+        classical_sig,
+        pq_sig,
+    );
+    assert!(composite::verify::<S>(&c.pk, &c.msg, &c.ctx, &c.signature));
 }
 
 /// Same shape as [`check`], for a [`DeltaSuite`] (EdFn512, SrFn512): the label is
 /// 28 bytes, not 26, and the signature length is not known ahead of
 /// signing.
-fn check_delta<S: DeltaSuite>(legacy: &Vector, v2: &V2Vector)
-where
-    S::Classical: PublicKeyFromSecret,
-    S::Pq: PublicKeyFromSecret,
-{
-    let v = &legacy.inputs;
-    let master: [u8; 32] = hex::decode(&v.master_seed_hex)
-        .expect("seed")
-        .try_into()
-        .expect("32 bytes");
-    let mut sk = vec![0u8; S::SECRET_KEY_LEN];
-    let mut pk = vec![0u8; S::PUBLIC_KEY_LEN];
-    composite_delta::keypair_from_seed::<S>(&master, &mut sk, &mut pk).expect("keygen");
+fn check_delta<S: DeltaSuite>(v: &Vector) {
+    let c = check_inputs(v, S::LABEL, 28, |root| {
+        let mut sk = vec![0u8; S::SECRET_KEY_LEN];
+        let mut pk = vec![0u8; S::PUBLIC_KEY_LEN];
+        composite_delta::keypair_from_seed::<S>(root, &mut sk, &mut pk).expect("keygen");
+        (sk, pk)
+    });
+    let key = composite_delta::signing_key::<S>(&c.sk, &c.pk, &mut vec![0; S::PUBLIC_KEY_LEN])
+        .expect("signing key");
+    let mut signed = vec![0; S::MAX_SIGNATURE_LEN];
+    let written = composite_delta::sign_deterministic(&key, &c.msg, &c.ctx, &c.nonce, &mut signed)
+        .expect("sign");
     assert_eq!(
-        hex::encode(&pk),
-        v.public_key_hex,
-        "{} public key drifted",
-        v.suite
-    );
-
-    assert_eq!(
-        hex::encode(S::LABEL),
-        v.label_hex,
-        "{} label drifted",
-        v.suite
-    );
-    let label = hex::decode(&v.label_hex).expect("label");
-    assert_eq!(label.len(), 28, "{} label must be 28 bytes", v.suite);
-    assert_eq!(
-        label.last(),
-        Some(&0u8),
-        "{} label must end in a null byte",
-        v.suite
-    );
-    assert!(
-        v.hkdf_info_includes_label_null_byte,
-        "this crate pins the null byte inside info"
-    );
-
-    let ctx = hex::decode(&v.ctx_hex).expect("ctx");
-    let msg = hex::decode(&v.msg_hex).expect("msg");
-    let nonce = hex::decode(&v.nonce_hex).expect("nonce");
-    let mut sig = vec![0u8; S::MAX_SIGNATURE_LEN];
-    let written =
-        composite_delta::sign_deterministic::<S>(&sk, &msg, &ctx, &nonce, &mut sig).expect("sign");
-    sig.truncate(written);
-    assert_eq!(
-        hex::encode(&sig),
-        legacy.signature_hex,
+        &signed[..written],
+        c.signature,
         "{} signature drifted",
         v.suite
     );
-    assert!(composite_delta::verify::<S>(&pk, &msg, &ctx, &sig));
-    let expected = v2.signature(v);
-    let key = composite_v2::delta_signing_key::<S>(&sk, &pk, &mut vec![0; S::PUBLIC_KEY_LEN])
-        .expect("v2 signing key");
-    let mut signed = vec![0; S::MAX_SIGNATURE_LEN];
-    let written = composite_v2::sign_delta(&key, &msg, &ctx, &nonce, &mut signed).expect("v2 sign");
-    assert_eq!(&signed[..written], expected);
-    assert!(composite_v2::verify_delta::<S>(&pk, &msg, &ctx, &expected));
-    assert!(!composite_delta::verify::<S>(&pk, &msg, &ctx, &expected));
-    assert!(!composite_v2::verify_delta::<S>(&pk, &msg, &ctx, &sig));
+    let decoded = encoding_delta::decode_delta(&c.signature, S::MIN_PQ_SIG_LEN).expect("decode");
+    assert_halves_sign_transcript::<S::Classical, S::Pq>(
+        S::LABEL,
+        &c.pk,
+        &c.transcript,
+        decoded.classical,
+        decoded.pq,
+    );
+    assert!(composite_delta::verify::<S>(
+        &c.pk,
+        &c.msg,
+        &c.ctx,
+        &c.signature
+    ));
+}
+
+/// Parse a checked-in vector and confirm it names `suite`.
+fn vector(json: &str, suite: &str) -> Vector {
+    let v: Vector = serde_json::from_str(json).expect("parse");
+    assert_eq!(v.suite, suite);
+    v
 }
 
 #[test]
-fn ed_ml44_matches_the_golden_vector() {
-    let v: Vector = serde_json::from_str(include_str!("vectors/h1.json")).expect("parse");
-    let v2 = serde_json::from_str(include_str!("vectors/v2/h1.json")).expect("parse v2");
-    assert_eq!(v.inputs.suite, "ED-ML-44");
-    check::<EdMl44>(&v, &v2);
+fn fixed_suites_match_their_golden_vectors() {
+    check::<EdMl44>(&vector(include_str!("vectors/h1.json"), "ED-ML-44"));
+    check::<SrMl44>(&vector(include_str!("vectors/h3.json"), "SR-ML-44"));
 }
 
 #[test]
-fn sr_ml44_matches_the_golden_vector() {
-    let v: Vector = serde_json::from_str(include_str!("vectors/h3.json")).expect("parse");
-    let v2 = serde_json::from_str(include_str!("vectors/v2/h3.json")).expect("parse v2");
-    assert_eq!(v.inputs.suite, "SR-ML-44");
-    check::<SrMl44>(&v, &v2);
-}
-
-#[test]
-fn ed_fn512_matches_the_golden_vector() {
-    let v: Vector = serde_json::from_str(include_str!("vectors/h2.json")).expect("parse");
-    let v2 = serde_json::from_str(include_str!("vectors/v2/h2.json")).expect("parse v2");
-    assert_eq!(v.inputs.suite, "ED-FN-512");
-    check_delta::<EdFn512>(&v, &v2);
-}
-
-#[test]
-fn sr_fn512_matches_the_golden_vector() {
-    let v: Vector = serde_json::from_str(include_str!("vectors/h4.json")).expect("parse");
-    let v2 = serde_json::from_str(include_str!("vectors/v2/h4.json")).expect("parse v2");
-    assert_eq!(v.inputs.suite, "SR-FN-512");
-    check_delta::<SrFn512>(&v, &v2);
+fn delta_suites_match_their_golden_vectors() {
+    check_delta::<EdFn512>(&vector(include_str!("vectors/h2.json"), "ED-FN-512"));
+    check_delta::<SrFn512>(&vector(include_str!("vectors/h4.json"), "SR-FN-512"));
 }

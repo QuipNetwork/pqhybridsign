@@ -19,20 +19,6 @@
  *
  * Every function here is prefixed `pqhs_`.
  *
- * For identity-bound signatures use the _versioned signing and verification
- * functions with PQHS_SIGNATURE_V2. Unversioned calls select v1. Select the
- * required version from the enclosing protocol because both versions use the
- * same signature encoding. SHRINCS uses the same leaf journal and stateless
- * budget across versions.
- *
- * For hybrid VRFs, pass PQHS_VRF_V1 or PQHS_VRF_V2 to the _versioned
- * functions for proving, verification and output derivation. Unversioned
- * VRF functions use v1. The proof bytes carry no version. Select it from
- * trusted protocol state. V2 binds the complete public key and changes the
- * derived output. For ED-SH and SR-SH, use a trusted verify-form key or
- * authenticate its SHRINCS bundle against the stored key before use. Both
- * versions use the same dedicated VRF key and stateless budget.
- *
  * --- Every entry point returns an error code ---
  *
  * `0` (PQHS_OK) is success. A nonzero return is one of the PQHS_ERR_*
@@ -102,7 +88,7 @@
  * --- Zeroizing secret key material is the caller's job ---
  *
  * Every secret key buffer this library reads or writes -- `sk`, `sk_out`,
- * the mnemonic-derived seed -- lives only in the caller's own buffers,
+ * the phrase-derived seed -- lives only in the caller's own buffers,
  * passed in and read back out, and there is nothing here for this library
  * to wipe on shutdown for those. Wiping a secret key buffer once you are
  * done with it is your own responsibility.
@@ -322,8 +308,8 @@
 
 /**
  * ED-SH/SR-SH only: the caller's [`crate::PqhsStatelessBudget`] reported that it
- * could not read the count or durably record the spend, so no stateless signature was
- * released. The stateless counterpart of `PQHS_ERR_JOURNAL_FAILED`, and
+ * could not read the count or durably record the spend, so no stateless
+ * signature was released. The stateless counterpart of `PQHS_ERR_JOURNAL_FAILED`, and
  * transient on the same terms: nothing was recorded, so the same unit of
  * budget is still available once the storage fault is repaired. Mirrors
  * `AbiError::BudgetStoreFailed`.
@@ -331,11 +317,13 @@
 #define PQHS_ERR_BUDGET_STORE_FAILED 20
 
 /**
- * A phrase passed to [`crate::pqhs_master_seed_from_mnemonic`] was not a
- * valid English BIP39 mnemonic: a wrong word count, an unknown word, a bad
- * checksum, or bytes that are not valid UTF-8. The four are not
- * distinguished, because telling an attacker which part of a guessed
- * phrase was wrong narrows the search. Mirrors `AbiError::InvalidMnemonic`.
+ * A mnemonic passed to [`crate::pqhs_bip39_root_seed_from_mnemonic`],
+ * [`crate::pqhs_substrate_sr25519_seed`] or
+ * [`crate::pqhs_substrate_ed25519_seed`] was not a valid English BIP39
+ * mnemonic: a wrong word count, an unknown word, a bad checksum, or bytes
+ * that are not valid UTF-8. The four are not distinguished, because telling
+ * an attacker which part of a guessed mnemonic was wrong narrows the search.
+ * Mirrors `AbiError::InvalidMnemonic`.
  */
 #define PQHS_ERR_INVALID_MNEMONIC 21
 
@@ -348,18 +336,19 @@
 #define PQHS_ERR_INVALID_PROOF 22
 
 /**
- * A QUIP HD account or index passed to [`crate::pqhs_hybrid_leaf`] was
- * `2^31` or more: every level is hardened, so a level names the child
- * before the `2^31` offset. Mirrors `AbiError::HdIndexOutOfRange`.
+ * A QUIP HD or BIP-44 account or index passed to [`crate::pqhs_pq_seed`]
+ * or [`crate::pqhs_ed25519_bip44_seed`] was `2^31` or more: every level is
+ * hardened, so a level names the child before the `2^31` offset. Mirrors
+ * `AbiError::HdIndexOutOfRange`.
  */
 #define PQHS_ERR_HD_INDEX_OUT_OF_RANGE 23
 
 /**
- * A QUIP HD seed was shorter than 16 bytes. No entry point of this library
- * returns it today; the code mirrors `AbiError::HdSeedTooShort` so every
- * ABI code has a constant.
+ * A Substrate derivation path passed to [`crate::pqhs_substrate_sr25519_seed`]
+ * or [`crate::pqhs_substrate_ed25519_seed`] was not hard junctions only.
+ * Mirrors `AbiError::InvalidDerivationPath`.
  */
-#define PQHS_ERR_HD_SEED_TOO_SHORT 24
+#define PQHS_ERR_INVALID_DERIVATION_PATH 24
 
 /**
  * A required pointer argument was null while its paired length was
@@ -391,20 +380,13 @@
 #define PQHS_ERR_ALIASED_BUFFERS 102
 
 /**
- * The signature transcript selector is unknown.
- */
-#define PQHS_ERR_INVALID_SIGNATURE_VERSION 103
-
-/**
- * The VRF transcript selector is unknown.
- */
-#define PQHS_ERR_INVALID_VRF_VERSION 104
-
-/**
- * Width in bytes of a master seed, everywhere one crosses this boundary:
- * [`pqhs_master_seed_from_mnemonic`]'s and [`pqhs_hybrid_leaf`]'s `out`,
- * [`pqhs_derive_hard_junction`]'s `parent` and `out`, and
- * [`pqhs_derive_hard_junction_path`]'s `parent` and `out`.
+ * Width in bytes of a hybrid root seed, the `parent` and `out` of
+ * [`pqhs_derive_hard_junction`] and [`pqhs_derive_hard_junction_path`].
+ * It is also the width of a component seed, the `out` of [`pqhs_pq_seed`],
+ * [`pqhs_ed25519_bip44_seed`], [`pqhs_substrate_sr25519_seed`] and
+ * [`pqhs_substrate_ed25519_seed`]. A component seed is one half of a key
+ * for `pqhs_keygen_from_component_seeds`. Never use it as a root seed:
+ * both halves would then derive from it.
  *
  * Written as a literal for the same reason as
  * [`crate::PQHS_BUDGET_KEY_LEN`]: cbindgen copies the initialising
@@ -412,27 +394,26 @@
  * constant to expand. The assertion below keeps it in step with the
  * library.
  */
-#define PQHS_MASTER_SEED_LEN 32
+#define PQHS_ROOT_SEED_LEN 32
 
 /**
  * Width in bytes of a junction chain code:
  * [`pqhs_derive_hard_junction`]'s `chain_code`, and one element of the
  * flat array [`pqhs_derive_hard_junction_path`]'s `chain_codes` packs.
  *
- * See [`PQHS_MASTER_SEED_LEN`] for why this is a literal rather than a
+ * See [`PQHS_ROOT_SEED_LEN`] for why this is a literal rather than a
  * reference to the Rust constant it mirrors.
  */
 #define PQHS_CHAIN_CODE_LEN 32
 
 /**
- * Original hybrid signature transcript.
+ * Width in bytes of a BIP-39 root seed: the `out` of
+ * [`pqhs_bip39_root_seed_from_mnemonic`] and the `root` of
+ * [`pqhs_pq_seed`] and [`pqhs_ed25519_bip44_seed`].
+ *
+ * See [`PQHS_ROOT_SEED_LEN`] for why this is a literal.
  */
-#define PQHS_SIGNATURE_V1 1
-
-/**
- * Hybrid signature transcript bound to the complete composite public key.
- */
-#define PQHS_SIGNATURE_V2 2
+#define PQHS_BIP39_ROOT_SEED_LEN 64
 
 /**
  * Width in bytes of a key identity: the value
@@ -459,16 +440,6 @@
  * in step with the library.
  */
 #define PQHS_BUDGET_KEY_LEN 32
-
-/**
- * Original hybrid VRF transcript.
- */
-#define PQHS_VRF_V1 1
-
-/**
- * Hybrid VRF transcript bound to the complete composite public key.
- */
-#define PQHS_VRF_V2 2
 
 /**
  * Width in bytes of the output [`pqhs_vrf_make_bytes`] writes.
@@ -518,11 +489,11 @@ typedef struct PqhsStatefulKey PqhsStatefulKey;
  * recovery. The key that carries an identity's rotation and recovery
  * authority must not also spend that budget on VRF evaluations, so this
  * handle always wraps a **separate** key: [`pqhs_vrf_key_derive`] derives
- * it from the master seed under a label disjoint from the identity key's,
+ * it from the root seed under a label disjoint from the identity key's,
  * so the two never collide.
  *
  * The key lives only in memory. There is no export: a dedicated VRF key is
- * derived from the master seed when it is needed, not stored.
+ * derived from the root seed when it is needed, not stored.
  *
  * Not thread-safe in the general sense every opaque handle in this crate
  * is not: nothing stops two threads from calling [`pqhs_vrf_prove_stateless`]
@@ -696,13 +667,11 @@ typedef struct {
   /**
    * Report how many stateless signatures have already been produced for
    * the `PQHS_BUDGET_KEY_LEN`-byte budget key at `key`. Returns `0` and
-   * writes the count to `out_consumed`. For material that has never been
-   * tracked, write zero and return `0`. Any nonzero value reports a read
-   * failure and prevents recording or signing.
-   *
-   * This changes the previous callback contract: callers that returned
-   * nonzero for a missing entry must instead write zero and return zero.
-   * Old callbacks fail closed until migrated.
+   * writes the count to `out_consumed`, zero for material that has never
+   * been tracked. A `0` return without that write is a read failure. Any nonzero value reports a read failure, and the call
+   * then fails with `PQHS_ERR_BUDGET_STORE_FAILED` before recording or
+   * signing. A read failure must never be reported as a zero count,
+   * because zero reads as a full budget.
    */
   int (*consumed)(void *ctx, const uint8_t *key, size_t key_len, uint64_t *out_consumed);
   /**
@@ -728,7 +697,7 @@ extern "C" {
 const char *pqhs_error_message(int code);
 
 /**
- * Derive a stateless (ED-ML-44 through SR-FN-512) keypair for `suite` from a 32-byte master
+ * Derive a stateless (ED-ML-44 through SR-FN-512) keypair for `suite` from a 32-byte root
  * `seed`.
  *
  * `sk_out` and `pk_out` must be exactly
@@ -761,7 +730,32 @@ int pqhs_keygen_from_seed(uint8_t suite,
                           size_t pk_out_len);
 
 /**
- * Derive a stateful (ED-SH, SR-SH) keypair for `suite` from a 32-byte master
+ * Derive a stateless keypair for `suite` from separately derived
+ * component seeds: a 32-byte classical seed (`pqhs_substrate_sr25519_seed`, `pqhs_substrate_ed25519_seed` or
+ * `pqhs_ed25519_bip44_seed`) and a 32-byte post-quantum seed (`pqhs_pq_seed`).
+ *
+ * # Errors
+ *
+ * As [`pqhs_keygen_from_seed`], with `PQHS_ERR_BAD_LENGTH` if either seed
+ * is not 32 bytes.
+ *
+ * # Safety
+ *
+ * As [`pqhs_keygen_from_seed`], for `classical_seed` and `pq_seed` in
+ * place of `seed`.
+ */
+int pqhs_keygen_from_component_seeds(uint8_t suite,
+                                     const uint8_t *classical_seed,
+                                     size_t classical_seed_len,
+                                     const uint8_t *pq_seed,
+                                     size_t pq_seed_len,
+                                     uint8_t *sk_out,
+                                     size_t sk_out_len,
+                                     uint8_t *pk_out,
+                                     size_t pk_out_len);
+
+/**
+ * Derive a stateful (ED-SH, SR-SH) keypair for `suite` from a 32-byte root
  * `seed`, giving it a budget of `max_stateful_signatures` one-time leaves.
  *
  * `sk_out` and `pk_out` must be exactly
@@ -822,92 +816,133 @@ int pqhs_keygen_stateful_from_seed(uint8_t suite,
 const char *pqhs_profile_name(void);
 
 /**
- * Turn an English BIP39 recovery phrase into a `PQHS_MASTER_SEED_LEN`-byte
- * master seed.
- *
- * This is Substrate's seed derivation, not standard BIP39: PBKDF2-HMAC-
- * SHA512 runs over the mnemonic's **entropy**, not over the phrase text,
- * salted with `"mnemonic" || password`, for 2048 rounds, and the first
- * `PQHS_MASTER_SEED_LEN` bytes are the master seed. A caller that
- * reproduces this with a stock BIP39 library gets a different seed and
- * therefore a different key.
- *
- * `phrase` is a required NUL-terminated C string. `password` is optional:
- * a null `password` is the empty string, matching Substrate's
- * `Pair::from_phrase`.
- *
- * `out` holds secret material. Wipe it when finished.
+ * The `PQHS_BIP39_ROOT_SEED_LEN`-byte BIP-39 root seed of a recovery phrase. It
+ * is not a key: pass it to `pqhs_pq_seed` and `pqhs_ed25519_bip44_seed`. A
+ * null `passphrase` is the empty string. `out` holds secret material. Wipe
+ * it when finished.
  *
  * # Errors
  *
- * `PQHS_ERR_INVALID_MNEMONIC` if `phrase` is not valid UTF-8, or is not a
- * valid English BIP39 mnemonic: a wrong word count, an unknown word, or a
- * bad checksum. `PQHS_ERR_INVALID_MNEMONIC` also if `password` is
- * non-null and not valid UTF-8. None of these are distinguished, because
- * telling an attacker which part of a guessed phrase was wrong narrows the
- * search. `PQHS_ERR_BAD_LENGTH` if `out_len` is not
- * `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `phrase` is null, or
- * if `out` is null while `out_len` is nonzero.
+ * `PQHS_ERR_INVALID_MNEMONIC` if `mnemonic` (or a non-null `passphrase`) is
+ * not valid UTF-8, or `mnemonic` is not a valid English BIP39 mnemonic.
+ * `PQHS_ERR_BAD_LENGTH` if `out_len` is not `PQHS_BIP39_ROOT_SEED_LEN`.
+ * `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or if `out` is null while
+ * `out_len` is nonzero.
  *
  * # Safety
  *
- * `phrase` and `password`, if non-null, must each point at a byte sequence
- * valid for reads up to and including its first NUL byte, for the
+ * `mnemonic` and `passphrase`, if non-null, must each point at a byte
+ * sequence valid for reads up to and including its first NUL byte, for the
  * duration of this call. `out`, if non-null, must be valid for a write of
  * exactly `out_len` bytes for the duration of this call, and must not be
  * aliased by another live pointer.
  */
-int pqhs_master_seed_from_mnemonic(const char *phrase,
-                                   const char *password,
-                                   uint8_t *out,
-                                   size_t out_len);
+int pqhs_bip39_root_seed_from_mnemonic(const char *mnemonic,
+                                       const char *passphrase,
+                                       uint8_t *out,
+                                       size_t out_len);
 
 /**
- * The `PQHS_MASTER_SEED_LEN`-byte master seed of `suite`'s key for a
- * recovery phrase, by QUIP HD v1: standard BIP-39 over the phrase text,
- * then the hardened path `m / 0x514E' / alg' / 20049' / account' / index'`
- * at the suite's algorithm level (ED-ML-44 `0x100`, ED-FN-512 `0x200`,
- * SR-ML-44 `0x300`, SR-FN-512 `0x400`). Pass `out` to
- * `pqhs_keygen_from_seed` with the same `suite`.
- *
- * This is not [`pqhs_master_seed_from_mnemonic`], which is Substrate's
- * derivation: the same phrase gives a different key through the two.
- *
- * `phrase` is a required NUL-terminated C string; whitespace runs collapse
- * and the text is NFKD-normalized. `passphrase` is the BIP-39 passphrase,
- * NFKD-normalized; a null `passphrase` is the empty string.
- *
- * `out` holds secret material. Wipe it when finished.
+ * The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and `index`
+ * of the BIP-39 root seed `root` (DESIGN.md, "Mnemonic derivation"). Pass it
+ * with a classical seed to `pqhs_keygen_from_component_seeds` with the same
+ * `suite`. `out` holds secret material. Wipe it when finished.
  *
  * # Errors
  *
  * `PQHS_ERR_INVALID_SUITE` if `suite` is not `1..=6`.
  * `PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE` for ED-SH and SR-SH, which have no
  * QUIP HD level. `PQHS_ERR_HD_INDEX_OUT_OF_RANGE` if `account` or `index`
- * is `2^31` or more. `PQHS_ERR_INVALID_MNEMONIC` if `phrase` (or a non-null
- * `passphrase`) is not valid UTF-8, or `phrase` is not a valid English
- * BIP39 mnemonic. `PQHS_ERR_BAD_LENGTH` if `out_len` is not
- * `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `phrase` is null, or
+ * is `2^31` or more. `PQHS_ERR_BAD_LENGTH` if `root_len` is not
+ * `PQHS_BIP39_ROOT_SEED_LEN` or `out_len` is not `PQHS_ROOT_SEED_LEN`.
+ * `PQHS_ERR_NULL_POINTER` if `root` or `out` is null while its length is
+ * nonzero.
+ *
+ * # Safety
+ *
+ * `root`, if non-null, must be valid for reads of exactly `root_len` bytes,
+ * and `out`, if non-null, valid for a write of exactly `out_len` bytes, for
+ * the duration of this call. `out` must not be aliased by another live
+ * pointer.
+ */
+int pqhs_pq_seed(uint8_t suite,
+                 const uint8_t *root,
+                 size_t root_len,
+                 uint32_t account,
+                 uint32_t index,
+                 uint8_t *out,
+                 size_t out_len);
+
+/**
+ * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of the
+ * BIP-39 root seed `root`: the same ed25519 account as Ledger and Talisman.
+ * `out` holds secret material. Wipe it when finished.
+ *
+ * # Errors
+ *
+ * As [`pqhs_pq_seed`], without the suite errors.
+ *
+ * # Safety
+ *
+ * As [`pqhs_pq_seed`].
+ */
+int pqhs_ed25519_bip44_seed(const uint8_t *root,
+                            size_t root_len,
+                            uint32_t account,
+                            uint32_t index,
+                            uint8_t *out,
+                            size_t out_len);
+
+/**
+ * The sr25519 seed of the Substrate secret URI `mnemonic` + `path`, as
+ * `subkey`, polkadot.js and Talisman derive it. A null or empty `path` is
+ * the root account; otherwise `path` is hard junctions such as `//0` or
+ * `//polkadot//0`. A null `password` is the empty string. `out` holds
+ * secret material. Wipe it when finished.
+ *
+ * # Errors
+ *
+ * `PQHS_ERR_INVALID_DERIVATION_PATH` if `path` is not valid UTF-8 or not
+ * hard junctions only. `PQHS_ERR_INVALID_MNEMONIC` if `mnemonic` (or a
+ * non-null `password`) is not valid UTF-8, or `mnemonic` is not a valid
+ * English BIP39 mnemonic. `PQHS_ERR_BAD_LENGTH` if `out_len` is not
+ * `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or
  * if `out` is null while `out_len` is nonzero.
  *
  * # Safety
  *
- * `phrase` and `passphrase`, if non-null, must each point at a byte
+ * `mnemonic`, `password` and `path`, if non-null, must each point at a byte
  * sequence valid for reads up to and including its first NUL byte, for the
  * duration of this call. `out`, if non-null, must be valid for a write of
  * exactly `out_len` bytes for the duration of this call, and must not be
  * aliased by another live pointer.
  */
-int pqhs_hybrid_leaf(uint8_t suite,
-                     const char *phrase,
-                     const char *passphrase,
-                     uint32_t account,
-                     uint32_t index,
-                     uint8_t *out,
-                     size_t out_len);
+int pqhs_substrate_sr25519_seed(const char *mnemonic,
+                                const char *password,
+                                const char *path,
+                                uint8_t *out,
+                                size_t out_len);
 
 /**
- * Derive a hard-junction child master seed.
+ * The ed25519 seed of the Substrate secret URI `mnemonic` + `path`.
+ * Otherwise as [`pqhs_substrate_sr25519_seed`].
+ *
+ * # Errors
+ *
+ * As [`pqhs_substrate_sr25519_seed`].
+ *
+ * # Safety
+ *
+ * As [`pqhs_substrate_sr25519_seed`].
+ */
+int pqhs_substrate_ed25519_seed(const char *mnemonic,
+                                const char *password,
+                                const char *path,
+                                uint8_t *out,
+                                size_t out_len);
+
+/**
+ * Derive a hard-junction child root seed.
  *
  * `[a, b]` applied through [`pqhs_derive_hard_junction_path`] means
  * `pqhs_derive_hard_junction(pqhs_derive_hard_junction(parent, a), b)`.
@@ -930,9 +965,9 @@ int pqhs_hybrid_leaf(uint8_t suite,
  *
  * # Errors
  *
- * `PQHS_ERR_BAD_LENGTH` if `parent_len` is not `PQHS_MASTER_SEED_LEN`, if
+ * `PQHS_ERR_BAD_LENGTH` if `parent_len` is not `PQHS_ROOT_SEED_LEN`, if
  * `chain_code_len` is not `PQHS_CHAIN_CODE_LEN`, or if `out_len` is not
- * `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if the key
+ * `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if the key
  * derivation function fails. `PQHS_ERR_NULL_POINTER` if a pointer paired
  * with a nonzero length is null.
  *
@@ -974,9 +1009,9 @@ int pqhs_derive_hard_junction(const uint8_t *parent,
  *
  * # Errors
  *
- * `PQHS_ERR_BAD_LENGTH` if `parent_len` is not `PQHS_MASTER_SEED_LEN`, if
+ * `PQHS_ERR_BAD_LENGTH` if `parent_len` is not `PQHS_ROOT_SEED_LEN`, if
  * `chain_codes_len` is not a multiple of `PQHS_CHAIN_CODE_LEN`, or if
- * `out_len` is not `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if
+ * `out_len` is not `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if
  * the key derivation function fails. `PQHS_ERR_NULL_POINTER` if a pointer
  * paired with a nonzero length is null.
  *
@@ -1006,7 +1041,10 @@ int pqhs_derive_hard_junction_path(const uint8_t *parent,
  * [`pqhs_sign_stateless`](crate::pqhs_sign_stateless) instead.
  * `PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL` if `sig_out` is smaller than
  * [`pqhs_signature_len`](crate::pqhs_signature_len) needs for this
- * message. `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero
+ * message. `PQHS_ERR_COMPONENT_FAILURE` if `sk` does not decode or a half
+ * of it is inconsistent with itself, for example an Ed25519 half whose
+ * stored public key is not the public key of its seed.
+ * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero
  * length is null, or if `sig_written` is null.
  *
  * # Safety
@@ -1028,26 +1066,6 @@ int pqhs_sign(uint8_t suite,
               uint8_t *sig_out,
               size_t sig_out_len,
               size_t *sig_written);
-
-/**
- * Version-selected counterpart of [`pqhs_sign`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_sign`] apply.
- */
-int pqhs_sign_versioned(uint8_t version,
-                        uint8_t suite,
-                        const uint8_t *sk,
-                        size_t sk_len,
-                        const uint8_t *msg,
-                        size_t msg_len,
-                        const uint8_t *ctx,
-                        size_t ctx_len,
-                        uint8_t *sig_out,
-                        size_t sig_out_len,
-                        size_t *sig_written);
 
 /**
  * Deterministic signing for `suite`. Writes the signature into `sig_out`
@@ -1078,28 +1096,6 @@ int pqhs_sign_deterministic(uint8_t suite,
                             uint8_t *sig_out,
                             size_t sig_out_len,
                             size_t *sig_written);
-
-/**
- * Version-selected counterpart of [`pqhs_sign_deterministic`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_sign_deterministic`] apply.
- */
-int pqhs_sign_deterministic_versioned(uint8_t version,
-                                      uint8_t suite,
-                                      const uint8_t *sk,
-                                      size_t sk_len,
-                                      const uint8_t *msg,
-                                      size_t msg_len,
-                                      const uint8_t *ctx,
-                                      size_t ctx_len,
-                                      const uint8_t *nonce,
-                                      size_t nonce_len,
-                                      uint8_t *sig_out,
-                                      size_t sig_out_len,
-                                      size_t *sig_written);
 
 /**
  * Verify `sig` over `msg` under `ctx` for `suite`, against `pk`. Covers all
@@ -1144,26 +1140,6 @@ int pqhs_verify(uint8_t suite,
                 const uint8_t *sig,
                 size_t sig_len,
                 bool *valid_out);
-
-/**
- * Version-selected counterpart of [`pqhs_verify`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_verify`] apply.
- */
-int pqhs_verify_versioned(uint8_t version,
-                          uint8_t suite,
-                          const uint8_t *pk,
-                          size_t pk_len,
-                          const uint8_t *msg,
-                          size_t msg_len,
-                          const uint8_t *ctx,
-                          size_t ctx_len,
-                          const uint8_t *sig,
-                          size_t sig_len,
-                          bool *valid_out);
 
 /**
  * Write the public key length for `suite`, in bytes, into `*out`.
@@ -1428,29 +1404,6 @@ int pqhs_sign_stateful(uint8_t suite,
                        size_t *sig_written);
 
 /**
- * Version-selected counterpart of [`pqhs_sign_stateful`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_sign_stateful`] apply.
- */
-int pqhs_sign_stateful_versioned(uint8_t version,
-                                 uint8_t suite,
-                                 const uint8_t *sk,
-                                 size_t sk_len,
-                                 const PqhsLeafJournal *journal,
-                                 const uint8_t *msg,
-                                 size_t msg_len,
-                                 const uint8_t *ctx,
-                                 size_t ctx_len,
-                                 uint8_t *sk_out,
-                                 size_t sk_out_len,
-                                 uint8_t *sig_out,
-                                 size_t sig_out_len,
-                                 size_t *sig_written);
-
-/**
  * Sign `msg` under `ctx` for `suite` without spending any leaf state, using
  * SHRINCS's stateless few-time path (specification section 21), and
  * spending one unit of the few-time stateless budget.
@@ -1497,27 +1450,6 @@ int pqhs_sign_stateless(uint8_t suite,
                         uint8_t *sig_out,
                         size_t sig_out_len,
                         size_t *sig_written);
-
-/**
- * Version-selected counterpart of [`pqhs_sign_stateless`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_sign_stateless`] apply.
- */
-int pqhs_sign_stateless_versioned(uint8_t version,
-                                  uint8_t suite,
-                                  const uint8_t *sk,
-                                  size_t sk_len,
-                                  const PqhsStatelessBudget *budget,
-                                  const uint8_t *msg,
-                                  size_t msg_len,
-                                  const uint8_t *ctx,
-                                  size_t ctx_len,
-                                  uint8_t *sig_out,
-                                  size_t sig_out_len,
-                                  size_t *sig_written);
 
 /**
  * Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
@@ -1567,26 +1499,6 @@ int pqhs_verify_stateful(uint8_t suite,
                          bool *valid_out);
 
 /**
- * Version-selected counterpart of [`pqhs_verify_stateful`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_verify_stateful`] apply.
- */
-int pqhs_verify_stateful_versioned(uint8_t version,
-                                   uint8_t suite,
-                                   const uint8_t *pk,
-                                   size_t pk_len,
-                                   const uint8_t *msg,
-                                   size_t msg_len,
-                                   const uint8_t *ctx,
-                                   size_t ctx_len,
-                                   const uint8_t *sig,
-                                   size_t sig_len,
-                                   bool *valid_out);
-
-/**
  * Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
  * only a signature produced by [`pqhs_sign_stateless`], against one whole
  * verify-form public key `pk`.
@@ -1614,26 +1526,6 @@ int pqhs_verify_stateless(uint8_t suite,
                           const uint8_t *sig,
                           size_t sig_len,
                           bool *valid_out);
-
-/**
- * Version-selected counterpart of [`pqhs_verify_stateless`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_verify_stateless`] apply.
- */
-int pqhs_verify_stateless_versioned(uint8_t version,
-                                    uint8_t suite,
-                                    const uint8_t *pk,
-                                    size_t pk_len,
-                                    const uint8_t *msg,
-                                    size_t msg_len,
-                                    const uint8_t *ctx,
-                                    size_t ctx_len,
-                                    const uint8_t *sig,
-                                    size_t sig_len,
-                                    bool *valid_out);
 
 /**
  * Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
@@ -1697,28 +1589,6 @@ int pqhs_verify_with_stored_public_key_stateful(uint8_t suite,
                                                 bool *valid_out);
 
 /**
- * Version-selected counterpart of [`pqhs_verify_with_stored_public_key_stateful`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_verify_with_stored_public_key_stateful`] apply.
- */
-int pqhs_verify_with_stored_public_key_stateful_versioned(uint8_t version,
-                                                          uint8_t suite,
-                                                          const uint8_t *stored_public_key,
-                                                          size_t stored_public_key_len,
-                                                          const uint8_t *pq_verify_key,
-                                                          size_t pq_verify_key_len,
-                                                          const uint8_t *msg,
-                                                          size_t msg_len,
-                                                          const uint8_t *ctx,
-                                                          size_t ctx_len,
-                                                          const uint8_t *sig,
-                                                          size_t sig_len,
-                                                          bool *valid_out);
-
-/**
  * Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
  * only a signature produced by [`pqhs_sign_stateless`], against a
  * signer-supplied verify key that must be the one `stored_public_key`
@@ -1749,28 +1619,6 @@ int pqhs_verify_with_stored_public_key_stateless(uint8_t suite,
                                                  const uint8_t *sig,
                                                  size_t sig_len,
                                                  bool *valid_out);
-
-/**
- * Version-selected counterpart of [`pqhs_verify_with_stored_public_key_stateless`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_verify_with_stored_public_key_stateless`] apply.
- */
-int pqhs_verify_with_stored_public_key_stateless_versioned(uint8_t version,
-                                                           uint8_t suite,
-                                                           const uint8_t *stored_public_key,
-                                                           size_t stored_public_key_len,
-                                                           const uint8_t *pq_verify_key,
-                                                           size_t pq_verify_key_len,
-                                                           const uint8_t *msg,
-                                                           size_t msg_len,
-                                                           const uint8_t *ctx,
-                                                           size_t ctx_len,
-                                                           const uint8_t *sig,
-                                                           size_t sig_len,
-                                                           bool *valid_out);
 
 /**
  * Import `sk` once and return an opaque handle through `out`.
@@ -1929,25 +1777,6 @@ int pqhs_stateful_key_sign(PqhsStatefulKey *key,
                            size_t *written);
 
 /**
- * Version-selected counterpart of [`pqhs_stateful_key_sign`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_stateful_key_sign`] apply.
- */
-int pqhs_stateful_key_sign_versioned(uint8_t version,
-                                     PqhsStatefulKey *key,
-                                     const PqhsLeafJournal *journal,
-                                     const uint8_t *msg,
-                                     size_t msg_len,
-                                     const uint8_t *ctx,
-                                     size_t ctx_len,
-                                     uint8_t *sig_out,
-                                     size_t sig_out_len,
-                                     size_t *written);
-
-/**
  * Sign `msg` under `ctx` with `key` without spending any leaf, using
  * SHRINCS's stateless few-time path (specification section 21), and
  * spending one unit of the few-time stateless budget.
@@ -1990,25 +1819,6 @@ int pqhs_stateful_key_sign_stateless(const PqhsStatefulKey *key,
                                      uint8_t *sig_out,
                                      size_t sig_out_len,
                                      size_t *written);
-
-/**
- * Version-selected counterpart of [`pqhs_stateful_key_sign_stateless`].
- * Pass `PQHS_SIGNATURE_V1` or `PQHS_SIGNATURE_V2` as selected by the protocol.
- * An unknown version returns `PQHS_ERR_INVALID_SIGNATURE_VERSION`.
- *
- * # Safety
- * The buffer, lifetime and aliasing requirements of [`pqhs_stateful_key_sign_stateless`] apply.
- */
-int pqhs_stateful_key_sign_stateless_versioned(uint8_t version,
-                                               const PqhsStatefulKey *key,
-                                               const PqhsStatelessBudget *budget,
-                                               const uint8_t *msg,
-                                               size_t msg_len,
-                                               const uint8_t *ctx,
-                                               size_t ctx_len,
-                                               uint8_t *sig_out,
-                                               size_t sig_out_len,
-                                               size_t *written);
 
 /**
  * Write the hybrid VRF proof length for `suite`, in bytes, into `*out`.
@@ -2066,24 +1876,6 @@ int pqhs_vrf_prove(uint8_t suite,
                    size_t *proof_written);
 
 /**
- * Version-selected counterpart of [`pqhs_vrf_prove`].
- * Pass `PQHS_VRF_V1` or `PQHS_VRF_V2`. Other values return `PQHS_ERR_INVALID_VRF_VERSION`.
- * On error, discard the proof buffer.
- *
- * # Safety
- * The pointer, lifetime and aliasing requirements of [`pqhs_vrf_prove`] apply.
- */
-int pqhs_vrf_prove_versioned(uint8_t version,
-                             uint8_t suite,
-                             const uint8_t *sk,
-                             size_t sk_len,
-                             const uint8_t *input,
-                             size_t input_len,
-                             uint8_t *proof_out,
-                             size_t proof_out_len,
-                             size_t *proof_written);
-
-/**
  * Evaluate the hybrid VRF for `suite` with a reproducible classical proof.
  * Writes the proof into `proof_out` and the number of bytes written into
  * `*proof_written`.
@@ -2107,24 +1899,6 @@ int pqhs_vrf_prove_deterministic(uint8_t suite,
                                  uint8_t *proof_out,
                                  size_t proof_out_len,
                                  size_t *proof_written);
-
-/**
- * Version-selected counterpart of [`pqhs_vrf_prove_deterministic`].
- * Pass `PQHS_VRF_V1` or `PQHS_VRF_V2`. Other values return `PQHS_ERR_INVALID_VRF_VERSION`.
- * On error, discard the proof buffer.
- *
- * # Safety
- * The pointer, lifetime and aliasing requirements of [`pqhs_vrf_prove_deterministic`] apply.
- */
-int pqhs_vrf_prove_deterministic_versioned(uint8_t version,
-                                           uint8_t suite,
-                                           const uint8_t *sk,
-                                           size_t sk_len,
-                                           const uint8_t *input,
-                                           size_t input_len,
-                                           uint8_t *proof_out,
-                                           size_t proof_out_len,
-                                           size_t *proof_written);
 
 /**
  * Verify a hybrid VRF `proof` over `input` for `suite`, against `pk`.
@@ -2176,24 +1950,6 @@ int pqhs_vrf_verify(uint8_t suite,
                     bool *valid_out);
 
 /**
- * Version-selected counterpart of [`pqhs_vrf_verify`].
- * Pass `PQHS_VRF_V1` or `PQHS_VRF_V2`. Other values return `PQHS_ERR_INVALID_VRF_VERSION`.
- * Writes false to a valid result pointer on error.
- *
- * # Safety
- * The pointer, lifetime and aliasing requirements of [`pqhs_vrf_verify`] apply.
- */
-int pqhs_vrf_verify_versioned(uint8_t version,
-                              uint8_t suite,
-                              const uint8_t *pk,
-                              size_t pk_len,
-                              const uint8_t *input,
-                              size_t input_len,
-                              const uint8_t *proof,
-                              size_t proof_len,
-                              bool *valid_out);
-
-/**
  * Derive `PQHS_VRF_OUTPUT_LEN` output bytes from a verified `proof`.
  *
  * This verifies the proof first, the same check [`pqhs_vrf_verify`] makes,
@@ -2243,36 +1999,16 @@ int pqhs_vrf_make_bytes(uint8_t suite,
                         size_t out_len);
 
 /**
- * Version-selected counterpart of [`pqhs_vrf_make_bytes`].
- * Pass `PQHS_VRF_V1` or `PQHS_VRF_V2`. Other values return `PQHS_ERR_INVALID_VRF_VERSION`.
- * Writes output bytes only after successful verification.
- *
- * # Safety
- * The pointer, lifetime and aliasing requirements of [`pqhs_vrf_make_bytes`] apply.
- */
-int pqhs_vrf_make_bytes_versioned(uint8_t version,
-                                  uint8_t suite,
-                                  const uint8_t *pk,
-                                  size_t pk_len,
-                                  const uint8_t *input,
-                                  size_t input_len,
-                                  const uint8_t *proof,
-                                  size_t proof_len,
-                                  const uint8_t *context,
-                                  size_t context_len,
-                                  uint8_t *out,
-                                  size_t out_len);
-
-/**
- * Derive a dedicated VRF key from `master` for `suite`, writing its public
+ * Derive a dedicated VRF key from `root` for `suite`, writing its public
  * key into `pk_out` and returning an opaque handle through `out`.
  *
- * `master` is a `PQHS_MASTER_SEED_LEN`-byte master seed, the same one
- * [`crate::pqhs_master_seed_from_mnemonic`] or
- * [`crate::pqhs_derive_hard_junction`] produces. `pk_out` must be exactly
+ * `root` is a `PQHS_ROOT_SEED_LEN`-byte hybrid root seed, such as one
+ * [`crate::pqhs_derive_hard_junction`] produces. Never pass a component seed
+ * from [`crate::pqhs_pq_seed`]: its holder could then derive the classical
+ * half of this key too. `pk_out` must be exactly
  * [`crate::pqhs_public_key_len`] bytes for `suite`.
  *
- * **This key is not the identity key.** Deriving it under the same master
+ * **This key is not the identity key.** Deriving it under the same root
  * seed as an ED-SH/SR-SH identity key produces a different key, disjoint from
  * the identity's rotation and recovery authority, by construction of the
  * derivation label. Do not adopt an identity key here: doing so would
@@ -2285,17 +2021,17 @@ int pqhs_vrf_make_bytes_versioned(uint8_t version,
  *
  * `PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE` for ED-ML-44 through SR-FN-512: they have no stateful
  * half and therefore no dedicated stateless VRF key.
- * `PQHS_ERR_BAD_LENGTH` if `master_len` is not `PQHS_MASTER_SEED_LEN`, or
+ * `PQHS_ERR_BAD_LENGTH` if `root_len` is not `PQHS_ROOT_SEED_LEN`, or
  * `pk_out_len` is not [`crate::pqhs_public_key_len`] for `suite`.
  * `PQHS_ERR_COMPONENT_FAILURE` if derivation fails.
- * `PQHS_ERR_NULL_POINTER` if `out` is null, or if `master` is null while
- * `master_len` is nonzero. `PQHS_ERR_INVALID_SUITE` if `suite` is not
+ * `PQHS_ERR_NULL_POINTER` if `out` is null, or if `root` is null while
+ * `root_len` is nonzero. `PQHS_ERR_INVALID_SUITE` if `suite` is not
  * `1..=6`.
  *
  * # Safety
  *
  * Every pointer parameter, if non-null, must be valid for the documented
- * access (reads for `master`, writes for `pk_out` and one `*mut
+ * access (reads for `root`, writes for `pk_out` and one `*mut
  * PqhsVrfKey` for `out`) for exactly its paired length in bytes, and must
  * not be aliased by another live pointer for the duration of this call. A
  * null pointer is only valid when its paired length is `0`; `out` has no
@@ -2303,8 +2039,8 @@ int pqhs_vrf_make_bytes_versioned(uint8_t version,
  * pointer.
  */
 int pqhs_vrf_key_derive(uint8_t suite,
-                        const uint8_t *master,
-                        size_t master_len,
+                        const uint8_t *root,
+                        size_t root_len,
                         uint8_t *pk_out,
                         size_t pk_out_len,
                         PqhsVrfKey **out);
@@ -2335,15 +2071,13 @@ void pqhs_vrf_key_free(PqhsVrfKey *key);
  * [`PqhsStatelessBudget`] for the durability contract the callbacks must
  * honour.
  *
- * On a nonzero return, discard `proof_out` and do not use `proof_written`.
- * A budget read failure can occur after the classical pre-output and proof
- * have been written. The post-quantum signer has not run and no complete
- * hybrid proof is returned.
+ * On a nonzero return, discard `proof_out`. It can hold the classical
+ * pre-output and proof with no post-quantum binding after them.
  *
  * # Errors
  *
  * `PQHS_ERR_STATELESS_BUDGET_EXHAUSTED` if this key's few-time budget is
- * spent; nothing was recorded and no complete hybrid proof was returned.
+ * spent; nothing was recorded and no proof was built.
  * `PQHS_ERR_BUDGET_STORE_FAILED` if `consumed` failed or `record` reported
  * the write did not become durable; nothing was recorded either.
  * `PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL` if `proof_out` is shorter than
@@ -2374,23 +2108,6 @@ int pqhs_vrf_prove_stateless(const PqhsVrfKey *key,
                              uint8_t *proof_out,
                              size_t proof_out_len,
                              size_t *proof_written);
-
-/**
- * Version-selected counterpart of [`pqhs_vrf_prove_stateless`].
- * Pass `PQHS_VRF_V1` or `PQHS_VRF_V2`. Other values return `PQHS_ERR_INVALID_VRF_VERSION`.
- * An unknown version returns before either budget callback runs. Discard the proof buffer on error.
- *
- * # Safety
- * The pointer, lifetime and aliasing requirements of [`pqhs_vrf_prove_stateless`] apply.
- */
-int pqhs_vrf_prove_stateless_versioned(uint8_t version,
-                                       const PqhsVrfKey *key,
-                                       const PqhsStatelessBudget *budget,
-                                       const uint8_t *input,
-                                       size_t input_len,
-                                       uint8_t *proof_out,
-                                       size_t proof_out_len,
-                                       size_t *proof_written);
 
 #ifdef __cplusplus
 }  // extern "C"

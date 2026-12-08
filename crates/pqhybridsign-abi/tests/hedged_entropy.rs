@@ -10,7 +10,7 @@ use pqhybridsign::{
     pq::{Falcon512, MlDsa44},
     vrf::ClassicalVrf,
 };
-use pqhybridsign_abi::{self as abi, AbiError, SignatureVersion, Suite, VrfVersion};
+use pqhybridsign_abi::{self as abi, AbiError, Suite};
 use rand_core::{CryptoRng, RngCore};
 
 struct TestEntropy {
@@ -70,22 +70,20 @@ fn hedged_signature_propagates_each_component_entropy_failure() {
     ] {
         let secret = secret_key(suite);
         let mut signature = vec![0; abi::signature_len(suite)];
-        for version in [SignatureVersion::V1, SignatureVersion::V2] {
-            for completed in 0..draws {
-                let mut rng = TestEntropy::new(completed);
-                assert_eq!(
-                    version.sign(
-                        suite,
-                        &secret,
-                        b"message",
-                        b"context",
-                        &mut rng,
-                        &mut signature
-                    ),
-                    Err(AbiError::ComponentFailure)
-                );
-                assert_eq!(rng.attempts, completed + 1);
-            }
+        for completed in 0..draws {
+            let mut rng = TestEntropy::new(completed);
+            assert_eq!(
+                abi::sign(
+                    suite,
+                    &secret,
+                    b"message",
+                    b"context",
+                    &mut rng,
+                    &mut signature
+                ),
+                Err(AbiError::ComponentFailure)
+            );
+            assert_eq!(rng.attempts, completed + 1);
         }
     }
 }
@@ -95,16 +93,14 @@ fn hedged_vrf_reads_entropy_only_for_the_sr25519_proof() {
     for suite in [Suite::EdFn512, Suite::SrFn512] {
         let secret = secret_key(suite);
         let mut proof = vec![0; abi::vrf_proof_len(suite).unwrap()];
-        for version in [VrfVersion::V1, VrfVersion::V2] {
-            let mut rng = TestEntropy::new(0);
-            let result = version.prove(suite, &secret, b"input", &mut rng, &mut proof);
-            if suite == Suite::EdFn512 {
-                assert!(result.unwrap() > 0);
-                assert_eq!(rng.attempts, 0);
-            } else {
-                assert_eq!(result, Err(AbiError::ComponentFailure));
-                assert_eq!(rng.attempts, 1);
-            }
+        let mut rng = TestEntropy::new(0);
+        let result = abi::vrf_prove(suite, &secret, b"input", &mut rng, &mut proof);
+        if suite == Suite::EdFn512 {
+            assert!(result.unwrap() > 0);
+            assert_eq!(rng.attempts, 0);
+        } else {
+            assert_eq!(result, Err(AbiError::ComponentFailure));
+            assert_eq!(rng.attempts, 1);
         }
     }
 }
