@@ -763,8 +763,7 @@ mod tests {
         }
     }
 
-    // The published lattice VRF vectors. This crate has no profile feature,
-    // so it cannot choose the SHRINCS directory that holds H5 and H6.
+    // The published lattice VRF vectors, which no SHRINCS profile changes.
     const LATTICE_VECTORS: [(Suite, &str, &str); 4] = [
         (
             Suite::EdMl44,
@@ -803,26 +802,59 @@ mod tests {
             .collect()
     }
 
+    // The published H5 and H6 vectors, one pair per SHRINCS profile. This
+    // crate has no profile feature, so it embeds every pair, and
+    // `profile_name()` names the pair that this build can verify.
+    const SHRINCS_VECTORS: [(&str, &str, &str); 4] = [
+        (
+            "shrincs-256s",
+            include_str!("../../pqhybridsign/tests/vectors/vrf/shrincs-256s/h5.json"),
+            include_str!("../../pqhybridsign/tests/vectors/vrf/shrincs-256s/h6.json"),
+        ),
+        (
+            "shrincs-256s-sha2",
+            include_str!("../../pqhybridsign/tests/vectors/vrf/shrincs-256s-sha2/h5.json"),
+            include_str!("../../pqhybridsign/tests/vectors/vrf/shrincs-256s-sha2/h6.json"),
+        ),
+        (
+            "shrincs-128s-q18",
+            include_str!("../../pqhybridsign/tests/vectors/vrf/shrincs-128s-q18/h5.json"),
+            include_str!("../../pqhybridsign/tests/vectors/vrf/shrincs-128s-q18/h6.json"),
+        ),
+        (
+            "shrincs-128s-q20",
+            include_str!("../../pqhybridsign/tests/vectors/vrf/shrincs-128s-q20/h5.json"),
+            include_str!("../../pqhybridsign/tests/vectors/vrf/shrincs-128s-q20/h6.json"),
+        ),
+    ];
+
+    /// Verify the published proof of `json` as `suite`, and require the
+    /// published output. Returns the public key, the input and the proof.
+    fn verify_published(suite: Suite, name: &str, json: &str) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        assert!(json.contains(&format!("\"suite\": \"{name}\"")), "{name}");
+        let pk = vector_field(json, "public_key_hex");
+        let input = vector_field(json, "input_hex");
+        let proof = vector_field(json, "proof_hex");
+        let context = vector_field(json, "output_context_hex");
+
+        assert!(vrf_verify(suite, &pk, &input, &proof), "{name} proof");
+        let mut output = [0u8; VRF_OUTPUT_LEN];
+        vrf_make_bytes(suite, &pk, &input, &proof, &context, &mut output).unwrap();
+        assert_eq!(
+            output[..],
+            vector_field(json, "output_hex"),
+            "{name} output"
+        );
+        (pk, input, proof)
+    }
+
     // A suite routed to another suite's code can still prove and verify
     // through this module alone. It cannot reproduce the published key, proof
     // and output of its own suite.
     #[test]
     fn every_lattice_suite_reproduces_its_published_vector() {
         for (suite, name, json) in LATTICE_VECTORS {
-            assert!(json.contains(&format!("\"suite\": \"{name}\"")), "{name}");
-            let pk = vector_field(json, "public_key_hex");
-            let input = vector_field(json, "input_hex");
-            let proof = vector_field(json, "proof_hex");
-            let context = vector_field(json, "output_context_hex");
-
-            assert!(vrf_verify(suite, &pk, &input, &proof), "{name} proof");
-            let mut output = [0u8; VRF_OUTPUT_LEN];
-            vrf_make_bytes(suite, &pk, &input, &proof, &context, &mut output).unwrap();
-            assert_eq!(
-                output[..],
-                vector_field(json, "output_hex"),
-                "{name} output"
-            );
+            let (pk, input, proof) = verify_published(suite, name, json);
 
             let seed = vector_field(json, "root_seed_hex");
             let mut sk = vec![0u8; secret_key_len(suite)];
@@ -832,6 +864,29 @@ mod tests {
             let mut fresh = vec![0u8; vrf_proof_len(suite).unwrap()];
             let n = vrf_prove_deterministic(suite, &sk, &input, &mut fresh).unwrap();
             assert_eq!(fresh[..n], proof, "{name} deterministic proof");
+        }
+    }
+
+    // The same routing check for the two SHRINCS suites. Their proofs are
+    // randomized and their keys are slow to derive, so this verifies the
+    // published proof and output and derives nothing. The two classical
+    // proofs differ in length, so neither suite's code accepts the other's
+    // vector.
+    #[test]
+    fn every_shrincs_suite_verifies_its_published_vector() {
+        let profile = crate::profile_name();
+        let (_, h5, h6) = SHRINCS_VECTORS
+            .into_iter()
+            .find(|(name, _, _)| *name == profile)
+            .unwrap();
+        for (suite, name, json) in [(Suite::EdSh, "ED-SH", h5), (Suite::SrSh, "SR-SH", h6)] {
+            assert!(
+                json.contains(&format!("\"profile_name\": \"{profile}\"")),
+                "{name}"
+            );
+            let (pk, _, proof) = verify_published(suite, name, json);
+            assert_eq!(pk.len(), public_key_len(suite), "{name} public key");
+            assert_eq!(proof.len(), vrf_proof_len(suite).unwrap(), "{name} proof");
         }
     }
 
