@@ -357,7 +357,10 @@ fn a_payload_naming_a_different_current_key_is_refused() {
         "the signer must refuse a payload whose current_commitment is not its key's"
     );
     assert_eq!(budget.total(), 0, "a refused rotation charges nothing");
-    assert!(sig.iter().all(|&byte| byte == 0x55));
+    assert!(
+        sig.iter().all(|&byte| byte == 0),
+        "a refused rotation leaves a zeroed buffer"
+    );
 
     assert!(
         rotation::verify_rotation::<EdSh>(&f.pk, CTX, &f.payload_wrong_key, &f.honest_sig)

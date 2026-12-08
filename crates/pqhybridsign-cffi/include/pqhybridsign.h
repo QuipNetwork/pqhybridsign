@@ -72,6 +72,12 @@
  * likewise always an error code and never a dereference; a null pointer
  * paired with a length of 0 is read as an empty buffer, not an error.
  *
+ * pqhs_sign, pqhs_sign_deterministic, pqhs_vrf_prove,
+ * pqhs_vrf_prove_deterministic and pqhs_vrf_prove_stateless zero their
+ * whole output buffer when signing or proving fails, so a failed call
+ * leaves no usable data in it. A call rejected before that work starts
+ * leaves the buffer unchanged.
+ *
  * No two pointer arguments to one call may refer to overlapping memory.
  * pqhs_sign_stateful detects and refuses the one overlap a C integrator is
  * most likely to write by accident, `sk_out == sk`; every other pair is the
@@ -1042,8 +1048,9 @@ int pqhs_derive_hard_junction_path(const uint8_t *parent,
  * Hedged (randomized) signing for `suite`. Writes the signature into
  * `sig_out` and the number of bytes written into `*sig_written`.
  *
- * On a nonzero return, discard `sig_out`. It can hold the classical
- * signature with no post-quantum signature after it.
+ * On a nonzero return, `sig_out` holds no usable data. An error from
+ * signing zeroes the whole buffer. A call rejected before signing starts
+ * leaves it unchanged.
  *
  * # Errors
  *
@@ -1861,8 +1868,9 @@ int pqhs_vrf_proof_len(uint8_t suite, size_t *out);
  * [`crate::pqhs_sign`] refuses them: a call that looks free and is not is
  * the worst failure mode this crate could offer.
  *
- * On a nonzero return, discard `proof_out`. It can hold the classical
- * pre-output and proof with no post-quantum binding after them.
+ * On a nonzero return, `proof_out` holds no usable data. An error from
+ * proving zeroes the whole buffer. A call rejected before proving starts
+ * leaves it unchanged.
  *
  * # Errors
  *
@@ -2090,8 +2098,9 @@ void pqhs_vrf_key_free(PqhsVrfKey *key);
  * [`PqhsStatelessBudget`] for the durability contract the callbacks must
  * honour.
  *
- * On a nonzero return, discard `proof_out`. It can hold the classical
- * pre-output and proof with no post-quantum binding after them.
+ * On a nonzero return, `proof_out` holds no usable data. An error from
+ * proving zeroes the whole buffer. A call rejected before proving starts
+ * leaves it unchanged.
  *
  * # Errors
  *

@@ -135,7 +135,7 @@
 //! SHRINCS signature was released, which is the property that matters there.
 
 use crate::component::{ClassicalScheme, PqScheme};
-use crate::composite::SigningKey;
+use crate::composite::{clear_on_error, SigningKey};
 use crate::encoding_delta;
 use crate::error::{Error, Result};
 use crate::message::{public_key_commitment, KEY_COMMITMENT_LEN};
@@ -471,7 +471,8 @@ where
 /// [`proof_len`], [`Error::ComponentFailure`] if either component rejects
 /// its key, [`Error::EntropyFailure`] if `rng` reports an error. An entropy
 /// failure is transient and spends nothing, so the same call is safe to
-/// retry. Discard `proof_out` on any error.
+/// retry. On any error, all of `proof_out` is zeroed, so it holds no usable
+/// data.
 pub fn sign<S: Suite>(
     key: &SigningKey<'_, S>,
     input: &[u8],
@@ -481,31 +482,34 @@ pub fn sign<S: Suite>(
 where
     S::Classical: ClassicalVrf,
 {
-    let input = &bound_input(S::LABEL, key.commitment(), input);
-    let binding_len = <S::Pq as PqScheme>::SIGNATURE_LEN;
-    let (sk_classical, sk_pq) = split_sk(
-        key.secret(),
-        S::SECRET_KEY_LEN,
-        <S::Classical as ClassicalScheme>::SECRET_KEY_LEN,
-    )?;
-    let (pre_output, classical, binding) = split_proof_out::<S::Classical>(proof_out, binding_len)?;
+    clear_on_error(proof_out, |proof_out| {
+        let input = &bound_input(S::LABEL, key.commitment(), input);
+        let binding_len = <S::Pq as PqScheme>::SIGNATURE_LEN;
+        let (sk_classical, sk_pq) = split_sk(
+            key.secret(),
+            S::SECRET_KEY_LEN,
+            <S::Classical as ClassicalScheme>::SECRET_KEY_LEN,
+        )?;
+        let (pre_output, classical, binding) =
+            split_proof_out::<S::Classical>(proof_out, binding_len)?;
 
-    <S::Classical as ClassicalVrf>::vrf_evaluate(
-        sk_classical,
-        VRF_DOMAIN,
-        input,
-        rng,
-        pre_output,
-        classical,
-    )?;
-    let message = binding_message(VRF_DOMAIN, input, pre_output);
-    // The binding is signed deterministically so a re-evaluation reproduces
-    // the whole proof byte for byte. This is not what makes the construction
-    // non-grindable; the exclusion of `binding` from `make_bytes` is. The
-    // nonce is empty because the deterministic seed each component derives is
-    // already keyed to its own secret key and to this message.
-    <S::Pq as PqScheme>::sign_deterministic(sk_pq, &message, &[], binding)?;
-    Ok(header_len::<S::Classical>() + binding_len)
+        <S::Classical as ClassicalVrf>::vrf_evaluate(
+            sk_classical,
+            VRF_DOMAIN,
+            input,
+            rng,
+            pre_output,
+            classical,
+        )?;
+        let message = binding_message(VRF_DOMAIN, input, pre_output);
+        // The binding is signed deterministically so a re-evaluation reproduces
+        // the whole proof byte for byte. This is not what makes the construction
+        // non-grindable; the exclusion of `binding` from `make_bytes` is. The
+        // nonce is empty because the deterministic seed each component derives is
+        // already keyed to its own secret key and to this message.
+        <S::Pq as PqScheme>::sign_deterministic(sk_pq, &message, &[], binding)?;
+        Ok(header_len::<S::Classical>() + binding_len)
+    })
 }
 
 /// Evaluate the hybrid VRF with a reproducible classical proof.
@@ -521,25 +525,28 @@ pub fn sign_deterministic<S: Suite>(
 where
     S::Classical: ClassicalVrf,
 {
-    let input = &bound_input(S::LABEL, key.commitment(), input);
-    let binding_len = <S::Pq as PqScheme>::SIGNATURE_LEN;
-    let (sk_classical, sk_pq) = split_sk(
-        key.secret(),
-        S::SECRET_KEY_LEN,
-        <S::Classical as ClassicalScheme>::SECRET_KEY_LEN,
-    )?;
-    let (pre_output, classical, binding) = split_proof_out::<S::Classical>(proof_out, binding_len)?;
+    clear_on_error(proof_out, |proof_out| {
+        let input = &bound_input(S::LABEL, key.commitment(), input);
+        let binding_len = <S::Pq as PqScheme>::SIGNATURE_LEN;
+        let (sk_classical, sk_pq) = split_sk(
+            key.secret(),
+            S::SECRET_KEY_LEN,
+            <S::Classical as ClassicalScheme>::SECRET_KEY_LEN,
+        )?;
+        let (pre_output, classical, binding) =
+            split_proof_out::<S::Classical>(proof_out, binding_len)?;
 
-    <S::Classical as ClassicalVrf>::vrf_evaluate_deterministic(
-        sk_classical,
-        VRF_DOMAIN,
-        input,
-        pre_output,
-        classical,
-    )?;
-    let message = binding_message(VRF_DOMAIN, input, pre_output);
-    <S::Pq as PqScheme>::sign_deterministic(sk_pq, &message, &[], binding)?;
-    Ok(header_len::<S::Classical>() + binding_len)
+        <S::Classical as ClassicalVrf>::vrf_evaluate_deterministic(
+            sk_classical,
+            VRF_DOMAIN,
+            input,
+            pre_output,
+            classical,
+        )?;
+        let message = binding_message(VRF_DOMAIN, input, pre_output);
+        <S::Pq as PqScheme>::sign_deterministic(sk_pq, &message, &[], binding)?;
+        Ok(header_len::<S::Classical>() + binding_len)
+    })
 }
 
 /// Verify a hybrid VRF proof. Both halves must accept.
@@ -656,23 +663,25 @@ pub fn sign_delta<S: DeltaSuite>(
 where
     S::Classical: ClassicalVrf,
 {
-    let input = &bound_input(S::LABEL, key.commitment(), input);
-    let (sk_classical, sk_pq) = split_sk(
-        key.secret(),
-        S::SECRET_KEY_LEN,
-        <S::Classical as ClassicalScheme>::SECRET_KEY_LEN,
-    )?;
-    let slots = split_proof_out_delta::<S>(proof_out)?;
+    clear_on_error(proof_out, |proof_out| {
+        let input = &bound_input(S::LABEL, key.commitment(), input);
+        let (sk_classical, sk_pq) = split_sk(
+            key.secret(),
+            S::SECRET_KEY_LEN,
+            <S::Classical as ClassicalScheme>::SECRET_KEY_LEN,
+        )?;
+        let slots = split_proof_out_delta::<S>(proof_out)?;
 
-    <S::Classical as ClassicalVrf>::vrf_evaluate(
-        sk_classical,
-        VRF_DOMAIN,
-        input,
-        rng,
-        slots.pre_output,
-        slots.classical,
-    )?;
-    delta_bind::<S>(sk_pq, input, slots.pre_output, slots.delta, slots.binding)
+        <S::Classical as ClassicalVrf>::vrf_evaluate(
+            sk_classical,
+            VRF_DOMAIN,
+            input,
+            rng,
+            slots.pre_output,
+            slots.classical,
+        )?;
+        delta_bind::<S>(sk_pq, input, slots.pre_output, slots.delta, slots.binding)
+    })
 }
 
 /// Evaluate the hybrid VRF under a delta-length suite with a reproducible
@@ -689,22 +698,24 @@ pub fn sign_delta_deterministic<S: DeltaSuite>(
 where
     S::Classical: ClassicalVrf,
 {
-    let input = &bound_input(S::LABEL, key.commitment(), input);
-    let (sk_classical, sk_pq) = split_sk(
-        key.secret(),
-        S::SECRET_KEY_LEN,
-        <S::Classical as ClassicalScheme>::SECRET_KEY_LEN,
-    )?;
-    let slots = split_proof_out_delta::<S>(proof_out)?;
+    clear_on_error(proof_out, |proof_out| {
+        let input = &bound_input(S::LABEL, key.commitment(), input);
+        let (sk_classical, sk_pq) = split_sk(
+            key.secret(),
+            S::SECRET_KEY_LEN,
+            <S::Classical as ClassicalScheme>::SECRET_KEY_LEN,
+        )?;
+        let slots = split_proof_out_delta::<S>(proof_out)?;
 
-    <S::Classical as ClassicalVrf>::vrf_evaluate_deterministic(
-        sk_classical,
-        VRF_DOMAIN,
-        input,
-        slots.pre_output,
-        slots.classical,
-    )?;
-    delta_bind::<S>(sk_pq, input, slots.pre_output, slots.delta, slots.binding)
+        <S::Classical as ClassicalVrf>::vrf_evaluate_deterministic(
+            sk_classical,
+            VRF_DOMAIN,
+            input,
+            slots.pre_output,
+            slots.classical,
+        )?;
+        delta_bind::<S>(sk_pq, input, slots.pre_output, slots.delta, slots.binding)
+    })
 }
 
 /// The four slots a delta-length proof buffer carves into.
@@ -885,8 +896,8 @@ where
 #[cfg(feature = "alloc")]
 mod stateless {
     use super::{
-        binding_message, bound_input_for_key, check_len, derive_output, header_len, split_proof,
-        split_proof_out, ClassicalVrf, Error, Result, VRF_DOMAIN,
+        binding_message, bound_input_for_key, check_len, clear_on_error, derive_output, header_len,
+        split_proof, split_proof_out, ClassicalVrf, Error, Result, VRF_DOMAIN,
     };
     use crate::budget::{spend_stateless_budget, StatelessBudgetStore};
     use crate::component::{ClassicalScheme, PqStatefulScheme};
@@ -1039,7 +1050,8 @@ mod stateless {
     /// [`Error::EntropyFailure`] if `rng` reports an error. That failure is
     /// transient and spends no budget unit, because the classical VRF reads
     /// `rng` before the charge, so the same call is safe to retry.
-    /// Discard `proof_out` on any error.
+    /// On any error, all of `proof_out` is zeroed, so it holds no usable
+    /// data.
     pub fn sign_stateless<S: StatefulSuite>(
         sk: &DedicatedVrfKey<S>,
         budget: &mut impl StatelessBudgetStore,
@@ -1050,41 +1062,47 @@ mod stateless {
     where
         S::Classical: ClassicalVrf,
     {
-        let public = sk.0.validated_public_key()?;
-        let input = &bound_input_for_key(S::LABEL, public.as_ref(), input);
-        let binding_len = <S::Pq as PqStatefulScheme>::STATELESS_SIG_LEN;
-        let (pre_output, classical, binding) =
-            split_proof_out::<S::Classical>(proof_out, binding_len)?;
+        clear_on_error(proof_out, |proof_out| {
+            let public = sk.0.validated_public_key()?;
+            let input = &bound_input_for_key(S::LABEL, public.as_ref(), input);
+            let binding_len = <S::Pq as PqStatefulScheme>::STATELESS_SIG_LEN;
+            let (pre_output, classical, binding) =
+                split_proof_out::<S::Classical>(proof_out, binding_len)?;
 
-        <S::Classical as ClassicalVrf>::vrf_evaluate(
-            sk.0.classical_bytes(),
-            VRF_DOMAIN,
-            input,
-            rng,
-            pre_output,
-            classical,
-        )?;
-        let message = binding_message(VRF_DOMAIN, input, pre_output);
-        if !<S::Pq as PqStatefulScheme>::precheck(&message) {
-            return Err(Error::ComponentFailure);
-        }
+            <S::Classical as ClassicalVrf>::vrf_evaluate(
+                sk.0.classical_bytes(),
+                VRF_DOMAIN,
+                input,
+                rng,
+                pre_output,
+                classical,
+            )?;
+            let message = binding_message(VRF_DOMAIN, input, pre_output);
+            if !<S::Pq as PqStatefulScheme>::precheck(&message) {
+                return Err(Error::ComponentFailure);
+            }
 
-        let material = <S::Pq as PqStatefulScheme>::stateless_key_material(sk.0.pq_verify_key())?;
-        spend_stateless_budget(
-            budget,
-            material,
-            <S::Pq as PqStatefulScheme>::STATELESS_BUDGET,
-        )?;
+            let material =
+                <S::Pq as PqStatefulScheme>::stateless_key_material(sk.0.pq_verify_key())?;
+            spend_stateless_budget(
+                budget,
+                material,
+                <S::Pq as PqStatefulScheme>::STATELESS_BUDGET,
+            )?;
 
-        let written =
-            <S::Pq as PqStatefulScheme>::sign_stateless(sk.0.pq_secret_key(), &message, binding)?;
-        if written != binding_len {
-            return Err(Error::BadLength {
-                expected: binding_len,
-                actual: written,
-            });
-        }
-        Ok(header_len::<S::Classical>() + binding_len)
+            let written = <S::Pq as PqStatefulScheme>::sign_stateless(
+                sk.0.pq_secret_key(),
+                &message,
+                binding,
+            )?;
+            if written != binding_len {
+                return Err(Error::BadLength {
+                    expected: binding_len,
+                    actual: written,
+                });
+            }
+            Ok(header_len::<S::Classical>() + binding_len)
+        })
     }
 
     /// Verify a hybrid VRF proof under a stateful suite.
@@ -2244,7 +2262,8 @@ mod stateful_tests {
     }
 
     /// `sign_stateless` checks the key for itself and does not rely on
-    /// import, and it does so before it writes or charges anything.
+    /// import, and it does so before it charges anything. The refused call
+    /// leaves a zeroed buffer.
     #[test]
     fn a_key_whose_cached_verify_key_is_not_its_own_is_refused_before_any_spend() {
         let (mut sk, _) = keygen::<SrSh>(&[21u8; 32], 8).expect("keygen");
@@ -2260,7 +2279,7 @@ mod stateful_tests {
             Err(Error::ComponentFailure)
         );
         assert_eq!(budget.total(), 0);
-        assert!(proof.iter().all(|byte| *byte == 0x55));
+        assert!(proof.iter().all(|byte| *byte == 0));
     }
 
     /// The uniqueness check for SrSh. A stateless SHRINCS signature is not

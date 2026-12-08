@@ -247,8 +247,7 @@ pub fn signing_key_from_secret<'a, S: Suite>(
 /// [`Error::EntropyFailure`] if `rng` reports an error. That failure is
 /// transient and spends nothing, so the same call is safe to retry.
 ///
-/// Discard `sig_out` on any error. The classical component signs first, so
-/// its signature can already be in the buffer.
+/// On any error, all of `sig_out` is zeroed, so it holds no usable data.
 pub fn sign<S: Suite>(
     key: &SigningKey<'_, S>,
     msg: &[u8],
@@ -256,12 +255,15 @@ pub fn sign<S: Suite>(
     rng: &mut impl rand_core::CryptoRngCore,
     sig_out: &mut [u8],
 ) -> Result<()> {
-    with_m_prime::<()>(S::LABEL, &key.commitment, msg, ctx, |m| {
-        let (sk_halves, sig_halves) = split::<S>(key.secret, sig_out)?;
-        // The label is the classical component's signing context. Dropping
-        // it would leave sr25519 signatures unbound to the suite.
-        <S::Classical as ClassicalScheme>::sign(sk_halves.0, m, S::LABEL, rng, sig_halves.0)?;
-        <S::Pq as PqScheme>::sign(sk_halves.1, m, rng, sig_halves.1)
+    clear_on_error(sig_out, |sig_out| {
+        with_m_prime::<()>(S::LABEL, &key.commitment, msg, ctx, |m| {
+            let (sk_halves, sig_halves) = split::<S>(key.secret, sig_out)?;
+            // The label is the classical component's signing context.
+            // Dropping it would leave sr25519 signatures unbound to the
+            // suite.
+            <S::Classical as ClassicalScheme>::sign(sk_halves.0, m, S::LABEL, rng, sig_halves.0)?;
+            <S::Pq as PqScheme>::sign(sk_halves.1, m, rng, sig_halves.1)
+        })
     })
 }
 
@@ -290,7 +292,8 @@ pub fn sign<S: Suite>(
 /// bytes, [`Error::OutputBufferTooSmall`] otherwise, a larger buffer
 /// accepted with only the first `SIGNATURE_LEN` bytes written. So does its
 /// 255-byte context ceiling: [`Error::ContextTooLong`] above that, because
-/// `M'` carries the context length in a single byte.
+/// `M'` carries the context length in a single byte. On any error, all of
+/// `sig_out` is zeroed, as for [`sign`].
 pub fn sign_deterministic<S: Suite>(
     key: &SigningKey<'_, S>,
     msg: &[u8],
@@ -298,16 +301,18 @@ pub fn sign_deterministic<S: Suite>(
     nonce: &[u8],
     sig_out: &mut [u8],
 ) -> Result<()> {
-    with_m_prime::<()>(S::LABEL, &key.commitment, msg, ctx, |m| {
-        let (sk_halves, sig_halves) = split::<S>(key.secret, sig_out)?;
-        <S::Classical as ClassicalScheme>::sign_deterministic(
-            sk_halves.0,
-            m,
-            nonce,
-            S::LABEL,
-            sig_halves.0,
-        )?;
-        <S::Pq as PqScheme>::sign_deterministic(sk_halves.1, m, nonce, sig_halves.1)
+    clear_on_error(sig_out, |sig_out| {
+        with_m_prime::<()>(S::LABEL, &key.commitment, msg, ctx, |m| {
+            let (sk_halves, sig_halves) = split::<S>(key.secret, sig_out)?;
+            <S::Classical as ClassicalScheme>::sign_deterministic(
+                sk_halves.0,
+                m,
+                nonce,
+                S::LABEL,
+                sig_halves.0,
+            )?;
+            <S::Pq as PqScheme>::sign_deterministic(sk_halves.1, m, nonce, sig_halves.1)
+        })
     })
 }
 
@@ -392,6 +397,25 @@ pub(crate) fn at_least(buf: &[u8], needed: usize) -> Result<()> {
             actual: buf.len(),
         })
     }
+}
+
+/// Run `write` on `out`, and zero all of `out` if it fails.
+///
+/// Every function that writes a hybrid signature or proof into a caller's
+/// buffer goes through this. The components write in turn, so without it a
+/// failure in a later component leaves the output of an earlier one behind.
+/// In a reused buffer that output sits next to the rest of the previous
+/// signature, and the two can verify together. The buffer holds public data,
+/// so a plain fill is enough.
+pub(crate) fn clear_on_error<T>(
+    out: &mut [u8],
+    write: impl FnOnce(&mut [u8]) -> Result<T>,
+) -> Result<T> {
+    let result = write(out);
+    if result.is_err() {
+        out.fill(0);
+    }
+    result
 }
 
 /// Build `M' = Prefix || Label || C || len(ctx) || ctx || M` for `label` and

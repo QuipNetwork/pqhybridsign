@@ -124,7 +124,11 @@ where
 /// secret-key length. [`AbiError::ComponentFailure`] if either component
 /// rejects its key. [`AbiError::EntropyFailure`] if `rng` reports an error.
 /// That failure is transient and spends nothing, so the same call is safe
-/// to retry. Discard `proof_out` on any error.
+/// to retry.
+///
+/// On error, `proof_out` holds no usable data. An error from proving zeroes
+/// the whole buffer. A suite or `sk` rejected before proving starts leaves
+/// it unchanged.
 pub fn vrf_prove(
     suite: Suite,
     sk: &[u8],
@@ -474,7 +478,7 @@ fn write_exact(out: &mut [u8], src: &[u8]) -> Result<(), AbiError> {
 /// [`AbiError::ComponentFailure`] if a component rejects its key.
 /// [`AbiError::EntropyFailure`] if `rng` reports an error. That failure is
 /// transient and spends no budget unit, so the same call is safe to retry.
-/// Discard `proof_out` on any error.
+/// On any error, all of `proof_out` is zeroed, so it holds no usable data.
 pub fn vrf_prove_stateless(
     key: &VrfStatelessKey,
     budget: &mut impl StatelessBudgetStore,

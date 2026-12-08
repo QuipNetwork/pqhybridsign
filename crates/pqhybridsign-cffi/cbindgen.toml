@@ -74,6 +74,12 @@ header = """/* SPDX-License-Identifier: AGPL-3.0-or-later
  * likewise always an error code and never a dereference; a null pointer
  * paired with a length of 0 is read as an empty buffer, not an error.
  *
+ * pqhs_sign, pqhs_sign_deterministic, pqhs_vrf_prove,
+ * pqhs_vrf_prove_deterministic and pqhs_vrf_prove_stateless zero their
+ * whole output buffer when signing or proving fails, so a failed call
+ * leaves no usable data in it. A call rejected before that work starts
+ * leaves the buffer unchanged.
+ *
  * No two pointer arguments to one call may refer to overlapping memory.
  * pqhs_sign_stateful detects and refuses the one overlap a C integrator is
  * most likely to write by accident, `sk_out == sk`; every other pair is the

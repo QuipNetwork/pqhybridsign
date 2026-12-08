@@ -106,8 +106,11 @@ pub(crate) fn delta_key<S: DeltaSuite>(sk: &[u8]) -> Result<SigningKey<'_, S>, A
 }
 
 /// Hedged signing for `suite`. Returns the number of bytes written into
-/// `sig_out`. Discard the entire buffer on error, including when the RNG
-/// reports a failure after an earlier component has signed.
+/// `sig_out`.
+///
+/// On error, `sig_out` holds no usable data. An error from signing zeroes
+/// the whole buffer. A suite or `sk` rejected before signing starts leaves
+/// it unchanged.
 ///
 /// # Errors
 ///

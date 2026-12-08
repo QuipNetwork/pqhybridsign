@@ -39,6 +39,8 @@ use crate::{
 #[cfg(feature = "alloc")]
 use crate::budget::{sign_rotation_after_charge, StatelessBudgetStore};
 #[cfg(feature = "alloc")]
+use crate::composite::clear_on_error;
+#[cfg(feature = "alloc")]
 use crate::{
     component::{ClassicalScheme, PqStatefulScheme},
     encoding_path, stateful_composite,
@@ -392,6 +394,8 @@ fn write_classical_half<S: StatefulSuite>(
 /// [`Error::BudgetStoreFailed`] if the charge could not be made durable;
 /// nothing is charged either. Any error either component reports while
 /// signing, in which case the unit is already spent.
+///
+/// On any error, all of `sig_out` is zeroed, so it holds no usable data.
 #[cfg(feature = "alloc")]
 pub fn sign_rotation<S: StatefulSuite>(
     sk: &stateful_composite::SecretKey<S>,
@@ -403,63 +407,65 @@ pub fn sign_rotation<S: StatefulSuite>(
 where
     S::Pq: stateful_composite::CommittedVerifyKey,
 {
-    let stateless_len = <S::Pq as PqStatefulScheme>::STATELESS_SIG_LEN;
-    let needed = encoding_path::CLASSICAL_SIG_LEN + stateless_len;
-    if sig_out.len() < needed {
-        return Err(Error::OutputBufferTooSmall {
-            needed,
-            actual: sig_out.len(),
-        });
-    }
+    clear_on_error(sig_out, |sig_out| {
+        let stateless_len = <S::Pq as PqStatefulScheme>::STATELESS_SIG_LEN;
+        let needed = encoding_path::CLASSICAL_SIG_LEN + stateless_len;
+        if sig_out.len() < needed {
+            return Err(Error::OutputBufferTooSmall {
+                needed,
+                actual: sig_out.len(),
+            });
+        }
 
-    let public = sk.validated_public_key()?;
-    <S::Pq as stateful_composite::CommittedVerifyKey>::verify_committed_key(
-        &payload.current_commitment,
-        public.pq_verify_key(),
-    )?;
-    // The verifier refuses a successor key that fails admission, so an
-    // authorization that names one could never be installed.
-    if !<S::Classical as ClassicalScheme>::public_key_is_valid(&payload.next_classical_pk) {
-        return Err(Error::ComponentFailure);
-    }
-    let m_prime_rotation = m_prime_rotation::<S>(public.as_ref(), payload, ctx)?;
+        let public = sk.validated_public_key()?;
+        <S::Pq as stateful_composite::CommittedVerifyKey>::verify_committed_key(
+            &payload.current_commitment,
+            public.pq_verify_key(),
+        )?;
+        // The verifier refuses a successor key that fails admission, so an
+        // authorization that names one could never be installed.
+        if !<S::Classical as ClassicalScheme>::public_key_is_valid(&payload.next_classical_pk) {
+            return Err(Error::ComponentFailure);
+        }
+        let m_prime_rotation = m_prime_rotation::<S>(public.as_ref(), payload, ctx)?;
 
-    // Everything that can fail without costing a unit of budget has now
-    // run. `sign_rotation_after_charge` will not call the closure below
-    // until the charge against the pre-rotation material is durable, and
-    // the `RotationBudgetCharged` token it hands over is the proof of
-    // that -- there is no path into the signing work without one.
-    let pre_rotation_material =
-        <S::Pq as PqStatefulScheme>::stateless_key_material(sk.pq_verify_key())?;
-    sign_rotation_after_charge(
-        budget,
-        pre_rotation_material,
-        <S::Pq as PqStatefulScheme>::STATELESS_BUDGET,
-        |_charged| {
-            write_classical_half::<S>(
-                sk,
-                ctx,
-                &m_prime_rotation,
-                &mut sig_out[..encoding_path::CLASSICAL_SIG_LEN],
-            )?;
+        // Everything that can fail without costing a unit of budget has now
+        // run. `sign_rotation_after_charge` will not call the closure below
+        // until the charge against the pre-rotation material is durable, and
+        // the `RotationBudgetCharged` token it hands over is the proof of
+        // that -- there is no path into the signing work without one.
+        let pre_rotation_material =
+            <S::Pq as PqStatefulScheme>::stateless_key_material(sk.pq_verify_key())?;
+        sign_rotation_after_charge(
+            budget,
+            pre_rotation_material,
+            <S::Pq as PqStatefulScheme>::STATELESS_BUDGET,
+            |_charged| {
+                write_classical_half::<S>(
+                    sk,
+                    ctx,
+                    &m_prime_rotation,
+                    &mut sig_out[..encoding_path::CLASSICAL_SIG_LEN],
+                )?;
 
-            let written = <S::Pq as PqStatefulScheme>::sign_stateless_rotation(
-                sk.pq_secret_key(),
-                payload,
-                &m_prime_rotation,
-                &mut sig_out[encoding_path::CLASSICAL_SIG_LEN..needed],
-            )?;
-            // The component contract is to fill exactly `STATELESS_SIG_LEN`
-            // bytes, same as `sign_stateless`; a short write here would leave
-            // stale `sig_out` bytes inside a signature this function reports
-            // as complete.
-            if written != stateless_len {
-                return Err(Error::ComponentFailure);
-            }
+                let written = <S::Pq as PqStatefulScheme>::sign_stateless_rotation(
+                    sk.pq_secret_key(),
+                    payload,
+                    &m_prime_rotation,
+                    &mut sig_out[encoding_path::CLASSICAL_SIG_LEN..needed],
+                )?;
+                // The component contract is to fill exactly `STATELESS_SIG_LEN`
+                // bytes, same as `sign_stateless`; a short write here would leave
+                // stale `sig_out` bytes inside a signature this function reports
+                // as complete.
+                if written != stateless_len {
+                    return Err(Error::ComponentFailure);
+                }
 
-            Ok(needed)
-        },
-    )
+                Ok(needed)
+            },
+        )
+    })
 }
 
 /// Verify a rotation authorization and, on success, hand back the complete
@@ -1473,19 +1479,18 @@ mod tests {
         let mut budget = MemoryStore::default();
         budget.fail = true;
 
-        // Filled with a recognisable pattern first, so "nothing was
-        // written" is a real comparison rather than a check against the
-        // zeros a fresh buffer already holds.
+        // Filled with a recognisable pattern first. A refused call zeroes
+        // the whole buffer, so a fresh buffer of zeros would pass without
+        // showing that.
         let mut sig = alloc::vec![0xEEu8; rotation_signature_len::<FakeH>()];
-        let untouched = sig.clone();
         assert_eq!(
             sign_rotation::<FakeH>(&sk, &mut budget, ctx, &payload_for(&pk), &mut sig),
             Err(Error::BudgetStoreFailed)
         );
         assert_eq!(budget.consumed_for(sk_material(&sk)), None);
-        assert_eq!(
-            sig, untouched,
-            "no half may be written when the charge did not land"
+        assert!(
+            sig.iter().all(|byte| *byte == 0),
+            "no half may remain when the charge did not land"
         );
 
         // Once the store recovers, the same unit is still available.
@@ -1508,7 +1513,6 @@ mod tests {
 
         let mut budget = MemoryStore::default();
         let mut sig = alloc::vec![0xEEu8; rotation_signature_len::<FakeH>()];
-        let untouched = sig.clone();
         for payload in [payload_for(&pk), payload_for(&other_pk)] {
             assert_eq!(
                 sign_rotation::<FakeH>(&sk, &mut budget, b"chain", &payload, &mut sig),
@@ -1517,7 +1521,7 @@ mod tests {
         }
         assert_eq!(budget.consumed_for(&own_material), None);
         assert_eq!(budget.consumed_for(sk_material(&sk)), None);
-        assert_eq!(sig, untouched);
+        assert!(sig.iter().all(|byte| *byte == 0));
     }
 
     /// The stateless material `sign_rotation` charges against, read the same
@@ -1566,15 +1570,15 @@ mod tests {
         S: StatefulSuite<Pq = FakePq>,
     {
         let mut budget = MemoryStore::default();
-        let mut untouched = alloc::vec![0xEEu8; sig.len()];
+        let mut refused = alloc::vec![0xEEu8; sig.len()];
         assert_eq!(
-            sign_rotation::<S>(sk, &mut budget, ctx, payload, &mut untouched),
+            sign_rotation::<S>(sk, &mut budget, ctx, payload, &mut refused),
             Err(Error::ComponentFailure),
             "the signer must refuse a successor key the verifier refuses"
         );
         let material = FakePq::stateless_key_material(sk.pq_verify_key()).expect("material");
         assert_eq!(budget.consumed_for(material), None, "nothing is charged");
-        assert!(untouched.iter().all(|byte| *byte == 0xEE));
+        assert!(refused.iter().all(|byte| *byte == 0));
 
         let frame = m_prime_rotation::<S>(pk.as_ref(), payload, ctx).expect("frame");
         let classical_len = encoding_path::CLASSICAL_SIG_LEN;

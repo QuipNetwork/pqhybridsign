@@ -60,8 +60,9 @@ pub unsafe extern "C" fn pqhs_vrf_proof_len(suite: u8, out: *mut usize) -> c_int
 /// [`crate::pqhs_sign`] refuses them: a call that looks free and is not is
 /// the worst failure mode this crate could offer.
 ///
-/// On a nonzero return, discard `proof_out`. It can hold the classical
-/// pre-output and proof with no post-quantum binding after them.
+/// On a nonzero return, `proof_out` holds no usable data. An error from
+/// proving zeroes the whole buffer. A call rejected before proving starts
+/// leaves it unchanged.
 ///
 /// # Errors
 ///
@@ -513,8 +514,9 @@ pub unsafe extern "C" fn pqhs_vrf_key_free(key: *mut PqhsVrfKey) {
 /// [`PqhsStatelessBudget`] for the durability contract the callbacks must
 /// honour.
 ///
-/// On a nonzero return, discard `proof_out`. It can hold the classical
-/// pre-output and proof with no post-quantum binding after them.
+/// On a nonzero return, `proof_out` holds no usable data. An error from
+/// proving zeroes the whole buffer. A call rejected before proving starts
+/// leaves it unchanged.
 ///
 /// # Errors
 ///

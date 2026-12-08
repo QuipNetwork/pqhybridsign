@@ -27,7 +27,9 @@
 //! Signing takes the same [`SigningKey`] as [`crate::composite`], built here
 //! by [`signing_key`] or [`signing_key_from_secret`].
 
-use crate::composite::{at_least, derived_signing_key, exact, with_m_prime, SigningKey};
+use crate::composite::{
+    at_least, clear_on_error, derived_signing_key, exact, with_m_prime, SigningKey,
+};
 use crate::encoding_delta::{self, CLASSICAL_SIG_LEN, DELTA_LEN};
 use crate::{
     component::{ClassicalScheme, PqScheme},
@@ -183,8 +185,7 @@ pub fn signing_key_from_secret<'a, S: DeltaSuite>(
 /// [`Error::ComponentFailure`] when a component rejects its key.
 /// [`Error::EntropyFailure`] when `rng` reports an error. That failure is
 /// transient and spends nothing, so the same call is safe to retry.
-/// Discard `sig_out` on any error. The classical component signs first, so
-/// its signature can already be in the buffer.
+/// On any error, all of `sig_out` is zeroed, so it holds no usable data.
 pub fn sign<S: DeltaSuite>(
     key: &SigningKey<'_, S>,
     msg: &[u8],
@@ -192,15 +193,23 @@ pub fn sign<S: DeltaSuite>(
     rng: &mut impl rand_core::CryptoRngCore,
     sig_out: &mut [u8],
 ) -> Result<usize> {
-    with_m_prime::<usize>(S::LABEL, key.commitment(), msg, ctx, |m| {
-        let (sk_classical, sk_pq) = split_sk::<S>(key.secret())?;
-        let (classical_slot, delta_slot, pq_slot) = split_sig_out::<S>(sig_out)?;
+    clear_on_error(sig_out, |sig_out| {
+        with_m_prime::<usize>(S::LABEL, key.commitment(), msg, ctx, |m| {
+            let (sk_classical, sk_pq) = split_sk::<S>(key.secret())?;
+            let (classical_slot, delta_slot, pq_slot) = split_sig_out::<S>(sig_out)?;
 
-        <S::Classical as ClassicalScheme>::sign(sk_classical, m, S::LABEL, rng, classical_slot)?;
-        <S::Pq as PqScheme>::sign(sk_pq, m, rng, pq_slot)?;
-        delta_slot[0] = encoding_delta::encode_delta_byte(pq_slot.len(), S::MIN_PQ_SIG_LEN)?;
+            <S::Classical as ClassicalScheme>::sign(
+                sk_classical,
+                m,
+                S::LABEL,
+                rng,
+                classical_slot,
+            )?;
+            <S::Pq as PqScheme>::sign(sk_pq, m, rng, pq_slot)?;
+            delta_slot[0] = encoding_delta::encode_delta_byte(pq_slot.len(), S::MIN_PQ_SIG_LEN)?;
 
-        Ok(CLASSICAL_SIG_LEN + DELTA_LEN + pq_slot.len())
+            Ok(CLASSICAL_SIG_LEN + DELTA_LEN + pq_slot.len())
+        })
     })
 }
 
@@ -219,21 +228,23 @@ pub fn sign_deterministic<S: DeltaSuite>(
     nonce: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize> {
-    with_m_prime::<usize>(S::LABEL, key.commitment(), msg, ctx, |m| {
-        let (sk_classical, sk_pq) = split_sk::<S>(key.secret())?;
-        let (classical_slot, delta_slot, pq_slot) = split_sig_out::<S>(sig_out)?;
+    clear_on_error(sig_out, |sig_out| {
+        with_m_prime::<usize>(S::LABEL, key.commitment(), msg, ctx, |m| {
+            let (sk_classical, sk_pq) = split_sk::<S>(key.secret())?;
+            let (classical_slot, delta_slot, pq_slot) = split_sig_out::<S>(sig_out)?;
 
-        <S::Classical as ClassicalScheme>::sign_deterministic(
-            sk_classical,
-            m,
-            nonce,
-            S::LABEL,
-            classical_slot,
-        )?;
-        <S::Pq as PqScheme>::sign_deterministic(sk_pq, m, nonce, pq_slot)?;
-        delta_slot[0] = encoding_delta::encode_delta_byte(pq_slot.len(), S::MIN_PQ_SIG_LEN)?;
+            <S::Classical as ClassicalScheme>::sign_deterministic(
+                sk_classical,
+                m,
+                nonce,
+                S::LABEL,
+                classical_slot,
+            )?;
+            <S::Pq as PqScheme>::sign_deterministic(sk_pq, m, nonce, pq_slot)?;
+            delta_slot[0] = encoding_delta::encode_delta_byte(pq_slot.len(), S::MIN_PQ_SIG_LEN)?;
 
-        Ok(CLASSICAL_SIG_LEN + DELTA_LEN + pq_slot.len())
+            Ok(CLASSICAL_SIG_LEN + DELTA_LEN + pq_slot.len())
+        })
     })
 }
 

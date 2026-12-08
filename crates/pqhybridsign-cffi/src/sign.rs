@@ -13,8 +13,9 @@ use crate::suite::suite_from_code;
 /// Hedged (randomized) signing for `suite`. Writes the signature into
 /// `sig_out` and the number of bytes written into `*sig_written`.
 ///
-/// On a nonzero return, discard `sig_out`. It can hold the classical
-/// signature with no post-quantum signature after it.
+/// On a nonzero return, `sig_out` holds no usable data. An error from
+/// signing zeroes the whole buffer. A call rejected before signing starts
+/// leaves it unchanged.
 ///
 /// # Errors
 ///
