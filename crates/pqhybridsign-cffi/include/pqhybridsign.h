@@ -132,8 +132,11 @@
  *       229 KiB, 177 KiB before version 0.2.0
  *   key generation, signing and VRF proving, suites 1 and 3 (ML-DSA-44)
  *       177 KiB, 136 KiB before version 0.2.0
- *   seed derivation, and every call of suites 5 and 6 (ED-SH, SR-SH)
- *   that takes a secret or an open handle
+ *   pqhs_vrf_make_bytes, suites 1 and 3 (ML-DSA-44)
+ *       125 KiB, 96 KiB before version 0.2.0
+ *   seed derivation, pqhs_vrf_make_bytes for the other suites, and every
+ *   call of suites 5 and 6 (ED-SH, SR-SH) that takes a secret or an open
+ *   handle
  *       17 KiB, 10 KiB before version 0.2.0
  *
  * Verification and the other calls that take no secret are not changed.

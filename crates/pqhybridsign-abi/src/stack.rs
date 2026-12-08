@@ -48,10 +48,13 @@ use zeroize::zeroize_stack;
 
 use crate::suite::Suite;
 
-/// Seed derivation and every ED-SH and SR-SH operation. Measured: 9296.
+/// Seed derivation, every ED-SH and SR-SH operation, and VRF output
+/// derivation outside the ML-DSA suites. Measured: 9296.
 const SMALL: usize = 16 * 1024;
 /// FN-DSA-512 key generation. Measured: 28136.
 const FN_DSA_KEYGEN: usize = 40 * 1024;
+/// ML-DSA-44 verification inside VRF output derivation. Measured: 97720.
+const ML_DSA_VERIFY: usize = 124 * 1024;
 /// ML-DSA-44 key generation, signing and VRF proving. Measured: 138944.
 const ML_DSA: usize = 176 * 1024;
 /// FN-DSA-512 signing and VRF proving. Measured: 180616.
@@ -67,6 +70,8 @@ pub(crate) enum StackDepth {
     Small,
     /// FN-DSA-512 key generation.
     FnDsaKeygen,
+    /// ML-DSA-44 verification inside VRF output derivation.
+    MlDsaVerify,
     /// ML-DSA-44 key generation, signing and VRF proving.
     MlDsa,
     /// FN-DSA-512 signing and VRF proving.
@@ -89,6 +94,15 @@ impl StackDepth {
             Suite::EdMl44 | Suite::SrMl44 => Self::MlDsa,
             Suite::EdFn512 | Suite::SrFn512 => Self::FnDsaSign,
             Suite::EdSh | Suite::SrSh => Self::Small,
+        }
+    }
+
+    /// The depth for deriving VRF output bytes under `suite`, which verifies
+    /// the proof first.
+    pub(crate) fn vrf_output(suite: Suite) -> Self {
+        match suite {
+            Suite::EdMl44 | Suite::SrMl44 => Self::MlDsaVerify,
+            Suite::EdFn512 | Suite::SrFn512 | Suite::EdSh | Suite::SrSh => Self::Small,
         }
     }
 }
@@ -117,6 +131,7 @@ impl Drop for StackWipe {
         match self.0 {
             StackDepth::Small => zeroize_stack::<SMALL>(),
             StackDepth::FnDsaKeygen => zeroize_stack::<FN_DSA_KEYGEN>(),
+            StackDepth::MlDsaVerify => zeroize_stack::<ML_DSA_VERIFY>(),
             StackDepth::MlDsa => zeroize_stack::<ML_DSA>(),
             StackDepth::FnDsaSign => zeroize_stack::<FN_DSA_SIGN>(),
         }
