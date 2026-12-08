@@ -634,6 +634,19 @@ c-abi:
     # library it describes agree, not just that the Rust side compiles.
     - crates/pqhybridsign-cffi/tests/c/run.sh
 
+# Scans the linked release C library, static and shared, for secret key
+# material left in memory after a call returns, and checks that each
+# secret-handling call erased the stack it used. It fails when a toolchain or
+# dependency change makes a call go deeper than its wipe, and the message
+# gives the new depth for crates/pqhybridsign-abi/src/stack.rs. Linux on
+# amd64 only: the scan reads /proc/self/mem.
+c-residue:
+  extends: [.everywhere, .toolchain]
+  stage: test
+  timeout: 10m
+  script:
+    - crates/pqhybridsign-cffi/tests/c/residue.sh
+
 python:
   extends: [.everywhere, .toolchain]
   stage: test
@@ -732,6 +745,7 @@ release:validate:
     - job: profile-matrix
     - job: smoke-128s-q18
     - job: c-abi
+    - job: c-residue
     - job: python
   dependencies: []
   timeout: 20m

@@ -937,6 +937,67 @@ can still hold secret data:
 - The BLAKE2b state of the ed25519 junctions, and schnorrkel's transcript for
   the sr25519 junctions.
 
+### The stack wipe at the binding boundary
+
+`pqhybridsign-abi` erases the stack that a secret-handling call used. Each
+function of that crate that takes or produces a secret runs its body below a
+drop guard. When the guard drops, `zeroize::zeroize_stack` writes zeros over
+the region where the frames of the body were. That happens on a return, on an
+error and on a panic that unwinds. The C, Python and WebAssembly bindings call
+only these functions, so the wipe runs before control returns to the foreign
+caller. Each class of operation has a fixed depth. The depth is the stack use
+measured in the release C library on x86-64 with a margin, which is one
+quarter of that figure and 4096 bytes more.
+
+| Class of operation | Stack used, bytes | Wipe | Stack needed after |
+|---|---|---|---|
+| Seed derivation, ED-SH, SR-SH | 9296 | 16 KiB | 16824 |
+| FN-DSA-512 key generation | 28136 | 40 KiB | 41288 |
+| ML-DSA-44 key generation, signing, VRF | 138944 | 176 KiB | 180680 |
+| FN-DSA-512 signing, VRF | 180616 | 228 KiB | 233928 |
+
+The `c-residue` CI job runs `crates/pqhybridsign-cffi/tests/c/residue.sh`
+against the linked release C library, static and shared. For each call it
+checks that the stack below the call holds zeros and no more than 1024 bytes
+of frames that were not erased. Then it searches all writable memory of the
+process for the secret values that it can name. The job fails if a call goes
+deeper than its wipe, so a toolchain or dependency change cannot make a depth
+too small without a report.
+
+The wipe erases a residual copy when the copy is on the stack. Each of these
+is on the stack:
+
+- The `HmacCore` inside `Hkdf`, the `hmac` state of the BIP32-Ed25519 root
+  chain code, the BLAKE2b state and the schnorrkel transcript. Each is a value
+  on the stack.
+- The stack frames of `compress512`, of `curve25519-dalek` scalar arithmetic
+  and of the `bip39` parser.
+- The copies that a move leaves. fips204 returns the encoded ML-DSA secret key
+  by value, fn-dsa holds the decoded FN-DSA key in a local that has no wipe,
+  and this crate returns derived seeds by value.
+
+These remain:
+
+- The `unicode-normalization` buffer, when a passphrase has a run of more than
+  four combining characters. The buffer then moves to the heap and is freed
+  without a wipe.
+- An open stateful key handle or VRF key handle, which keeps its key on the
+  heap until the caller frees it.
+
+Neither the wipe nor the check covers these:
+
+- A Rust program that calls `pqhybridsign` directly. The wipe is in the
+  binding layer, and the residual copies named above stay on that program's
+  stack.
+- Registers, and pages that the system wrote to swap or to a core dump.
+- A secret in heap or static memory that the check cannot name, such as a
+  value in NTT form.
+- A path that the check does not run.
+- Targets other than x86-64 Linux, debug builds and the three other SHRINCS
+  profiles. The wipe runs there with the same depths, and no check measures
+  it.
+- A panic on `wasm32`, which aborts and does not unwind.
+
 ## Error handling
 
 Errors split by what they may reveal.

@@ -75,3 +75,11 @@ check-npm-dist:
 .PHONY: check-clib
 check-clib:
 	bash scripts/build-clib.sh "$(TAG)"
+
+# Scans the linked release C library, static and shared, for secret key
+# material left in process memory after a call returns. Linux only. Not part
+# of check-release: it tests what the library leaves behind, not whether a
+# release can be published.
+.PHONY: check-residue
+check-residue:
+	bash crates/pqhybridsign-cffi/tests/c/residue.sh

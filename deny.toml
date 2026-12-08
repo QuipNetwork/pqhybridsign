@@ -19,6 +19,9 @@ ignore = [
     # Cargo.lock moves to it.
     { id = "RUSTSEC-2026-0649", reason = "dev/build-only JSON from this repository; fix is in cooldown" },
     { id = "RUSTSEC-2026-0650", reason = "dev/build-only JSON from this repository; fix is in cooldown" },
+    # The third serde_json advisory needs a map with a `bool` key, and no code
+    # here deserializes one. The same update to 1.0.157 fixes it.
+    { id = "RUSTSEC-2026-0659", reason = "no bool-keyed map is deserialized; fix is in cooldown" },
     # Yanked, not vulnerable. AGENTS.md: a yanked version already in Cargo.lock
     # keeps working, and an update to clear it is how a malicious replacement
     # gets in. Remove when a reviewed version replaces it.
