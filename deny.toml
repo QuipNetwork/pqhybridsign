@@ -6,6 +6,27 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # The AVX-512 backend bug needs curve25519-dalek 4.1.x built with nightly
+    # on an AVX-512 CPU. rust-toolchain.toml pins stable, so these builds use
+    # the serial or AVX2 backend. The fix is 5.1.0, which ed25519-zebra 4.2 and
+    # schnorrkel 0.11 cannot use. Remove once both accept curve25519-dalek 5.
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend needs nightly; builds pin stable" },
+    # serde_json reaches only dev and build tools (cbindgen, trybuild,
+    # wasm-bindgen-test and the test fixtures), which parse this repository's
+    # own JSON and use no `RawValue`. The fix for both, 1.0.157, is inside the
+    # dependency cooldown until 2026-12-14. Remove these entries once
+    # Cargo.lock moves to it.
+    { id = "RUSTSEC-2026-0649", reason = "dev/build-only JSON from this repository; fix is in cooldown" },
+    { id = "RUSTSEC-2026-0650", reason = "dev/build-only JSON from this repository; fix is in cooldown" },
+    # The third serde_json advisory needs a map with a `bool` key, and no code
+    # here deserializes one. The same update to 1.0.157 fixes it.
+    { id = "RUSTSEC-2026-0659", reason = "no bool-keyed map is deserialized; fix is in cooldown" },
+    # Yanked, not vulnerable. AGENTS.md: a yanked version already in Cargo.lock
+    # keeps working, and an update to clear it is how a malicious replacement
+    # gets in. Remove when a reviewed version replaces it.
+    { crate = "pin-project-lite@0.2.17", reason = "yanked only; no advisory against this version" },
+]
 
 [licenses]
 version = 2

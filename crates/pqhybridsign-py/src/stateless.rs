@@ -8,13 +8,13 @@
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use rand_core::OsRng;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use crate::bytes_in::extract_bytes;
 use crate::errors::to_py_err;
 use crate::suite::PySuite;
 
-/// Derive a keypair for `suite` from a 32-byte master seed.
+/// Derive a keypair for `suite` from a 32-byte root seed.
 ///
 /// Returns `(secret_key, public_key)` as `bytes`.
 ///
@@ -39,17 +39,44 @@ pub(crate) fn keygen_from_seed(
     let suite: pqhybridsign_abi::Suite = suite.into();
     let seed = extract_bytes(py, seed)?;
 
-    let mut sk = vec![0u8; pqhybridsign_abi::secret_key_len(suite)];
+    let mut sk = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(suite)]);
     let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
-    let result = pqhybridsign_abi::keygen_from_seed(suite, &seed, &mut sk, &mut pk);
-    let pair = result.map(|()| {
-        (
-            PyBytes::new(py, &sk).unbind(),
-            PyBytes::new(py, &pk).unbind(),
-        )
-    });
-    sk.zeroize();
-    pair.map_err(to_py_err)
+    pqhybridsign_abi::keygen_from_seed(suite, &seed, &mut sk, &mut pk).map_err(to_py_err)?;
+    Ok((
+        PyBytes::new(py, &sk).unbind(),
+        PyBytes::new(py, &pk).unbind(),
+    ))
+}
+
+/// Derive a keypair for `suite` from separately derived component seeds:
+/// a 32-byte classical seed (`substrate_sr25519_seed`, `substrate_ed25519_seed` or
+/// `ed25519_bip44_seed`) and a
+/// 32-byte post-quantum seed (`pq_seed`). Returns `(secret_key,
+/// public_key)`, with the caveat of `keygen_from_seed`.
+///
+/// # Errors
+///
+/// `WrongEntryPointForSuiteError` for ED_SH or SR_SH. `BadLengthError` if a
+/// seed is not 32 bytes.
+#[pyfunction]
+pub(crate) fn keygen_from_component_seeds(
+    py: Python<'_>,
+    suite: PySuite,
+    classical_seed: &Bound<'_, PyAny>,
+    pq_seed: &Bound<'_, PyAny>,
+) -> PyResult<(Py<PyBytes>, Py<PyBytes>)> {
+    let suite: pqhybridsign_abi::Suite = suite.into();
+    let classical = extract_bytes(py, classical_seed)?;
+    let pq = extract_bytes(py, pq_seed)?;
+
+    let mut sk = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(suite)]);
+    let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
+    pqhybridsign_abi::keygen_from_component_seeds(suite, &classical, &pq, &mut sk, &mut pk)
+        .map_err(to_py_err)?;
+    Ok((
+        PyBytes::new(py, &sk).unbind(),
+        PyBytes::new(py, &pk).unbind(),
+    ))
 }
 
 /// Hedged (randomized) signing for `suite`. Returns the signature as
@@ -60,26 +87,26 @@ pub(crate) fn keygen_from_seed(
 /// `WrongEntryPointForSuiteError` for ED_SH or SR_SH: use the
 /// [`StatefulSecretKey`](crate::stateful::StatefulSecretKey) methods
 /// instead. `BadLengthError` if `sk` is not exactly `secret_key_len(suite)`
-/// bytes.
-#[pyfunction(signature = (suite, sk, msg, ctx, *, version="v1"))]
+/// bytes. `ComponentFailureError` if `sk` does not decode.
+/// `EntropyFailureError` if the operating system's random source reports a
+/// failure. That failure is transient and spends nothing, so the same call
+/// is safe to retry.
+#[pyfunction]
 pub(crate) fn sign(
     py: Python<'_>,
     suite: PySuite,
     sk: &Bound<'_, PyAny>,
     msg: &Bound<'_, PyAny>,
     ctx: &Bound<'_, PyAny>,
-    version: &str,
 ) -> PyResult<Py<PyBytes>> {
-    let version = crate::signature_version(version)?;
     let suite: pqhybridsign_abi::Suite = suite.into();
     let sk = extract_bytes(py, sk)?;
     let msg = extract_bytes(py, msg)?;
     let ctx = extract_bytes(py, ctx)?;
 
     let mut sig = vec![0u8; pqhybridsign_abi::signature_len(suite)];
-    let n = version
-        .sign(suite, &sk, &msg, &ctx, &mut OsRng, &mut sig)
-        .map_err(to_py_err)?;
+    let n =
+        pqhybridsign_abi::sign(suite, &sk, &msg, &ctx, &mut OsRng, &mut sig).map_err(to_py_err)?;
     Ok(PyBytes::new(py, &sig[..n]).unbind())
 }
 
@@ -91,7 +118,7 @@ pub(crate) fn sign(
 /// # Errors
 ///
 /// The same as [`sign`].
-#[pyfunction(signature = (suite, sk, msg, ctx, nonce, *, version="v1"))]
+#[pyfunction]
 pub(crate) fn sign_deterministic(
     py: Python<'_>,
     suite: PySuite,
@@ -99,9 +126,7 @@ pub(crate) fn sign_deterministic(
     msg: &Bound<'_, PyAny>,
     ctx: &Bound<'_, PyAny>,
     nonce: &Bound<'_, PyAny>,
-    version: &str,
 ) -> PyResult<Py<PyBytes>> {
-    let version = crate::signature_version(version)?;
     let suite: pqhybridsign_abi::Suite = suite.into();
     let sk = extract_bytes(py, sk)?;
     let msg = extract_bytes(py, msg)?;
@@ -109,8 +134,7 @@ pub(crate) fn sign_deterministic(
     let nonce = extract_bytes(py, nonce)?;
 
     let mut sig = vec![0u8; pqhybridsign_abi::signature_len(suite)];
-    let n = version
-        .sign_deterministic(suite, &sk, &msg, &ctx, &nonce, &mut sig)
+    let n = pqhybridsign_abi::sign_deterministic(suite, &sk, &msg, &ctx, &nonce, &mut sig)
         .map_err(to_py_err)?;
     Ok(PyBytes::new(py, &sig[..n]).unbind())
 }
@@ -127,7 +151,7 @@ pub(crate) fn sign_deterministic(
 /// Returns `False`, never raises, for a malformed `pk` or `sig`: see
 /// `pqhybridsign_abi::verify` for why a verify failure is never
 /// distinguished by cause.
-#[pyfunction(signature = (suite, pk, msg, ctx, sig, *, version="v1"))]
+#[pyfunction]
 pub(crate) fn verify(
     py: Python<'_>,
     suite: PySuite,
@@ -135,15 +159,13 @@ pub(crate) fn verify(
     msg: &Bound<'_, PyAny>,
     ctx: &Bound<'_, PyAny>,
     sig: &Bound<'_, PyAny>,
-    version: &str,
 ) -> PyResult<bool> {
-    let version = crate::signature_version(version)?;
     let suite: pqhybridsign_abi::Suite = suite.into();
     let pk = extract_bytes(py, pk)?;
     let msg = extract_bytes(py, msg)?;
     let ctx = extract_bytes(py, ctx)?;
     let sig = extract_bytes(py, sig)?;
-    Ok(version.verify(suite, &pk, &msg, &ctx, &sig))
+    Ok(pqhybridsign_abi::verify(suite, &pk, &msg, &ctx, &sig))
 }
 
 /// The SHRINCS profile this build links against, for example
@@ -160,6 +182,7 @@ pub(crate) fn profile_name() -> &'static str {
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(keygen_from_seed, m)?)?;
+    m.add_function(wrap_pyfunction!(keygen_from_component_seeds, m)?)?;
     m.add_function(wrap_pyfunction!(sign, m)?)?;
     m.add_function(wrap_pyfunction!(sign_deterministic, m)?)?;
     m.add_function(wrap_pyfunction!(verify, m)?)?;

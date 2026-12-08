@@ -8,26 +8,6 @@ type-erased `pqhybridsign-abi` crate.
 ED-ML-44 through SR-FN-512 are stateless: sign and verify with `bytes` in,
 `bytes` out.
 
-For identity-bound signatures, pass `version="v2"` to both the signer and
-verifier. For example, use `sign(suite, sk, msg, ctx, version="v2")` and
-`verify(suite, pk, msg, ctx, sig, version="v2")`. The keyword also applies to
-deterministic signing, both SHRINCS key methods and the stored-key verifiers.
-Omitting it selects v1. Select the version from the enclosing protocol because
-the signature bytes carry no version tag.
-
-For a hybrid VRF bound to the complete composite public key, pass
-`version="v2"` to `vrf_prove` or `vrf_prove_deterministic`, and to
-`vrf_verify` and `vrf_make_bytes`. Omitting the keyword selects v1.
-Choose the version from trusted protocol state because the proof carries
-no version tag. An unknown version name raises `ValueError`. Switching
-to v2 changes the output for the same key, input and context.
-
-For ED-SH and SR-SH, use `VrfStatelessKey.prove(budget, input, version="v2")`
-with the same dedicated key and durable budget store across versions. Verify
-with the complete public key from a trusted source. If the SHRINCS bundle is
-supplied separately, authenticate it against the stored commitment and use
-the stored classical public key.
-
 ED-SH and SR-SH pair a classical scheme with SHRINCS, a stateful hash-based
 scheme whose post-quantum half spends a one-time leaf per signature.
 Their secret key is `StatefulSecretKey`, not `bytes`: reusing a leaf is a

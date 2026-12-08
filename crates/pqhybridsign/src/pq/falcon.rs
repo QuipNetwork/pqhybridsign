@@ -11,7 +11,7 @@ use fn_dsa::{
     FN_DSA_LOGN_512, HASH_ID_RAW,
 };
 use subtle::Choice;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 /// FN-DSA-512 post-quantum component (Falcon), `fn-dsa` crate 0.4.0.
 ///
@@ -25,16 +25,6 @@ use zeroize::{Zeroize, Zeroizing};
 /// it is a wire-format property, not a component property.
 #[derive(Clone, Copy, Debug)]
 pub struct Falcon512;
-
-impl crate::component::PublicKeyFromSecret for Falcon512 {
-    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
-        check_len(secret, Self::SECRET_KEY_LEN)?;
-        check_len(out, Self::PUBLIC_KEY_LEN)?;
-        let key = SigningKey512::decode(secret).ok_or(Error::ComponentFailure)?;
-        key.to_verifying_key(out);
-        Ok(())
-    }
-}
 
 /// FN-DSA's domain-separation context. Empty: `M'` already binds the suite
 /// label, and using the FN-DSA context as well would add a second,
@@ -59,6 +49,14 @@ impl PqScheme for Falcon512 {
     /// derives its own seed instead.
     const IS_DETERMINISTIC: bool = false;
 
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
+        check_len(secret, Self::SECRET_KEY_LEN)?;
+        check_len(out, Self::PUBLIC_KEY_LEN)?;
+        let key = SigningKey512::decode(secret).ok_or(Error::ComponentFailure)?;
+        key.to_verifying_key(out);
+        Ok(())
+    }
+
     fn derive(seed: &[u8], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()> {
         let seed: &[u8; 32] = seed.try_into().map_err(|_| Error::BadLength {
             expected: 32,
@@ -80,10 +78,12 @@ impl PqScheme for Falcon512 {
         rng: &mut impl rand_core::CryptoRngCore,
         sig_out: &mut [u8],
     ) -> Result<()> {
+        // Before the entropy read, so a malformed call neither consumes
+        // entropy nor reports an entropy failure.
         check_signing_lengths(sk, sig_out)?;
-        let mut seed = Zeroizing::new([0; 32]);
+        let mut seed = Zeroizing::new([0u8; 32]);
         rng.try_fill_bytes(&mut *seed)
-            .map_err(|_| Error::ComponentFailure)?;
+            .map_err(|_| Error::EntropyFailure)?;
         sign_with_seed(sk, msg, &seed, sig_out)
     }
 
@@ -91,14 +91,14 @@ impl PqScheme for Falcon512 {
     /// layout `Sr25519` uses, with a domain constant distinct to this
     /// component.
     fn sign_deterministic(sk: &[u8], msg: &[u8], nonce: &[u8], sig_out: &mut [u8]) -> Result<()> {
+        // Before the nonce seed, which hashes the whole key and message.
         check_signing_lengths(sk, sig_out)?;
-        let mut seed = nonce_seed(sk, nonce, msg);
-        let result = sign_with_seed(sk, msg, &seed, sig_out);
-        seed.zeroize();
-        result
+        let seed = nonce_seed(sk, nonce, msg);
+        sign_with_seed(sk, msg, &seed, sig_out)
     }
 
     fn verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Choice {
+        // The decoder hashes the key before it checks the length.
         if pk.len() != Self::PUBLIC_KEY_LEN {
             return Choice::from(0u8);
         }
@@ -147,7 +147,7 @@ fn check_len(buf: &[u8], want: usize) -> Result<()> {
 /// 4 bytes on a 32-bit target and 8 on a 64-bit one, and a nonce seed
 /// that depended on the pointer width of the machine that computed it
 /// would not survive being written down.
-fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> [u8; 32] {
+fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> Zeroizing<[u8; 32]> {
     #[cfg(test)]
     tests::NONCE_SEED_CALLS.set(tests::NONCE_SEED_CALLS.get() + 1);
     let mut hasher = SecretSha512::new();
@@ -158,11 +158,10 @@ fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> [u8; 32] {
     hasher.update(nonce);
     hasher.update(&(msg.len() as u64).to_be_bytes());
     hasher.update(msg);
-    let mut digest = [0u8; 64];
+    let mut digest = Zeroizing::new([0u8; 64]);
     hasher.finalize_into(&mut digest);
-    let mut seed = [0u8; 32];
+    let mut seed = Zeroizing::new([0u8; 32]);
     seed.copy_from_slice(&digest[..32]);
-    digest.zeroize();
     seed
 }
 
@@ -171,6 +170,8 @@ mod tests {
     use super::*;
     use crate::component::PqScheme;
 
+    // Per-thread counters of the work the length checks must come before.
+    // Each test runs on its own thread, so the counts do not interfere.
     std::thread_local! {
         pub(super) static PUBLIC_KEY_DECODES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
         pub(super) static NONCE_SEED_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };

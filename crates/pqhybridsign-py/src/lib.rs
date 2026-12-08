@@ -23,11 +23,6 @@
 //! module's documentation for why a `bytes` secret key is not safe for
 //! those two suites.
 
-fn signature_version(name: &str) -> PyResult<pqhybridsign_abi::SignatureVersion> {
-    pqhybridsign_abi::SignatureVersion::from_name(name)
-        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("version must be 'v1' or 'v2'"))
-}
-
 mod bytes_in;
 mod errors;
 mod seed;
