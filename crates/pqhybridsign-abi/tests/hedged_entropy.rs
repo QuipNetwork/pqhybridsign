@@ -19,13 +19,22 @@ use rand_core::{CryptoRng, RngCore};
 struct TestEntropy {
     successful_reads: usize,
     attempts: usize,
+    /// The byte every successful read is filled with.
+    seed_byte: u8,
 }
 
 impl TestEntropy {
     fn new(successful_reads: usize) -> Self {
+        Self::with_seed_byte(successful_reads, 0x51)
+    }
+
+    /// As [`TestEntropy::new`], with another seed. Two calls with one seed
+    /// make sr25519 sign the same bytes twice.
+    fn with_seed_byte(successful_reads: usize, seed_byte: u8) -> Self {
         Self {
             successful_reads,
             attempts: 0,
+            seed_byte,
         }
     }
 }
@@ -49,7 +58,7 @@ impl RngCore for TestEntropy {
                 .unwrap()
                 .into());
         }
-        bytes.fill(0x51);
+        bytes.fill(self.seed_byte);
         Ok(())
     }
 }
@@ -95,10 +104,11 @@ fn hedged_signing_returns_an_entropy_failure() {
 fn a_failed_signature_leaves_a_zeroed_buffer() {
     // The buffer already holds a valid signature over the same message.
     // The second read fails, after sr25519 has written a fresh classical
-    // half next to the earlier post-quantum half. Both halves are over the
-    // same message, so without the clearing the buffer still verifies. One
-    // suite per signing path: SR-ML-44 is fixed length and SR-FN-512 is
-    // delta length.
+    // half next to the earlier post-quantum half. The failed call reads a
+    // different seed, so that classical half is new bytes and not a copy of
+    // the earlier one. Both halves are over the same message, so without
+    // the clearing the buffer still verifies. One suite per signing path:
+    // SR-ML-44 is fixed length and SR-FN-512 is delta length.
     for suite in [Suite::SrMl44, Suite::SrFn512] {
         let mut secret = vec![0; abi::secret_key_len(suite)];
         let mut public = vec![0; abi::public_key_len(suite)];
@@ -121,7 +131,7 @@ fn a_failed_signature_leaves_a_zeroed_buffer() {
         );
 
         assert_eq!(
-            sign(&mut TestEntropy::new(1), &mut signature),
+            sign(&mut TestEntropy::with_seed_byte(1, 0x52), &mut signature),
             Err(AbiError::EntropyFailure),
             "{suite:?}"
         );

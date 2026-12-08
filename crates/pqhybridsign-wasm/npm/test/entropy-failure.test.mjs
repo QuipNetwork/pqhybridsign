@@ -29,6 +29,10 @@ const MSG = new TextEncoder().encode("the message the entropy test signs");
 const CTX = new TextEncoder().encode("npm-entropy-test");
 const INPUT = new TextEncoder().encode("npm-entropy-test/vrf-input");
 
+// The thrown Error has no code and no class of its own, so this text is the
+// only thing a caller can match. The API docs state the same text.
+const ENTROPY_FAILURE_MESSAGE = "the entropy source failed; nothing spent, safe to retry";
+
 // One call per hedged read in the library. ed25519 reads no entropy, so
 // under an ED suite the failing read belongs to the post-quantum component.
 const HEDGED_CALLS = [
@@ -62,7 +66,7 @@ test("a failing random source rejects a hedged call and leaves the module usable
           assert.ok(!(err instanceof pqhs.PqHybridSignPanic), `${label} trapped the module`);
           assert.ok(!(err instanceof WebAssembly.RuntimeError), `${label} threw a raw trap`);
           assert.ok(err instanceof Error, `${label} did not throw an Error`);
-          assert.match(err.message, /entropy source failed/, label);
+          assert.equal(err.message, ENTROPY_FAILURE_MESSAGE, label);
           return true;
         },
       );

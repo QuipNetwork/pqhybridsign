@@ -3,7 +3,12 @@ import ast
 import copy
 import hashlib
 import json
+import os
 import pickle
+import platform
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -1243,3 +1248,63 @@ def test_lattice_vector(suite):
     expected = bytes.fromhex(vector["signature_hex"])
     assert phs.sign_deterministic(suite, sk, msg, ctx, nonce) == expected
     assert phs.verify(suite, pk, msg, ctx, expected)
+
+
+# Runs in a child interpreter under the shim in fail_getrandom.c. Each line it
+# prints is the class of the exception a hedged call raised, then whether a
+# call made after the random source recovers still signs and verifies.
+_ENTROPY_FAILURE_SCRIPT = """
+import ctypes
+import pqhybridsign as phs
+
+libc = ctypes.CDLL(None)
+suite = phs.Suite.SR_ML_44
+sk, pk = phs.keygen_from_seed(suite, bytes([37]) * 32)
+for call in (
+    lambda: phs.sign(suite, sk, b"message", b"context"),
+    lambda: phs.vrf_prove(suite, sk, b"input"),
+):
+    libc.setenv(b"PQHS_TEST_FAIL_ENTROPY", b"1", 1)
+    try:
+        call()
+        print("returned a value")
+    except Exception as exc:
+        print(type(exc).__name__)
+    finally:
+        libc.unsetenv(b"PQHS_TEST_FAIL_ENTROPY")
+sig = phs.sign(suite, sk, b"message", b"context")
+print(phs.verify(suite, pk, b"message", b"context", sig))
+"""
+
+
+def test_an_entropy_failure_raises_entropy_failure_error(tmp_path):
+    # The ABI gives an entropy failure its own code, because it is transient
+    # and a retry is safe. The Python mapping has a fallback arm that turns
+    # any code it does not name into ComponentFailureError, so losing the arm
+    # for this code compiles cleanly and tells the caller not to retry. The
+    # only way to reach the code from Python is to fail the operating-system
+    # random source, which needs a preloaded shim and so a child process.
+    compiler = shutil.which("cc")
+    if not sys.platform.startswith("linux") or platform.libc_ver()[0] != "glibc":
+        pytest.skip("the getrandom shim needs glibc on Linux")
+    if compiler is None:
+        pytest.skip("the getrandom shim needs a C compiler")
+    shim = tmp_path / "fail_getrandom.so"
+    source = Path(__file__).with_name("fail_getrandom.c")
+    subprocess.run(
+        [compiler, "-shared", "-fPIC", "-o", str(shim), str(source), "-ldl"],
+        check=True,
+    )
+    child = subprocess.run(
+        [sys.executable, "-c", _ENTROPY_FAILURE_SCRIPT],
+        env={**os.environ, "LD_PRELOAD": str(shim)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert child.stdout.splitlines() == [
+        "EntropyFailureError",
+        "EntropyFailureError",
+        "True",
+    ]
+    assert not issubclass(phs.EntropyFailureError, phs.ComponentFailureError)

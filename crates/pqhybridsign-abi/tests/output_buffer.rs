@@ -7,7 +7,9 @@
 //! its own tests for the errors it raises itself.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use pqhybridsign_abi::{self as abi, AbiError, KeyIdentity, LeafJournal, Suite};
+use pqhybridsign_abi::{
+    self as abi, AbiError, BudgetKey, KeyIdentity, LeafJournal, StatelessBudgetStore, Suite,
+};
 use pqhybridsign_test_support::MemoryBudget;
 use rand_core::OsRng;
 
@@ -54,6 +56,20 @@ impl LeafJournal for MemoryJournal {
     fn bind_key(&mut self, identity: KeyIdentity) -> Result<(), Self::Error> {
         self.bound = Some(identity);
         Ok(())
+    }
+}
+
+/// A budget store that panics when asked to record a spend.
+struct PanickingBudget;
+
+impl StatelessBudgetStore for PanickingBudget {
+    type Error = core::convert::Infallible;
+
+    fn consumed(&self, _: &BudgetKey) -> Result<Option<u64>, Self::Error> {
+        Ok(None)
+    }
+    fn record(&mut self, _: &BudgetKey, _: u64) -> Result<(), Self::Error> {
+        panic!("the budget store panicked")
     }
 }
 
@@ -168,4 +184,13 @@ fn a_refused_stateful_call_leaves_a_zeroed_buffer_and_spends_nothing() {
         Err(AbiError::OutputBufferTooSmall)
     );
     assert_zeroed(&out, "sign_stateless, short buffer");
+
+    // A panic in the caller's store takes the same path as an error. A
+    // binding that catches it must not find the earlier signature.
+    let mut out = stale_buffer(signature_len);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        abi::sign_stateless(suite, &secret, &mut PanickingBudget, b"m", b"c", &mut out)
+    }));
+    assert!(unwound.is_err(), "the store must panic");
+    assert_zeroed(&out, "sign_stateless, panicking store");
 }
