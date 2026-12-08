@@ -84,7 +84,8 @@ functions are removed or changed, and every version field is 0.2.0.
   stack for that. On x86-64 the need is 229 KiB for the FN-DSA suites
   (177 KiB before), 177 KiB for the ML-DSA suites (136 KiB before) and
   17 KiB for seed derivation and for ED-SH and SR-SH (10 KiB before).
-  Verification is not changed.
+  Deriving VRF output bytes needs 125 KiB for the ML-DSA suites (96 KiB
+  before) and 17 KiB for the others. Verification is not changed.
 
 ### Removed
 
