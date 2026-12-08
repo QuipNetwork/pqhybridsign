@@ -1038,6 +1038,49 @@ mod tests {
         );
     }
 
+    /// An entropy source whose every read fails.
+    struct FailingEntropy;
+
+    impl rand_core::CryptoRng for FailingEntropy {}
+
+    impl rand_core::RngCore for FailingEntropy {
+        fn next_u32(&mut self) -> u32 {
+            unreachable!("the hedged VRF reads a seed, not a word")
+        }
+        fn next_u64(&mut self) -> u64 {
+            unreachable!("the hedged VRF reads a seed, not a word")
+        }
+        fn fill_bytes(&mut self, _: &mut [u8]) {
+            unreachable!("the hedged VRF reads its seed through try_fill_bytes")
+        }
+        fn try_fill_bytes(&mut self, _: &mut [u8]) -> Result<(), rand_core::Error> {
+            Err(core::num::NonZeroU32::new(rand_core::Error::CUSTOM_START)
+                .unwrap()
+                .into())
+        }
+    }
+
+    #[test]
+    #[ignore = "derive_stateless_key runs keygen; 47s at 128s"]
+    fn an_entropy_failure_spends_no_stateless_budget() {
+        // SR-SH is the one path where an entropy read and a durable spend
+        // share a call. The read must come first, so that a transient
+        // failure costs no few-time unit and a retry is safe.
+        let suite = Suite::SrSh;
+        let mut pk = vec![0u8; public_key_len(suite)];
+        let key = VrfStatelessKey::derive(suite, &[13u8; 32], &mut pk).unwrap();
+        let mut budget = MemoryBudget::default();
+        let mut proof = vec![0u8; vrf_proof_len(suite).unwrap()];
+        assert_eq!(
+            vrf_prove_stateless(&key, &mut budget, INPUT, &mut FailingEntropy, &mut proof),
+            Err(AbiError::ComponentFailure)
+        );
+        assert_eq!(budget.total(), 0);
+
+        vrf_prove_stateless(&key, &mut budget, INPUT, &mut OsRng, &mut proof).unwrap();
+        assert_eq!(budget.total(), 1);
+    }
+
     #[test]
     #[ignore = "derive_stateless_key runs keygen; 47s at 128s"]
     fn a_spent_budget_refuses_a_stateless_proof() {
