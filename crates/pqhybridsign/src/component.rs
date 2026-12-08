@@ -12,10 +12,15 @@ use subtle::Choice;
 /// Framework: a named primitive with fixed sizes that the generic
 /// composite layer never needs to look inside.
 pub trait ClassicalScheme {
-    /// Largest single field the component's transcript encoding accepts.
+    /// Largest field, in bytes, that this component's transcript accepts.
+    ///
+    /// `M'` is one such field, so the composite layer refuses a longer `M'`
+    /// before it builds one. A component whose transcript encoding has a
+    /// length ceiling lowers this value, as sr25519 does.
     const MAX_TRANSCRIPT_FIELD_LEN: usize = usize::MAX;
 
-    /// Check a public field length before allocating a frame or using the transcript.
+    /// Refuse a field longer than [`Self::MAX_TRANSCRIPT_FIELD_LEN`] with
+    /// [`Error::TranscriptTooLong`](crate::error::Error::TranscriptTooLong).
     fn check_transcript_len(len: usize) -> Result<()> {
         if len > Self::MAX_TRANSCRIPT_FIELD_LEN {
             Err(crate::error::Error::TranscriptTooLong)

@@ -32,6 +32,9 @@ pub struct Sr25519;
 const NONCE_SEED_DOMAIN: &[u8] = b"pqhybridsign/nonce-seed/sr25519/v1\0";
 
 impl ClassicalScheme for Sr25519 {
+    // Merlin encodes the length of each transcript field as a `u32` and
+    // panics on a longer one. Every slice that reaches a schnorrkel
+    // transcript is checked against this first.
     const MAX_TRANSCRIPT_FIELD_LEN: usize = u32::MAX as usize;
     const NAME: &'static str = "sr25519";
     const PUBLIC_KEY_LEN: usize = 32;
@@ -96,7 +99,7 @@ impl ClassicalScheme for Sr25519 {
 
     fn verify(pk: &[u8], msg: &[u8], label: &'static [u8], sig: &[u8]) -> Choice {
         if Self::check_transcript_len(label.len().max(msg.len())).is_err() {
-            return Choice::from(0);
+            return Choice::from(0u8);
         }
         let Ok(public) = parse_public_key(pk) else {
             return Choice::from(0u8);
@@ -288,7 +291,7 @@ mod vrf_impl {
             proof: &[u8],
         ) -> Choice {
             if Self::check_transcript_len(label.len().max(input.len())).is_err() {
-                return Choice::from(0);
+                return Choice::from(0u8);
             }
             let Ok(public) = parse_public_key(pk) else {
                 return Choice::from(0u8);
@@ -314,16 +317,17 @@ mod vrf_impl {
             pre_output: &[u8],
             context: &[u8],
         ) -> Result<B> {
-            Self::check_transcript_len(label.len().max(input.len()))?;
-            Self::check_transcript_len(context.len())?;
+            Self::check_transcript_len(label.len().max(input.len()).max(context.len()))?;
             let public = parse_public_key(pk)?;
             let pre_out = VRFPreOut::from_bytes(pre_output).map_err(|_| Error::ComponentFailure)?;
             let ctx = signing_context(label);
             let inout = pre_out
                 .attach_input_hash(&public, ctx.bytes(input))
                 .map_err(|_| Error::ComponentFailure)?;
-            // Match schnorrkel's VRFInOut::make_bytes, checking the very slice
-            // passed to Merlin. B can be a wrapper with a dynamic output length.
+            // The body of schnorrkel's `VRFInOut::make_bytes`, written out so
+            // that the length check and the challenge see one slice. `B` can
+            // return a different slice from each `as_mut` call, so a check on
+            // one call says nothing about the next.
             let mut output = B::default();
             let bytes = output.as_mut();
             Self::check_transcript_len(bytes.len())?;

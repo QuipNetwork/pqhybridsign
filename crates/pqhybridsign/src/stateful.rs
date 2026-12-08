@@ -309,7 +309,8 @@ pub enum StatefulSignError {
     /// [`JournalFailed`](Self::JournalFailed), and transient on the same
     /// terms.
     BudgetStoreFailed,
-    /// The framed message exceeds the classical transcript length limit.
+    /// `M'` is longer than the classical component accepts. Refused before
+    /// any leaf or budget is spent.
     TranscriptTooLong,
     /// A genuinely internal or transient failure inside the signing
     /// primitive, including rejected inputs.

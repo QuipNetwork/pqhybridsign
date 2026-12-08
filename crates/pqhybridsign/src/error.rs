@@ -22,7 +22,8 @@ pub enum Error {
     },
     /// The application context exceeded 255 bytes.
     ContextTooLong,
-    /// A transcript field or its framed representation exceeds the supported length.
+    /// A message, label or other transcript field is longer than the
+    /// classical component accepts, or `M'` is too long to build.
     TranscriptTooLong,
     /// A caller-supplied output buffer was too small.
     OutputBufferTooSmall {

@@ -242,6 +242,10 @@ pub fn signing_key_from_secret<'a, S: Suite>(
 /// context length in a single byte, so 255 is a hard ceiling rather than a
 /// buffer limit, and no feature or buffer size raises it.
 ///
+/// [`Error::TranscriptTooLong`] if `M'` is longer than the classical
+/// component accepts. sr25519 takes at most `u32::MAX` bytes, and the check
+/// runs before `M'` is built.
+///
 /// [`Error::ComponentFailure`] if a component rejects its key.
 ///
 /// [`Error::EntropyFailure`] if `rng` reports an error. That failure is

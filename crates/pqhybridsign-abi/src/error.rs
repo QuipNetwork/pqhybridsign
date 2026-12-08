@@ -27,7 +27,7 @@ use pqhybridsign::stateful::StatefulSignError;
 #[repr(u8)]
 pub enum AbiError {
     /// A byte string had the wrong length. Mirrors
-    /// [`CoreError::BadLength`].
+    /// [`CoreError::BadLength`] and [`CoreError::TranscriptTooLong`].
     BadLength = 1,
     /// The application context exceeded 255 bytes. Mirrors
     /// [`CoreError::ContextTooLong`].
