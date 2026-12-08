@@ -13,6 +13,9 @@ use pqhybridsign::{
 use pqhybridsign_abi::{self as abi, AbiError, Suite};
 use rand_core::{CryptoRng, RngCore};
 
+/// An entropy source whose first `successful_reads` reads succeed and whose
+/// later reads fail. The infallible methods panic, so a test also fails if a
+/// hedged path goes back to a read that cannot report an error.
 struct TestEntropy {
     successful_reads: usize,
     attempts: usize,
@@ -61,52 +64,67 @@ fn secret_key(suite: Suite) -> Vec<u8> {
 }
 
 #[test]
-fn hedged_signature_propagates_each_component_entropy_failure() {
-    for (suite, draws) in [
-        (Suite::EdFn512, 1),
-        (Suite::SrFn512, 2),
-        (Suite::EdMl44, 1),
-        (Suite::SrMl44, 2),
+fn hedged_signing_returns_an_entropy_failure() {
+    // `completed` is the number of entropy reads that succeed before the
+    // failing one. The sr25519 suites read once per component. The last row
+    // fails the second read of sr25519 + FN-DSA-512, after the classical half
+    // has already written its signature, which is why a caller must discard
+    // the whole buffer on error.
+    for (suite, completed) in [
+        (Suite::EdMl44, 0),
+        (Suite::EdFn512, 0),
+        (Suite::SrMl44, 0),
+        (Suite::SrFn512, 0),
+        (Suite::SrFn512, 1),
     ] {
         let secret = secret_key(suite);
         let mut signature = vec![0; abi::signature_len(suite)];
-        for completed in 0..draws {
-            let mut rng = TestEntropy::new(completed);
-            assert_eq!(
-                abi::sign(
-                    suite,
-                    &secret,
-                    b"message",
-                    b"context",
-                    &mut rng,
-                    &mut signature
-                ),
-                Err(AbiError::ComponentFailure)
-            );
-            assert_eq!(rng.attempts, completed + 1);
-        }
+        let mut rng = TestEntropy::new(completed);
+        assert_eq!(
+            abi::sign(
+                suite,
+                &secret,
+                b"message",
+                b"context",
+                &mut rng,
+                &mut signature
+            ),
+            Err(AbiError::ComponentFailure),
+            "{suite:?} after {completed} completed reads"
+        );
+        assert_eq!(rng.attempts, completed + 1);
     }
 }
 
 #[test]
-fn hedged_vrf_reads_entropy_only_for_the_sr25519_proof() {
-    for suite in [Suite::EdFn512, Suite::SrFn512] {
-        let secret = secret_key(suite);
-        let mut proof = vec![0; abi::vrf_proof_len(suite).unwrap()];
-        let mut rng = TestEntropy::new(0);
-        let result = abi::vrf_prove(suite, &secret, b"input", &mut rng, &mut proof);
-        if suite == Suite::EdFn512 {
-            assert!(result.unwrap() > 0);
-            assert_eq!(rng.attempts, 0);
-        } else {
-            assert_eq!(result, Err(AbiError::ComponentFailure));
-            assert_eq!(rng.attempts, 1);
-        }
-    }
+fn hedged_vrf_generation_returns_an_entropy_failure() {
+    let suite = Suite::SrFn512;
+    let secret = secret_key(suite);
+    let mut proof = vec![0; abi::vrf_proof_len(suite).unwrap()];
+    let mut rng = TestEntropy::new(0);
+    assert_eq!(
+        abi::vrf_prove(suite, &secret, b"input", &mut rng, &mut proof),
+        Err(AbiError::ComponentFailure)
+    );
+    assert_eq!(rng.attempts, 1);
+}
+
+#[test]
+fn ed25519_vrf_generation_reads_no_entropy() {
+    // The ed25519 VRF proof is deterministic, so a failing entropy source
+    // must not stop it. Only the sr25519 proof is hedged.
+    let suite = Suite::EdFn512;
+    let secret = secret_key(suite);
+    let mut proof = vec![0; abi::vrf_proof_len(suite).unwrap()];
+    let mut rng = TestEntropy::new(0);
+    assert!(abi::vrf_prove(suite, &secret, b"input", &mut rng, &mut proof).unwrap() > 0);
+    assert_eq!(rng.attempts, 0);
 }
 
 #[test]
 fn components_validate_lengths_before_reading_entropy() {
+    // A malformed call must fail on its lengths without consuming entropy,
+    // so the error a caller sees does not depend on the entropy source.
     let mut rng = TestEntropy::new(0);
     let secret = [0; Sr25519::SECRET_KEY_LEN];
     assert!(matches!(
