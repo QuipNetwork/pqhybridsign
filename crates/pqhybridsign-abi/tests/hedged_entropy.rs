@@ -67,8 +67,7 @@ fn hedged_signing_returns_an_entropy_failure() {
     // failing one, and each row fails in a different component: ML-DSA-44,
     // sr25519, then FN-DSA-512. In the first and last rows the classical half
     // has already written its signature when the read fails, because ed25519
-    // signs without entropy and sr25519 has had its read. That is why a
-    // caller must discard the whole buffer on any error.
+    // signs without entropy and sr25519 has had its read.
     for (suite, completed) in [(Suite::EdMl44, 0), (Suite::SrMl44, 0), (Suite::SrFn512, 1)] {
         let secret = secret_key(suite);
         let mut signature = vec![0; abi::signature_len(suite)];
@@ -93,6 +92,44 @@ fn hedged_signing_returns_an_entropy_failure() {
 }
 
 #[test]
+fn a_failed_signature_leaves_a_zeroed_buffer() {
+    // The buffer already holds a valid signature over the same message.
+    // The second read fails, after sr25519 has written a fresh classical
+    // half next to the earlier post-quantum half. Both halves are over the
+    // same message, so without the clearing the buffer still verifies. One
+    // suite per signing path: SR-ML-44 is fixed length and SR-FN-512 is
+    // delta length.
+    for suite in [Suite::SrMl44, Suite::SrFn512] {
+        let mut secret = vec![0; abi::secret_key_len(suite)];
+        let mut public = vec![0; abi::public_key_len(suite)];
+        abi::keygen_from_seed(suite, &[37; 32], &mut secret, &mut public).unwrap();
+        let mut signature = vec![0; abi::signature_len(suite)];
+        let sign = |rng: &mut TestEntropy, signature: &mut [u8]| {
+            abi::sign(suite, &secret, b"message", b"context", rng, signature)
+        };
+
+        let written = sign(&mut TestEntropy::new(2), &mut signature).unwrap();
+        assert!(
+            abi::verify(
+                suite,
+                &public,
+                b"message",
+                b"context",
+                &signature[..written]
+            ),
+            "{suite:?}"
+        );
+
+        assert_eq!(
+            sign(&mut TestEntropy::new(1), &mut signature),
+            Err(AbiError::EntropyFailure),
+            "{suite:?}"
+        );
+        assert!(signature.iter().all(|byte| *byte == 0), "{suite:?}");
+    }
+}
+
+#[test]
 fn hedged_vrf_generation_returns_an_entropy_failure() {
     // One suite per proving path: SR-FN-512 has a delta-length proof and
     // SR-ML-44 a fixed-length one, and each path calls the classical VRF
@@ -100,6 +137,16 @@ fn hedged_vrf_generation_returns_an_entropy_failure() {
     for suite in [Suite::SrFn512, Suite::SrMl44] {
         let secret = secret_key(suite);
         let mut proof = vec![0; abi::vrf_proof_len(suite).unwrap()];
+        // A proof from an earlier call, so the zero check below shows that
+        // the failed call cleared the buffer.
+        abi::vrf_prove(
+            suite,
+            &secret,
+            b"input",
+            &mut TestEntropy::new(1),
+            &mut proof,
+        )
+        .unwrap();
         let mut rng = TestEntropy::new(0);
         assert_eq!(
             abi::vrf_prove(suite, &secret, b"input", &mut rng, &mut proof),
@@ -107,6 +154,7 @@ fn hedged_vrf_generation_returns_an_entropy_failure() {
             "{suite:?}"
         );
         assert_eq!(rng.attempts, 1, "{suite:?}");
+        assert!(proof.iter().all(|byte| *byte == 0), "{suite:?}");
     }
 }
 
