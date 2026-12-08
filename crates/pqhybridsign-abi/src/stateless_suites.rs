@@ -114,8 +114,9 @@ pub(crate) fn delta_key<S: DeltaSuite>(sk: &[u8]) -> Result<SigningKey<'_, S>, A
 /// [`AbiError::WrongEntryPointForSuite`] for EdSh or SrSh: use
 /// [`crate::sign_stateful`] instead. [`AbiError::OutputBufferTooSmall`] if
 /// `sig_out` is smaller than [`crate::signature_len`] needs for this
-/// message. [`AbiError::ComponentFailure`] if `sk` does not decode or `rng`
-/// reports an entropy error.
+/// message. [`AbiError::ComponentFailure`] if `sk` does not decode.
+/// [`AbiError::EntropyFailure`] if `rng` reports an error. That failure is
+/// transient and spends nothing, so the same call is safe to retry.
 pub fn sign(
     suite: Suite,
     sk: &[u8],

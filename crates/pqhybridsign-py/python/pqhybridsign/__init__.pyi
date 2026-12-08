@@ -27,6 +27,13 @@ class TrailingBytesError(PqHybridSignError):
 class ComponentFailureError(PqHybridSignError):
     """A component algorithm (the classical or post-quantum primitive) failed."""
 
+class EntropyFailureError(PqHybridSignError):
+    """The operating system's random source failed during a hedged operation.
+
+    Transient, unlike `ComponentFailureError`: no leaf and no budget unit was
+    spent, so the same call is safe to retry.
+    """
+
 class BadRotationKindError(PqHybridSignError):
     """A rotation payload carried an unknown rotation kind."""
 
@@ -252,8 +259,10 @@ def sign(
     """Hedged (randomized) signing for `suite` (one of the four stateless
     suites).
 
-    Raises `ComponentFailureError` if `sk` does not decode or the operating
-    system's random source reports a failure."""
+    Raises `ComponentFailureError` if `sk` does not decode, and
+    `EntropyFailureError` if the operating system's random source reports a
+    failure. That failure is transient and spends nothing, so the same call
+    is safe to retry."""
 
 def sign_deterministic(
     suite: Suite,
@@ -560,9 +569,11 @@ def vrf_prove(suite: Suite, secret_key: ReadableBuffer, input: ReadableBuffer) -
     few-time stateless budget per evaluation and prove through
     `VrfStatelessKey.prove` instead.
 
-    Raises `WrongEntryPointForSuiteError` for ED_SH and SR_SH, and
-    `ComponentFailureError` if a component rejects its key or the operating
-    system's random source reports a failure."""
+    Raises `WrongEntryPointForSuiteError` for ED_SH and SR_SH,
+    `ComponentFailureError` if a component rejects its key, and
+    `EntropyFailureError` if the operating system's random source reports a
+    failure. That failure is transient and spends nothing, so the same call
+    is safe to retry."""
 
 def vrf_prove_deterministic(
     suite: Suite, secret_key: ReadableBuffer, input: ReadableBuffer
@@ -636,4 +647,7 @@ class VrfStatelessKey:
 
         Raises `StatelessBudgetExhaustedError` if this key's stateless
         budget is spent. Raises `BudgetStoreFailedError` if `budget.record`
-        raised or otherwise failed to run."""
+        raised or otherwise failed to run. Raises `EntropyFailureError` under
+        SR_SH if the operating system's random source reports a failure. That
+        failure is transient and spends no budget unit, so the same call is
+        safe to retry."""

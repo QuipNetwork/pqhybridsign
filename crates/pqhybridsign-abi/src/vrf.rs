@@ -122,8 +122,9 @@ where
 /// [`AbiError::OutputBufferTooSmall`] if `proof_out` is shorter than
 /// [`vrf_proof_len`]. [`AbiError::BadLength`] if `sk` is not the suite's
 /// secret-key length. [`AbiError::ComponentFailure`] if either component
-/// rejects its key or `rng` reports an entropy error. Discard `proof_out`
-/// on any error.
+/// rejects its key. [`AbiError::EntropyFailure`] if `rng` reports an error.
+/// That failure is transient and spends nothing, so the same call is safe
+/// to retry. Discard `proof_out` on any error.
 pub fn vrf_prove(
     suite: Suite,
     sk: &[u8],
@@ -470,9 +471,10 @@ fn write_exact(out: &mut [u8], src: &[u8]) -> Result<(), AbiError> {
 /// is spent. [`AbiError::BudgetStoreFailed`] if the store could not read the
 /// count or durably record the spend. [`AbiError::OutputBufferTooSmall`] if
 /// `proof_out` is shorter than [`vrf_proof_len`].
-/// [`AbiError::ComponentFailure`] if a component rejects its key or `rng`
-/// reports an entropy error, which spends no budget unit. Discard
-/// `proof_out` on any error.
+/// [`AbiError::ComponentFailure`] if a component rejects its key.
+/// [`AbiError::EntropyFailure`] if `rng` reports an error. That failure is
+/// transient and spends no budget unit, so the same call is safe to retry.
+/// Discard `proof_out` on any error.
 pub fn vrf_prove_stateless(
     key: &VrfStatelessKey,
     budget: &mut impl StatelessBudgetStore,
@@ -1073,7 +1075,7 @@ mod tests {
         let mut proof = vec![0u8; vrf_proof_len(suite).unwrap()];
         assert_eq!(
             vrf_prove_stateless(&key, &mut budget, INPUT, &mut FailingEntropy, &mut proof),
-            Err(AbiError::ComponentFailure)
+            Err(AbiError::EntropyFailure)
         );
         assert_eq!(budget.total(), 0);
 

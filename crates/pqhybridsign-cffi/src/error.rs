@@ -2,7 +2,7 @@
 //! The integer error codes every entry point in this crate returns, and the
 //! lookup this crate offers to turn one into a message.
 //!
-//! Codes `1..=24` are [`pqhybridsign_abi::AbiError`]'s own codes, unchanged:
+//! Codes `1..=25` are [`pqhybridsign_abi::AbiError`]'s own codes, unchanged:
 //! a C caller that already branches on the numbers the ABI crate documents
 //! keeps working against this crate. Code `4` is retired and never reused.
 //! Codes `100` and above are this crate's own vocabulary, for failures that
@@ -43,8 +43,8 @@ pub const PQHS_ERR_LEAF_COUNT_OUT_OF_RANGE: c_int = 6;
 /// Bytes remained past the length an encoding implied. Mirrors
 /// `AbiError::TrailingBytes`.
 pub const PQHS_ERR_TRAILING_BYTES: c_int = 7;
-/// A component failed, including when the process's random source reported
-/// an error during a hedged operation. Mirrors `AbiError::ComponentFailure`.
+/// A component failed for a reason a retry cannot change, such as a key that
+/// does not decode. Mirrors `AbiError::ComponentFailure`.
 pub const PQHS_ERR_COMPONENT_FAILURE: c_int = 8;
 /// A rotation payload carried an unknown rotation kind. Mirrors
 /// `AbiError::BadRotationKind`.
@@ -125,6 +125,11 @@ pub const PQHS_ERR_HD_INDEX_OUT_OF_RANGE: c_int = 23;
 /// or [`crate::pqhs_substrate_ed25519_seed`] was not hard junctions only.
 /// Mirrors `AbiError::InvalidDerivationPath`.
 pub const PQHS_ERR_INVALID_DERIVATION_PATH: c_int = 24;
+/// The process's random source reported an error while a hedged signature or
+/// VRF proof read its seed. Transient, unlike `PQHS_ERR_COMPONENT_FAILURE`:
+/// no leaf and no budget unit was spent, so the same call is safe to retry
+/// once the random source recovers. Mirrors `AbiError::EntropyFailure`.
+pub const PQHS_ERR_ENTROPY_FAILURE: c_int = 25;
 
 /// A required pointer argument was null while its paired length was
 /// nonzero. This crate's own code: [`pqhybridsign_abi`] never receives a
@@ -192,6 +197,7 @@ pub extern "C" fn pqhs_error_message(code: c_int) -> *const c_char {
         PQHS_ERR_INVALID_PROOF => c"hybrid VRF proof did not verify; no output derived",
         PQHS_ERR_HD_INDEX_OUT_OF_RANGE => c"an HD account or index is not below 2^31",
         PQHS_ERR_INVALID_DERIVATION_PATH => c"not a hard-only Substrate derivation path",
+        PQHS_ERR_ENTROPY_FAILURE => c"the entropy source failed; nothing spent, safe to retry",
         PQHS_ERR_JOURNAL_KEY_MISMATCH => {
             c"this leaf journal does not belong to this key; reopen the key's own journal"
         }
@@ -209,7 +215,7 @@ pub extern "C" fn pqhs_error_message(code: c_int) -> *const c_char {
 mod tests {
     use super::*;
 
-    /// Every code this table hands out for `1..=24` must equal the code
+    /// Every code this table hands out for `1..=25` must equal the code
     /// [`AbiError::code`] reports for the variant it mirrors, and the
     /// message text must match [`AbiError`]'s own [`std::fmt::Display`]
     /// text, so the two crates' vocabularies cannot drift apart silently.
@@ -257,6 +263,7 @@ mod tests {
                 AbiError::InvalidDerivationPath,
                 PQHS_ERR_INVALID_DERIVATION_PATH,
             ),
+            (AbiError::EntropyFailure, PQHS_ERR_ENTROPY_FAILURE),
         ];
         for (err, code) in cases {
             assert_eq!(code_of(err), code, "{err}");

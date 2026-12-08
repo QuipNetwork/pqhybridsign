@@ -87,8 +87,10 @@ pub(crate) fn keygen_from_component_seeds(
 /// `WrongEntryPointForSuiteError` for ED_SH or SR_SH: use the
 /// [`StatefulSecretKey`](crate::stateful::StatefulSecretKey) methods
 /// instead. `BadLengthError` if `sk` is not exactly `secret_key_len(suite)`
-/// bytes. `ComponentFailureError` if `sk` does not decode or the operating
-/// system's random source reports a failure.
+/// bytes. `ComponentFailureError` if `sk` does not decode.
+/// `EntropyFailureError` if the operating system's random source reports a
+/// failure. That failure is transient and spends nothing, so the same call
+/// is safe to retry.
 #[pyfunction]
 pub(crate) fn sign(
     py: Python<'_>,

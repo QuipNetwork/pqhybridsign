@@ -491,7 +491,9 @@ pub fn keygen_from_component_seeds(
 /// suites, if `secret_key` is not exactly
 /// `pqhybridsign_wasm::secretKeyLen(suite)` bytes, if `secret_key` does
 /// not decode or a half of it is inconsistent with itself, or if the
-/// runtime's random source reports a failure.
+/// runtime's random source reports a failure (`EntropyFailure`). That last
+/// failure is transient and spends nothing, so the same call is safe to
+/// retry.
 #[wasm_bindgen]
 pub fn sign(
     suite: &str,
@@ -1759,7 +1761,8 @@ pub fn vrf_proof_len(suite: &str) -> Result<u32, JsValue> {
 /// `suite` is `"ED-SH"` or `"SR-SH"` (naming `deriveVrfStatelessKey` as the entry
 /// point to use instead), if `secretKey` is not the suite's secret-key
 /// length, if either component rejects its key, or if the runtime's random
-/// source reports a failure.
+/// source reports a failure (`EntropyFailure`). That last failure is
+/// transient and spends nothing, so the same call is safe to retry.
 #[wasm_bindgen(js_name = vrfProve)]
 pub fn vrf_prove(suite: &str, secret_key: Vec<u8>, input: &[u8]) -> Result<Uint8Array, JsValue> {
     let secret_key = Zeroizing::new(secret_key);
@@ -1889,7 +1892,10 @@ impl VrfKey {
     /// A JavaScript `Error` if the stateless budget is spent
     /// (`StatelessBudgetExhausted`), or if the store could not read or durably
     /// record (`BudgetStoreFailed`). Any exception a budget method itself
-    /// threw is re-thrown unchanged.
+    /// threw is re-thrown unchanged. Under SR-SH, a JavaScript `Error` if the
+    /// runtime's random source reports a failure (`EntropyFailure`). That
+    /// failure is transient and spends no budget unit, so the same call is
+    /// safe to retry.
     pub fn prove(&self, budget: &JsValue, input: &[u8]) -> Result<Uint8Array, JsValue> {
         let mut proof =
             vec![0u8; pqhybridsign_abi::vrf_proof_len(self.inner.suite()).map_err(js_error)?];

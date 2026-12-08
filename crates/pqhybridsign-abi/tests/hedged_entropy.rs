@@ -82,7 +82,7 @@ fn hedged_signing_returns_an_entropy_failure() {
                 &mut rng,
                 &mut signature
             ),
-            Err(AbiError::ComponentFailure),
+            Err(AbiError::EntropyFailure),
             "{suite:?} after {completed} completed reads"
         );
         // This is the only assertion that fails when the sr25519 error is
@@ -103,7 +103,7 @@ fn hedged_vrf_generation_returns_an_entropy_failure() {
         let mut rng = TestEntropy::new(0);
         assert_eq!(
             abi::vrf_prove(suite, &secret, b"input", &mut rng, &mut proof),
-            Err(AbiError::ComponentFailure),
+            Err(AbiError::EntropyFailure),
             "{suite:?}"
         );
         assert_eq!(rng.attempts, 1, "{suite:?}");
@@ -167,8 +167,8 @@ fn components_validate_lengths_before_reading_entropy() {
     }
 
     // FN-DSA-512 reports a wrong-length key as a key that does not decode,
-    // the same error as an entropy failure. Only the read count shows that
-    // the length check answered.
+    // not as a bad length. The read count shows that the length check
+    // answered before the entropy read.
     let mut rng = TestEntropy::new(0);
     assert_eq!(
         Falcon512::sign(&[0; FN_SK - 1], b"m", &mut rng, &mut [0; FN_SIG]),

@@ -17,10 +17,11 @@ Six suites, all AND-composed from a classical and a post-quantum half:
 
 # Hedged operations
 
-When the caller's RNG reports an entropy error during hedged signing or VRF
-generation, the component returns [`error::Error::ComponentFailure`]. Discard
-the entire signature or proof buffer on any error. An earlier component may
-already have written its output.
+When the caller's RNG reports an error during hedged signing or VRF
+generation, the call returns [`error::Error::EntropyFailure`]. The failure is
+transient. It spends no leaf and no budget unit, so the same call is safe to
+retry. Discard the entire signature or proof buffer on any error. An earlier
+component may already have written its output.
 
 # Module layout
 

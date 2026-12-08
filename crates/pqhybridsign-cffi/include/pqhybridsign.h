@@ -22,7 +22,7 @@
  * --- Every entry point returns an error code ---
  *
  * `0` (PQHS_OK) is success. A nonzero return is one of the PQHS_ERR_*
- * constants below: 1..=24 mirror the Rust `pqhybridsign_abi::AbiError`
+ * constants below: 1..=25 mirror the Rust `pqhybridsign_abi::AbiError`
  * codes one for one, and 100 and above are this binding's own codes for
  * situations that only exist at a raw-pointer boundary. pqhs_error_message
  * turns any of them into a human-readable string. pqhs_verify is the one
@@ -218,8 +218,8 @@
 #define PQHS_ERR_TRAILING_BYTES 7
 
 /**
- * A component failed, including when the process's random source reported
- * an error during a hedged operation. Mirrors `AbiError::ComponentFailure`.
+ * A component failed for a reason a retry cannot change, such as a key that
+ * does not decode. Mirrors `AbiError::ComponentFailure`.
  */
 #define PQHS_ERR_COMPONENT_FAILURE 8
 
@@ -349,6 +349,14 @@
  * Mirrors `AbiError::InvalidDerivationPath`.
  */
 #define PQHS_ERR_INVALID_DERIVATION_PATH 24
+
+/**
+ * The process's random source reported an error while a hedged signature or
+ * VRF proof read its seed. Transient, unlike `PQHS_ERR_COMPONENT_FAILURE`:
+ * no leaf and no budget unit was spent, so the same call is safe to retry
+ * once the random source recovers. Mirrors `AbiError::EntropyFailure`.
+ */
+#define PQHS_ERR_ENTROPY_FAILURE 25
 
 /**
  * A required pointer argument was null while its paired length was
@@ -1046,9 +1054,11 @@ int pqhs_derive_hard_junction_path(const uint8_t *parent,
  * [`pqhs_signature_len`](crate::pqhs_signature_len) needs for this
  * message. `PQHS_ERR_COMPONENT_FAILURE` if `sk` does not decode or a half
  * of it is inconsistent with itself, for example an Ed25519 half whose
- * stored public key is not the public key of its seed, or if the process's
- * random source reports a failure. `PQHS_ERR_NULL_POINTER` if a pointer
- * paired with a nonzero length is null, or if `sig_written` is null.
+ * stored public key is not the public key of its seed.
+ * `PQHS_ERR_ENTROPY_FAILURE` if the process's random source reports a
+ * failure. That failure is transient and spends nothing, so the same call
+ * is safe to retry. `PQHS_ERR_NULL_POINTER` if a pointer paired with a
+ * nonzero length is null, or if `sig_written` is null.
  *
  * # Safety
  *
@@ -1860,10 +1870,11 @@ int pqhs_vrf_proof_len(uint8_t suite, size_t *out);
  * [`pqhs_vrf_prove_stateless`] instead. `PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL` if
  * `proof_out` is smaller than [`pqhs_vrf_proof_len`] needs for this input.
  * `PQHS_ERR_BAD_LENGTH` if `sk` is not the suite's secret-key length.
- * `PQHS_ERR_COMPONENT_FAILURE` if a component rejects the key or the
- * process's random source reports a failure. `PQHS_ERR_NULL_POINTER` if a
- * pointer paired with a nonzero length is null, or if `proof_written` is
- * null.
+ * `PQHS_ERR_COMPONENT_FAILURE` if a component rejects the key.
+ * `PQHS_ERR_ENTROPY_FAILURE` if the process's random source reports a
+ * failure. That failure is transient and spends nothing, so the same call
+ * is safe to retry. `PQHS_ERR_NULL_POINTER` if a pointer paired with a
+ * nonzero length is null, or if `proof_written` is null.
  *
  * # Safety
  *
@@ -2090,12 +2101,12 @@ void pqhs_vrf_key_free(PqhsVrfKey *key);
  * the write did not become durable; nothing was recorded either.
  * `PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL` if `proof_out` is shorter than
  * [`pqhs_vrf_proof_len`] needs. `PQHS_ERR_COMPONENT_FAILURE` if a
- * component rejects the key or the process's random source reports a
- * failure, which spends no budget unit. `PQHS_ERR_NULL_POINTER` if `key`
- * is null, if
- * a pointer paired with a nonzero length is null, if `proof_written` is
- * null, if `budget` is null, or if either of `budget`'s callbacks is
- * null.
+ * component rejects the key. `PQHS_ERR_ENTROPY_FAILURE` if the process's
+ * random source reports a failure. That failure is transient and spends no
+ * budget unit, so the same call is safe to retry. `PQHS_ERR_NULL_POINTER`
+ * if `key` is null, if a pointer paired with a nonzero length is null, if
+ * `proof_written` is null, if `budget` is null, or if either of `budget`'s
+ * callbacks is null.
  *
  * # Safety
  *

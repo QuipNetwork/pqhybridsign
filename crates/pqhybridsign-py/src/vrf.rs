@@ -129,8 +129,9 @@ fn vrf_proof_len(suite: PySuite) -> PyResult<usize> {
 ///
 /// `WrongEntryPointForSuiteError` for ED_SH and SR_SH. `BadLengthError` if
 /// `secret_key` is not the suite's secret-key length. `ComponentFailureError`
-/// if either component rejects its key or the operating system's random
-/// source reports a failure.
+/// if either component rejects its key. `EntropyFailureError` if the
+/// operating system's random source reports a failure. That failure is
+/// transient and spends nothing, so the same call is safe to retry.
 #[pyfunction]
 fn vrf_prove(
     py: Python<'_>,
@@ -348,6 +349,9 @@ impl VrfStatelessKey {
     /// `budget.record` itself raised is re-raised unchanged, and a
     /// `consumed` result that is not `None` or a non-negative integer raises
     /// `TypeError` or `OverflowError`. Nothing is recorded in either case.
+    /// `EntropyFailureError` under SR_SH if the operating system's random
+    /// source reports a failure. That failure is transient and spends no
+    /// budget unit, so the same call is safe to retry.
     fn prove(
         &self,
         py: Python<'_>,

@@ -92,7 +92,7 @@ impl PqScheme for MlDsa44 {
         check_len(sk, Self::SECRET_KEY_LEN)?;
         let mut rnd = Zeroizing::new([0u8; 32]);
         rng.try_fill_bytes(&mut *rnd)
-            .map_err(|_| Error::ComponentFailure)?;
+            .map_err(|_| Error::EntropyFailure)?;
         sign_with_rnd(sk, msg, &rnd, sig_out)
     }
 

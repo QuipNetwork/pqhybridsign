@@ -52,9 +52,9 @@ pub enum AbiError {
     /// Bytes remained past the length an encoding implied. Mirrors
     /// [`CoreError::TrailingBytes`].
     TrailingBytes = 7,
-    /// A component (the classical or post-quantum primitive) failed,
-    /// including when its hedging RNG reported an error. Mirrors
-    /// [`CoreError::ComponentFailure`].
+    /// A component (the classical or post-quantum primitive) failed for a
+    /// reason a retry cannot change, such as a key that does not decode.
+    /// Mirrors [`CoreError::ComponentFailure`].
     ComponentFailure = 8,
     /// A rotation payload carried an unknown rotation kind. Mirrors
     /// [`CoreError::BadRotationKind`]. Rotation itself is out of scope for
@@ -157,6 +157,14 @@ pub enum AbiError {
     /// A Substrate derivation path was not hard junctions only.
     /// Mirrors [`CoreError::InvalidDerivationPath`].
     InvalidDerivationPath = 24,
+    /// The random source reported an error while a hedged signature or VRF
+    /// proof read its seed. Mirrors [`CoreError::EntropyFailure`].
+    ///
+    /// Distinct from [`Self::ComponentFailure`] because the remedy differs:
+    /// that one is permanent for the same inputs, and this one is transient.
+    /// No leaf and no budget unit was spent, so the same call is safe to
+    /// retry once the random source recovers.
+    EntropyFailure = 25,
 }
 
 impl AbiError {
@@ -203,6 +211,7 @@ impl fmt::Display for AbiError {
             Self::InvalidProof => "hybrid VRF proof did not verify; no output derived",
             Self::HdIndexOutOfRange => "an HD account or index is not below 2^31",
             Self::InvalidDerivationPath => "not a hard-only Substrate derivation path",
+            Self::EntropyFailure => "the entropy source failed; nothing spent, safe to retry",
         };
         f.write_str(msg)
     }
@@ -228,6 +237,7 @@ impl From<CoreError> for AbiError {
             CoreError::InvalidProof => Self::InvalidProof,
             CoreError::HdIndexOutOfRange { .. } => Self::HdIndexOutOfRange,
             CoreError::InvalidDerivationPath => Self::InvalidDerivationPath,
+            CoreError::EntropyFailure => Self::EntropyFailure,
             // `CoreError` is `#[non_exhaustive]`: only a variant added after
             // this crate was written can reach this arm, since every
             // variant that exists today has its own arm above.
@@ -289,6 +299,7 @@ mod tests {
         assert_eq!(AbiError::InvalidProof.code(), 22);
         assert_eq!(AbiError::HdIndexOutOfRange.code(), 23);
         assert_eq!(AbiError::InvalidDerivationPath.code(), 24);
+        assert_eq!(AbiError::EntropyFailure.code(), 25);
     }
 
     #[test]
@@ -363,6 +374,10 @@ mod tests {
         assert_eq!(
             AbiError::from(CoreError::InvalidProof),
             AbiError::InvalidProof
+        );
+        assert_eq!(
+            AbiError::from(CoreError::EntropyFailure),
+            AbiError::EntropyFailure
         );
     }
 

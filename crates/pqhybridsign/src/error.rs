@@ -51,8 +51,13 @@ pub enum Error {
         /// The length actually supplied, greater than `expected`.
         actual: usize,
     },
-    /// A component failed, including when its hedging RNG reported an error.
+    /// A component failed for a reason a retry cannot change, such as a key
+    /// that does not decode.
     ComponentFailure,
+    /// The caller's RNG reported an error while a hedged operation read its
+    /// seed. Transient: no leaf and no budget unit was spent, so the same
+    /// call is safe to retry once the entropy source recovers.
+    EntropyFailure,
     /// A hybrid VRF proof did not verify under the public key and input it
     /// was presented with, so no output bytes were derived from it.
     ///
@@ -138,6 +143,9 @@ impl fmt::Display for Error {
                 )
             }
             Self::ComponentFailure => write!(f, "component algorithm failed"),
+            Self::EntropyFailure => {
+                write!(f, "entropy source failed; nothing spent, safe to retry")
+            }
             Self::InvalidProof => write!(f, "hybrid VRF proof did not verify; no output derived"),
             Self::BadRotationKind { kind } => {
                 write!(f, "rotation kind {kind:#04x} is not 0x01 or 0x02")

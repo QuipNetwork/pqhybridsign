@@ -52,6 +52,12 @@ sub_exception!(
     "A component algorithm (the classical or post-quantum primitive) failed."
 );
 sub_exception!(
+    EntropyFailureError,
+    "The operating system's random source reported an error during a hedged signature or VRF \
+     proof. Transient, unlike ComponentFailureError: no leaf and no budget unit was spent, so \
+     the same call is safe to retry."
+);
+sub_exception!(
     BadRotationKindError,
     "A rotation payload carried an unknown rotation kind."
 );
@@ -162,6 +168,7 @@ pub(crate) fn to_py_err(e: AbiError) -> PyErr {
         AbiError::HdIndexOutOfRange => HdIndexOutOfRangeError::new_err(msg),
         AbiError::InvalidDerivationPath => InvalidDerivationPathError::new_err(msg),
         AbiError::ComponentFailure => ComponentFailureError::new_err(msg),
+        AbiError::EntropyFailure => EntropyFailureError::new_err(msg),
         // `AbiError` is `#[non_exhaustive]`, so this arm is required by the
         // compiler even though every variant that exists today now has its
         // own arm above: it is what a variant added to the enum after this
@@ -192,6 +199,7 @@ pub(crate) fn register(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> 
         "ComponentFailureError",
         py.get_type::<ComponentFailureError>(),
     )?;
+    m.add("EntropyFailureError", py.get_type::<EntropyFailureError>())?;
     m.add(
         "BadRotationKindError",
         py.get_type::<BadRotationKindError>(),

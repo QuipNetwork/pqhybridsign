@@ -75,7 +75,7 @@ impl ClassicalScheme for Sr25519 {
         check_len(sig_out, Self::SIGNATURE_LEN)?;
         let mut seed = Zeroizing::new([0u8; 32]);
         rng.try_fill_bytes(&mut *seed)
-            .map_err(|_| Error::ComponentFailure)?;
+            .map_err(|_| Error::EntropyFailure)?;
         sign_with_rng(sk, msg, label, &mut SeededRng::new(*seed), sig_out)
     }
 
@@ -242,7 +242,7 @@ mod vrf_impl {
             check_len(proof_out, Self::PROOF_LEN)?;
             let mut seed = Zeroizing::new([0u8; 32]);
             rng.try_fill_bytes(&mut *seed)
-                .map_err(|_| Error::ComponentFailure)?;
+                .map_err(|_| Error::EntropyFailure)?;
             evaluate_with_rng(
                 sk,
                 label,

@@ -221,7 +221,10 @@ export class VrfKey {
      * A JavaScript `Error` if the stateless budget is spent
      * (`StatelessBudgetExhausted`), or if the store could not read or durably
      * record (`BudgetStoreFailed`). Any exception a budget method itself
-     * threw is re-thrown unchanged.
+     * threw is re-thrown unchanged. Under SR-SH, a JavaScript `Error` if the
+     * runtime's random source reports a failure (`EntropyFailure`). That
+     * failure is transient and spends no budget unit, so the same call is
+     * safe to retry.
      */
     prove(budget: any, input: Uint8Array): Uint8Array;
 }
@@ -492,7 +495,9 @@ export function secretKeyLen(suite: string): number;
  * suites, if `secret_key` is not exactly
  * `pqhybridsign_wasm::secretKeyLen(suite)` bytes, if `secret_key` does
  * not decode or a half of it is inconsistent with itself, or if the
- * runtime's random source reports a failure.
+ * runtime's random source reports a failure (`EntropyFailure`). That last
+ * failure is transient and spends nothing, so the same call is safe to
+ * retry.
  */
 export function sign(suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
 
@@ -800,7 +805,8 @@ export function vrfProofLen(suite: string): number;
  * `suite` is `"ED-SH"` or `"SR-SH"` (naming `deriveVrfStatelessKey` as the entry
  * point to use instead), if `secretKey` is not the suite's secret-key
  * length, if either component rejects its key, or if the runtime's random
- * source reports a failure.
+ * source reports a failure (`EntropyFailure`). That last failure is
+ * transient and spends nothing, so the same call is safe to retry.
  */
 export function vrfProve(suite: string, secret_key: Uint8Array, input: Uint8Array): Uint8Array;
 

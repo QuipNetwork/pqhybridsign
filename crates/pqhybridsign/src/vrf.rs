@@ -266,9 +266,9 @@ pub trait ClassicalVrf: ClassicalScheme {
     /// # Errors
     ///
     /// [`Error::BadLength`] if any buffer is the wrong size,
-    /// [`Error::ComponentFailure`] if the secret key does not decode or `rng`
-    /// reports an entropy error. The lengths are checked before `rng` is
-    /// read.
+    /// [`Error::ComponentFailure`] if the secret key does not decode,
+    /// [`Error::EntropyFailure`] if `rng` reports an error. The lengths are
+    /// checked before `rng` is read.
     fn vrf_evaluate(
         sk: &[u8],
         label: &'static [u8],
@@ -469,8 +469,9 @@ where
 ///
 /// [`Error::OutputBufferTooSmall`] if `proof_out` is shorter than
 /// [`proof_len`], [`Error::ComponentFailure`] if either component rejects
-/// its key or `rng` reports an entropy error. Discard `proof_out` on any
-/// error.
+/// its key, [`Error::EntropyFailure`] if `rng` reports an error. An entropy
+/// failure is transient and spends nothing, so the same call is safe to
+/// retry. Discard `proof_out` on any error.
 pub fn sign<S: Suite>(
     key: &SigningKey<'_, S>,
     input: &[u8],
@@ -1034,9 +1035,10 @@ mod stateless {
     /// spent, [`Error::BudgetStoreFailed`] if the store could not read the
     /// count or durably record the spend, [`Error::OutputBufferTooSmall`] if
     /// `proof_out` is shorter than [`proof_len_stateless`], or
-    /// [`Error::ComponentFailure`] if a component rejects its key or message,
-    /// or `rng` reports an entropy error. An entropy error spends no budget
-    /// unit, because the classical VRF reads `rng` before the charge.
+    /// [`Error::ComponentFailure`] if a component rejects its key or message.
+    /// [`Error::EntropyFailure`] if `rng` reports an error. That failure is
+    /// transient and spends no budget unit, because the classical VRF reads
+    /// `rng` before the charge, so the same call is safe to retry.
     /// Discard `proof_out` on any error.
     pub fn sign_stateless<S: StatefulSuite>(
         sk: &DedicatedVrfKey<S>,

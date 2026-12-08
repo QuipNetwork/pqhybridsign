@@ -242,9 +242,13 @@ pub fn signing_key_from_secret<'a, S: Suite>(
 /// context length in a single byte, so 255 is a hard ceiling rather than a
 /// buffer limit, and no feature or buffer size raises it.
 ///
-/// [`Error::ComponentFailure`] if a component rejects its key or `rng`
-/// reports an entropy error. Discard `sig_out` on any error. The classical
-/// component signs first, so its signature can already be in the buffer.
+/// [`Error::ComponentFailure`] if a component rejects its key.
+///
+/// [`Error::EntropyFailure`] if `rng` reports an error. That failure is
+/// transient and spends nothing, so the same call is safe to retry.
+///
+/// Discard `sig_out` on any error. The classical component signs first, so
+/// its signature can already be in the buffer.
 pub fn sign<S: Suite>(
     key: &SigningKey<'_, S>,
     msg: &[u8],

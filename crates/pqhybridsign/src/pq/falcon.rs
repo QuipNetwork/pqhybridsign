@@ -81,7 +81,7 @@ impl PqScheme for Falcon512 {
         }
         let mut seed = Zeroizing::new([0u8; 32]);
         rng.try_fill_bytes(&mut *seed)
-            .map_err(|_| Error::ComponentFailure)?;
+            .map_err(|_| Error::EntropyFailure)?;
         sign_with_seed(sk, msg, &seed, sig_out)
     }
 

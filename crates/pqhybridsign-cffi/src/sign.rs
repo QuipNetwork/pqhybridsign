@@ -25,9 +25,11 @@ use crate::suite::suite_from_code;
 /// [`pqhs_signature_len`](crate::pqhs_signature_len) needs for this
 /// message. `PQHS_ERR_COMPONENT_FAILURE` if `sk` does not decode or a half
 /// of it is inconsistent with itself, for example an Ed25519 half whose
-/// stored public key is not the public key of its seed, or if the process's
-/// random source reports a failure. `PQHS_ERR_NULL_POINTER` if a pointer
-/// paired with a nonzero length is null, or if `sig_written` is null.
+/// stored public key is not the public key of its seed.
+/// `PQHS_ERR_ENTROPY_FAILURE` if the process's random source reports a
+/// failure. That failure is transient and spends nothing, so the same call
+/// is safe to retry. `PQHS_ERR_NULL_POINTER` if a pointer paired with a
+/// nonzero length is null, or if `sig_written` is null.
 ///
 /// # Safety
 ///

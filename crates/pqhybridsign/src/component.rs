@@ -61,8 +61,9 @@ pub trait ClassicalScheme {
     /// [`Error::BadLength`](crate::error::Error::BadLength) if `sk` or
     /// `sig_out` is the wrong size.
     /// [`Error::ComponentFailure`](crate::error::Error::ComponentFailure) if
-    /// `sk` does not decode or `rng` reports an entropy error. The lengths
-    /// are checked before `rng` is read.
+    /// `sk` does not decode.
+    /// [`Error::EntropyFailure`](crate::error::Error::EntropyFailure) if `rng`
+    /// reports an error. The lengths are checked before `rng` is read.
     fn sign(
         sk: &[u8],
         msg: &[u8],
@@ -132,8 +133,9 @@ pub trait PqScheme {
     ///
     /// An error if a buffer is the wrong size.
     /// [`Error::ComponentFailure`](crate::error::Error::ComponentFailure) if
-    /// `sk` does not decode or `rng` reports an entropy error. The lengths
-    /// are checked before `rng` is read.
+    /// `sk` does not decode.
+    /// [`Error::EntropyFailure`](crate::error::Error::EntropyFailure) if `rng`
+    /// reports an error. The lengths are checked before `rng` is read.
     fn sign(
         sk: &[u8],
         msg: &[u8],
