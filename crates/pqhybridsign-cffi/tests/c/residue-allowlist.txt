@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Secret copies that tests/c/residue.c finds in the linked release library and
+# that this workspace cannot erase, because the copy is made inside a
+# dependency or is forced by a dependency's interface. DESIGN.md lists the
+# same copies under "Residual copies".
+#
+# One entry per line, four fields separated by spaces:
+#
+#   operation  needle  where  reason
+#
+#   operation  an operation name from residue.c, or a shell pattern over it
+#   needle     the name of the secret value, as residue.c prints it
+#   where      stack, heap or other
+#   reason     free text to the end of the line: which dependency, and why
+#              this workspace cannot wipe the copy
+#
+# A copy made by this workspace's own code does not belong here. Fix it.
+# Residue with no entry fails the check. An entry that matches no residue is
+# reported as stale: remove it.
