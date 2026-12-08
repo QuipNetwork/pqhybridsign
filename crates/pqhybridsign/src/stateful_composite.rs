@@ -930,12 +930,16 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
 
 /// Shared preamble for [`StatefulHybridSignatureScheme::verify_stateful`]
 /// and [`verify_stateless`](StatefulHybridSignatureScheme::verify_stateless):
-/// build `M'`, run the component precheck, and decode the wire signature far
-/// enough to read its `PathSelector`.
+/// decode the wire signature far enough to read its `PathSelector`, build
+/// `M'`, and run the component precheck.
 ///
-/// Returns `None` for anything that fails before a path is even known -- a
-/// malformed `ctx`/`msg` pairing, a precheck rejection, or an undecodable
-/// signature -- so both callers treat that the same as "reject", without
+/// The decode comes first because it reads only the key and the signature.
+/// An undecodable signature is then refused before `M'` is sized, allocated
+/// or copied, so refusing it costs the same for any `msg`.
+///
+/// Returns `None` for anything that fails before a path is even known -- an
+/// undecodable signature, a malformed `ctx`/`msg` pairing, or a precheck
+/// rejection -- so both callers treat that the same as "reject", without
 /// needing to know why.
 fn decode_for_verify<'a, S: StatefulSuite>(
     pk: &PublicKey<S>,
@@ -943,11 +947,6 @@ fn decode_for_verify<'a, S: StatefulSuite>(
     ctx: &[u8],
     sig: &'a [u8],
 ) -> Option<(Vec<u8>, PathSelectedSig<'a>)> {
-    let m_prime = transcript::<S>(pk, msg, ctx).ok()?;
-    if !<S::Pq as PqStatefulScheme>::precheck(&m_prime) {
-        return None;
-    }
-
     // Step 2 of `encoding_path`'s decode order. The bound is read out of
     // the verify key the *verifier* holds, which is the only
     // `maxSignatures` in reach that the signature under test cannot
@@ -968,6 +967,11 @@ fn decode_for_verify<'a, S: StatefulSuite>(
     let trusted_max = TrustedMaxSignatures::from_verified_bundle(max_signatures);
     let decoded =
         encoding_path::decode_path_selected(sig, trusted_max, &path_profile::<S>()).ok()?;
+
+    let m_prime = transcript::<S>(pk, msg, ctx).ok()?;
+    if !<S::Pq as PqStatefulScheme>::precheck(&m_prime) {
+        return None;
+    }
     Some((m_prime, decoded))
 }
 
@@ -1031,6 +1035,11 @@ mod tests {
         /// when the classical half already failed (no short circuit), or that
         /// it is never reached at all.
         static VERIFY_STATEFUL_CALLS: Cell<usize> = const { Cell::new(0) };
+
+        /// Counts calls into `FakePq::precheck` made by the current test.
+        /// The precheck is the first reader of `M'`, so a count that did not
+        /// move shows that verification stopped before it used one.
+        static PRECHECK_CALLS: Cell<usize> = const { Cell::new(0) };
 
         /// Counts calls into `FakeSecretKey::zeroize` made by the current
         /// test. Dropping a `SecretKey` is the only way a test can observe
@@ -1172,6 +1181,7 @@ mod tests {
             })
         }
         fn precheck(msg: &[u8]) -> bool {
+            bump(&PRECHECK_CALLS);
             // `msg` here is the built `M'`, not the raw application message.
             // The raw message closes `M'`, so the rigged sentinel is its last
             // byte, and a test triggers it by passing `[0xFF]` as the raw
@@ -2153,6 +2163,30 @@ mod tests {
             after > before,
             "verify_stateful must run even though the classical half already failed"
         );
+    }
+
+    /// A signature that does not decode is refused from its own bytes. The
+    /// precheck is the first step that reads `M'`, so it stands in for the
+    /// framing, which has no hook of its own.
+    #[test]
+    fn verify_decodes_the_signature_before_it_builds_the_transcript() {
+        let (mut sk, pk) = keygen::<FakeH>(&[10u8; 32], 4).expect("keygen");
+        let mut journal = adopted_journal(&Rc::new(RefCell::new(JournalState::default())), &sk);
+        let sig = FakeH::sign_stateful(&mut sk, &mut journal, b"ok", b"").expect("sign");
+        let truncated = sig[..sig.len() - 1].to_vec();
+        let mut trailing = sig.clone();
+        trailing.push(0);
+
+        let before = counter(&PRECHECK_CALLS);
+        for malformed in [&Vec::new(), &truncated, &trailing] {
+            assert!(!FakeH::verify_stateful(&pk, b"ok", b"", malformed));
+            assert!(!FakeH::verify_stateless(&pk, b"ok", b"", malformed));
+        }
+        assert_eq!(counter(&PRECHECK_CALLS), before, "stopped before `M'`");
+
+        // The control: a well-formed signature does reach the precheck.
+        assert!(FakeH::verify_stateful(&pk, b"ok", b"", &sig));
+        assert_eq!(counter(&PRECHECK_CALLS), before + 1);
     }
 
     /// The decoder's range check must use the bound the verify key actually

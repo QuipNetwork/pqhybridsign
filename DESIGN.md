@@ -293,9 +293,9 @@ decoder.
 | Path selected | EdSh, SrSh | `classical_sig(64) \|\| selector(1) \|\| body` |
 
 Decoding follows parse-do-not-validate. A composite value exists only after
-every check in section 6 passes. The fixed and delta-length verifiers check the
-structure of a signature before they build `M'`, so the cost to refuse a
-malformed signature does not grow with the message.
+every check in section 6 passes. Each signature verifier checks the structure
+of a signature before it builds `M'`, so the cost to refuse a malformed
+signature does not grow with the message.
 
 For EdSh and SrSh the decoder runs these steps in order:
 
