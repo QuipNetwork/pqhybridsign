@@ -809,8 +809,13 @@ static int g_budget_fails;
 
 static int budget_consumed(void *ctx, const uint8_t *key, size_t key_len, uint64_t *out) {
     (void)ctx;
-    if (!g_have_budget_entry || key_len != PQHS_BUDGET_KEY_LEN) return 1;
-    if (memcmp(key, g_budget_key, key_len) != 0) return 1;
+    if (key_len != PQHS_BUDGET_KEY_LEN) return 1;
+    /* Material never tracked has a count of zero. A nonzero return is a
+     * read failure. */
+    if (!g_have_budget_entry || memcmp(key, g_budget_key, key_len) != 0) {
+        *out = 0;
+        return 0;
+    }
     *out = g_budget_count;
     return 0;
 }
