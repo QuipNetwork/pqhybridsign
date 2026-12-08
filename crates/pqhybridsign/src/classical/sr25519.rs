@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn a_signature_does_not_verify_under_another_suite_context() {
         // The signing context is the suite label. This is the second
-        // separation layer below M-prime, per beads pqhs-8ep.9.
+        // separation layer below M-prime.
         let (sk, pk) = keypair(2);
         let mut sig = [0u8; 64];
         Sr25519::sign_deterministic(&sk, b"msg", b"nonce", SR_ML44, &mut sig).expect("sign");
