@@ -20,7 +20,7 @@
 use crate::secret_sha512::SecretSha512;
 use rand_core::block::{BlockRng, BlockRngCore};
 use rand_core::{CryptoRng, RngCore};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// One SHA-512 digest as the sixteen little-endian words `BlockRng` reads.
 ///
@@ -57,12 +57,11 @@ impl BlockRngCore for Sha512Counter {
         let mut hasher = SecretSha512::new();
         hasher.update(&self.state);
         hasher.update(&self.counter.to_be_bytes());
-        let mut digest = [0u8; 64];
+        let mut digest = Zeroizing::new([0u8; 64]);
         hasher.finalize_into(&mut digest);
         for (word, bytes) in results.0.iter_mut().zip(digest.as_chunks::<4>().0) {
             *word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
         }
-        digest.zeroize();
         self.counter += 1;
     }
 }

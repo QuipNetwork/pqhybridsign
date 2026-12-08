@@ -106,8 +106,8 @@ pub enum StatelessBudgetRejected {
         /// The budget this material was checked against.
         budget: u64,
     },
-    /// A store read or write failed. Nothing was recorded, so the same unit of budget is
-    /// still available once the storage fault is repaired.
+    /// A store read or write failed. Nothing was recorded, so the same unit
+    /// of budget is still available once the storage fault is repaired.
     StoreFailed,
 }
 

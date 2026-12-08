@@ -10,7 +10,7 @@
 use std::os::raw::c_int;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use crate::error::{PQHS_ERR_BAD_LENGTH, PQHS_ERR_NULL_POINTER, PQHS_ERR_PANIC};
+use crate::error::{PQHS_ERR_BAD_LENGTH, PQHS_ERR_NULL_POINTER, PQHS_ERR_PANIC, PQHS_OK};
 
 /// Borrow `len` bytes from `ptr` as `&[u8]`.
 ///
@@ -142,6 +142,43 @@ pub(crate) fn guard(body: impl FnOnce() -> c_int + std::panic::UnwindSafe) -> c_
     catch_unwind(AssertUnwindSafe(body)).unwrap_or(PQHS_ERR_PANIC)
 }
 
+/// As [`guard`], for an entry point that writes a signature or a proof into
+/// the caller's buffer `out`: after any nonzero return, `out` holds zeros.
+///
+/// Every signing and proving entry point routes through this, so the rule
+/// is kept here and not at each `return`. The clear runs after the panic
+/// guard, so it covers an argument rejected before the buffer was looked
+/// at, an error from the library, and a caught panic alike. A caller that
+/// reuses one buffer therefore never finds an earlier signature, or part of
+/// a new one, behind an error code.
+///
+/// The one case that cannot be cleared is a buffer this crate cannot
+/// borrow: a null `out` with a nonzero length, or a length above
+/// `isize::MAX`. The call fails on that argument anyway, and there is no
+/// memory to clear.
+///
+/// # Safety
+///
+/// The caller must guarantee that if `out` is non-null, it is valid for
+/// writes of exactly `out_len` bytes and that no reference `body` made to
+/// it outlives `body`.
+pub(crate) unsafe fn guard_output(
+    out: *mut u8,
+    out_len: usize,
+    body: impl FnOnce() -> c_int + std::panic::UnwindSafe,
+) -> c_int {
+    let code = guard(body);
+    if code != PQHS_OK {
+        // SAFETY: forwarded to the caller of `guard_output`. `body` has
+        // returned or unwound, so the slice it borrowed is gone and this is
+        // the only reference to the buffer.
+        if let Ok(out) = unsafe { borrow_slice_mut(out, out_len) } {
+            out.fill(0);
+        }
+    }
+    code
+}
+
 /// As [`guard`], for the entry points that have no error channel to report a
 /// caught panic through: [`crate::pqhs_profile_name`], which falls back to a
 /// null pointer, and the two handle-free functions,
@@ -247,13 +284,45 @@ mod tests {
     }
 
     #[test]
-    fn a_panic_inside_guard_is_caught_and_flattened() {
-        assert_eq!(guard(|| panic!("boom")), PQHS_ERR_PANIC);
+    fn guard_output_zeroes_the_buffer_on_every_nonzero_return() {
+        let mut out = [0xa5u8; 8];
+        // SAFETY: `out` is a live local buffer of the length passed.
+        let rc = unsafe { guard_output(out.as_mut_ptr(), out.len(), || PQHS_ERR_BAD_LENGTH) };
+        assert_eq!(rc, PQHS_ERR_BAD_LENGTH);
+        assert_eq!(out, [0u8; 8]);
+    }
+
+    /// The clear sits outside the panic guard. A panic is the one failure
+    /// that can leave a half-written buffer, so it must take the same path.
+    #[test]
+    fn guard_output_zeroes_the_buffer_after_a_caught_panic() {
+        let mut out = [0xa5u8; 8];
+        // SAFETY: as above.
+        let rc = unsafe { guard_output(out.as_mut_ptr(), out.len(), || panic!("boom")) };
+        assert_eq!(rc, PQHS_ERR_PANIC);
+        assert_eq!(out, [0u8; 8]);
     }
 
     #[test]
-    fn guard_passes_through_an_ordinary_result() {
-        assert_eq!(guard(|| 0), 0);
-        assert_eq!(guard(|| 7), 7);
+    fn guard_output_leaves_a_successful_buffer_alone() {
+        let mut out = [0xa5u8; 8];
+        // SAFETY: as above.
+        let rc = unsafe { guard_output(out.as_mut_ptr(), out.len(), || PQHS_OK) };
+        assert_eq!(rc, PQHS_OK);
+        assert_eq!(out, [0xa5u8; 8]);
+    }
+
+    /// A buffer that cannot be borrowed cannot be cleared. The code from
+    /// `body` still comes back, and nothing is dereferenced.
+    #[test]
+    fn guard_output_skips_a_buffer_it_cannot_borrow() {
+        // SAFETY: a null pointer is never dereferenced by `guard_output`.
+        let rc = unsafe { guard_output(std::ptr::null_mut(), 8, || PQHS_ERR_NULL_POINTER) };
+        assert_eq!(rc, PQHS_ERR_NULL_POINTER);
+    }
+
+    #[test]
+    fn a_panic_inside_guard_is_caught_and_flattened() {
+        assert_eq!(guard(|| panic!("boom")), PQHS_ERR_PANIC);
     }
 }

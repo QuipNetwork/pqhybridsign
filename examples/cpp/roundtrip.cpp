@@ -61,7 +61,7 @@ bool CheckSuite(uint8_t suite, const char *name) {
   std::vector<uint8_t> pk(pk_len, 0);
   std::vector<uint8_t> sig(sig_max_len, 0);
 
-  /* One fixed 32-byte master seed per suite, so a suite's keypair never
+  /* One fixed 32-byte root seed per suite, so a suite's keypair never
    * depends on another suite's. */
   uint8_t seed[32];
   std::memset(seed, static_cast<int>(suite), sizeof(seed));

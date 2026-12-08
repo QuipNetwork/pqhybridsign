@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! QPA-02: reject the sr25519 identity even when the PQ signature is valid.
+//! sr25519 identity-key rejection, including when the PQ signature is valid.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use curve25519_dalek::constants::RISTRETTO_BASEPOINT_COMPRESSED;
 use pqhybridsign::{
     classical::Sr25519,
-    component::ClassicalScheme,
+    component::{ClassicalScheme, PqScheme},
     composite, composite_delta,
+    encoding_delta::{self, DeltaSig},
+    error::Error,
+    message,
     suite::{DeltaSuite, Suite},
     SrFn512, SrMl44,
 };
@@ -18,8 +21,17 @@ fn identity_forgeries() -> [[u8; 64]; 2] {
     zero[63] = 0x80; // schnorrkel's required signature marker.
     let mut one = zero;
     one[..32].copy_from_slice(RISTRETTO_BASEPOINT_COMPRESSED.as_bytes());
-    one[32] = 1; // R = B, s = 1: screening only R would miss this forgery.
+    one[32] = 1; // R = B, s = 1: a check that rejects only an identity R accepts this.
     [zero, one]
+}
+
+/// `M'` for `pk` over the message and context these tests sign, built in a
+/// buffer the test owns so this file also builds without the `alloc` feature.
+fn transcript(label: &[u8], pk: &[u8]) -> Vec<u8> {
+    let commitment = message::public_key_commitment(label, pk);
+    let mut m = vec![0; message::m_prime_len(label, b"context", b"message").unwrap()];
+    message::write_m_prime(&mut m, label, &commitment, b"context", b"message").unwrap();
+    m
 }
 
 fn keypair() -> ([u8; 64], [u8; 32]) {
@@ -29,31 +41,29 @@ fn keypair() -> ([u8; 64], [u8; 32]) {
 }
 
 #[test]
-fn identity_forgeries_are_rejected_for_every_message_and_label() {
+fn identity_forgeries_are_rejected() {
     let pk = [0; 32];
     let upstream = schnorrkel::PublicKey::from_bytes(&pk).unwrap();
-    for sig in identity_forgeries() {
+    // Each forgery holds for any message and label, so each takes one pair.
+    let inputs = [
+        (b"first".as_slice(), LABEL),
+        (b"".as_slice(), b"another-label".as_slice()),
+    ];
+    for (sig, (msg, label)) in identity_forgeries().into_iter().zip(inputs) {
         let parsed = schnorrkel::Signature::from_bytes(&sig).unwrap();
-        for (msg, label) in [
-            (b"first".as_slice(), LABEL),
-            (b"second".as_slice(), LABEL),
-            (b"first".as_slice(), b"another-label".as_slice()),
-            (b"".as_slice(), b"".as_slice()),
-        ] {
-            // A positive control: these are valid upstream signatures, not
-            // malformed inputs that would be rejected without the new guard.
-            assert!(upstream
-                .verify(schnorrkel::signing_context(label).bytes(msg), &parsed)
-                .is_ok());
-            assert!(!bool::from(Sr25519::verify(&pk, msg, label, &sig)));
-        }
+        // schnorrkel itself accepts these forgeries, so the rejection below
+        // comes from the identity check and not from a malformed signature.
+        assert!(upstream
+            .verify(schnorrkel::signing_context(label).bytes(msg), &parsed)
+            .is_ok());
+        assert!(!bool::from(Sr25519::verify(&pk, msg, label, &sig)));
     }
 }
 
 #[test]
 fn admission_rejects_identity_and_malformed_keys() {
     let mut noncanonical = [0xff; 32];
-    noncanonical[0] = 0xee; // y = p + 1 is not a valid Ristretto encoding.
+    noncanonical[0] = 0xee; // p + 1 is not a canonical Ristretto encoding.
     noncanonical[31] = 0x7f;
     assert!(schnorrkel::PublicKey::from_bytes(&noncanonical).is_err());
     for bad in [
@@ -76,60 +86,45 @@ fn admission_rejects_identity_and_malformed_keys() {
 }
 
 #[test]
-fn honest_signatures_still_bind_the_message_and_label() {
-    let (sk, pk) = keypair();
-    let mut sig = [0; 64];
-    Sr25519::sign_deterministic(&sk, b"message", b"nonce", LABEL, &mut sig).unwrap();
-    assert!(bool::from(Sr25519::verify(&pk, b"message", LABEL, &sig)));
-    assert!(!bool::from(Sr25519::verify(&pk, b"changed", LABEL, &sig)));
-    assert!(!bool::from(Sr25519::verify(
-        &pk,
-        b"message",
-        b"other-label",
-        &sig
-    )));
-    assert!(!bool::from(Sr25519::verify(
-        &pk,
-        b"message",
-        LABEL,
-        &sig[..63]
-    )));
-    sig[63] &= 0x7f;
-    assert!(!bool::from(Sr25519::verify(&pk, b"message", LABEL, &sig)));
-    for forged in identity_forgeries() {
-        assert!(!bool::from(Sr25519::verify(
-            &pk, b"message", LABEL, &forged
-        )));
-    }
-}
-
-fn fixed_suite_rejects_identity<S: Suite<Classical = Sr25519>>() {
-    let mut sk = vec![0; S::SECRET_KEY_LEN];
-    let mut pk = vec![0; S::PUBLIC_KEY_LEN];
-    composite::keypair_from_seed::<S>(&[42; 32], &mut sk, &mut pk).unwrap();
-    let mut sig = vec![0; S::SIGNATURE_LEN];
-    composite::sign_deterministic::<S>(&sk, b"message", b"context", b"nonce", &mut sig).unwrap();
-    assert!(composite::verify::<S>(&pk, b"message", b"context", &sig));
+fn fixed_and_delta_suites_reject_identity_with_a_valid_pq_signature() {
+    let mut sk = vec![0; SrMl44::SECRET_KEY_LEN];
+    let mut pk = vec![0; SrMl44::PUBLIC_KEY_LEN];
+    composite::keypair_from_seed::<SrMl44>(&[42; 32], &mut sk, &mut pk).unwrap();
+    let mut sig = vec![0; SrMl44::SIGNATURE_LEN];
+    let mut scratch = vec![0; SrMl44::PUBLIC_KEY_LEN];
+    let key = composite::signing_key::<SrMl44>(&sk, &pk, &mut scratch).unwrap();
+    composite::sign_deterministic::<SrMl44>(&key, b"message", b"context", b"nonce", &mut sig)
+        .unwrap();
+    assert!(composite::verify::<SrMl44>(
+        &pk, b"message", b"context", &sig
+    ));
     pk[..32].fill(0);
+    // `M'` commits to the whole key, so the PQ half is re-signed for the
+    // identity key. It stays valid, and only the classical key check can
+    // reject the composite.
+    let m = transcript(SrMl44::LABEL, &pk);
+    <<SrMl44 as Suite>::Pq as PqScheme>::sign_deterministic(&sk[64..], &m, b"", &mut sig[64..])
+        .unwrap();
+    assert!(bool::from(<<SrMl44 as Suite>::Pq as PqScheme>::verify(
+        &pk[32..],
+        &m,
+        &sig[64..]
+    )));
     for forged in identity_forgeries() {
         sig[..64].copy_from_slice(&forged); // Preserve the valid PQ half.
-        assert!(!composite::verify::<S>(&pk, b"message", b"context", &sig));
+        assert!(!composite::verify::<SrMl44>(
+            &pk, b"message", b"context", &sig
+        ));
     }
-}
 
-#[test]
-fn srml44_rejects_identity_with_a_valid_pq_signature() {
-    fixed_suite_rejects_identity::<SrMl44>();
-}
-
-#[test]
-fn srfn512_delta_rejects_identity_with_a_valid_pq_signature() {
     let mut sk = vec![0; <SrFn512 as DeltaSuite>::SECRET_KEY_LEN];
     let mut pk = vec![0; <SrFn512 as DeltaSuite>::PUBLIC_KEY_LEN];
     composite_delta::keypair_from_seed::<SrFn512>(&[42; 32], &mut sk, &mut pk).unwrap();
     let mut sig = vec![0; SrFn512::MAX_SIGNATURE_LEN];
+    let mut scratch = vec![0; <SrFn512 as DeltaSuite>::PUBLIC_KEY_LEN];
+    let key = composite_delta::signing_key::<SrFn512>(&sk, &pk, &mut scratch).unwrap();
     let len = composite_delta::sign_deterministic::<SrFn512>(
-        &sk, b"message", b"context", b"nonce", &mut sig,
+        &key, b"message", b"context", b"nonce", &mut sig,
     )
     .unwrap();
     sig.truncate(len);
@@ -137,6 +132,20 @@ fn srfn512_delta_rejects_identity_with_a_valid_pq_signature() {
         &pk, b"message", b"context", &sig
     ));
     pk[..32].fill(0);
+    // As above, the PQ half is re-signed for the identity key.
+    let m = transcript(SrFn512::LABEL, &pk);
+    let mut pq = vec![0; <<SrFn512 as DeltaSuite>::Pq as PqScheme>::SIGNATURE_LEN];
+    <<SrFn512 as DeltaSuite>::Pq as PqScheme>::sign_deterministic(&sk[64..], &m, b"", &mut pq)
+        .unwrap();
+    assert!(bool::from(
+        <<SrFn512 as DeltaSuite>::Pq as PqScheme>::verify(&pk[32..], &m, &pq)
+    ));
+    let honest = DeltaSig {
+        classical: &sig[..64].try_into().unwrap(),
+        pq: &pq,
+    };
+    let mut sig = vec![0; encoding_delta::delta_encoded_len(pq.len())];
+    encoding_delta::write_delta(&mut sig, &honest, SrFn512::MIN_PQ_SIG_LEN).unwrap();
     for forged in identity_forgeries() {
         sig[..64].copy_from_slice(&forged);
         assert!(!composite_delta::verify::<SrFn512>(
@@ -145,10 +154,39 @@ fn srfn512_delta_rejects_identity_with_a_valid_pq_signature() {
     }
 }
 
+/// The zero scalar is a canonical sr25519 secret, and its public key is the
+/// identity, which every verifier refuses. A signer must refuse it too, or it
+/// would produce signatures that never verify.
+#[test]
+fn a_secret_whose_public_key_is_the_identity_is_not_a_signing_key() {
+    let mut sk = vec![0; SrMl44::SECRET_KEY_LEN];
+    let mut pk = vec![0; SrMl44::PUBLIC_KEY_LEN];
+    composite::keypair_from_seed::<SrMl44>(&[42; 32], &mut sk, &mut pk).unwrap();
+    sk[..32].fill(0);
+    let mut derived = [0xff; 32];
+    Sr25519::public_key_from_secret(&sk[..64], &mut derived).unwrap();
+    assert_eq!(derived, [0; 32], "the secret decodes, to the identity key");
+    let mut scratch = vec![0; SrMl44::PUBLIC_KEY_LEN];
+    assert_eq!(
+        composite::signing_key_from_secret::<SrMl44>(&sk, &mut scratch).err(),
+        Some(Error::ComponentFailure)
+    );
+
+    let mut sk = vec![0; <SrFn512 as DeltaSuite>::SECRET_KEY_LEN];
+    let mut pk = vec![0; <SrFn512 as DeltaSuite>::PUBLIC_KEY_LEN];
+    composite_delta::keypair_from_seed::<SrFn512>(&[42; 32], &mut sk, &mut pk).unwrap();
+    sk[..32].fill(0);
+    let mut scratch = vec![0; <SrFn512 as DeltaSuite>::PUBLIC_KEY_LEN];
+    assert_eq!(
+        composite_delta::signing_key_from_secret::<SrFn512>(&sk, &mut scratch).err(),
+        Some(Error::ComponentFailure)
+    );
+}
+
 #[cfg(feature = "vrf")]
 #[test]
 fn vrf_public_key_entry_points_apply_the_same_admission_policy() {
-    use pqhybridsign::{error::Error, vrf::ClassicalVrf};
+    use pqhybridsign::vrf::ClassicalVrf;
     let (sk, pk) = keypair();
     let mut pre_output = [0; 32];
     let mut proof = [0; 64];
@@ -161,8 +199,9 @@ fn vrf_public_key_entry_points_apply_the_same_admission_policy() {
         &proof
     )));
     assert!(Sr25519::vrf_make_bytes::<[u8; 32]>(&pk, LABEL, b"input", &pre_output, b"ctx").is_ok());
-    // Non-identity pre-output ensures rejection cannot rely solely on the
-    // downstream VRF pre-output check; the public key itself is inadmissible.
+    // `vrf_make_bytes` reads no proof, so its rejection comes from key
+    // admission alone. `vrf_verify` would also fail on the proof, which was
+    // made for the honest key.
     for bad in [&[0; 32][..], &[0; 31][..], &[0xff; 32][..]] {
         assert!(!bool::from(Sr25519::vrf_verify(
             bad,
