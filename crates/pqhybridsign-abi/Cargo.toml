@@ -25,7 +25,9 @@ publish = false
 # all.
 pqhybridsign = { path = "../pqhybridsign", version = "0.2.0", features = ["vrf", "mnemonic"] }
 rand_core.workspace = true
-zeroize.workspace = true
+# Not inherited from the workspace, which asks for 1.8: `zeroize_stack`,
+# which `src/stack.rs` is built on, arrived in 1.9.
+zeroize = { version = "1.9", default-features = false }
 
 [dev-dependencies]
 # The shared `MemoryBudget` test double. Path-only, so `cargo package`

@@ -77,6 +77,13 @@ functions are removed or changed, and every version field is 0.2.0.
   and a panic. In C, an output pointer that is itself rejected cannot be
   cleared.
 
+- The C, Python and WebAssembly bindings erase the stack that a
+  secret-handling call used before the call returns. Such a call needs more
+  stack for that. On x86-64 the need is 229 KiB for the FN-DSA suites
+  (177 KiB before), 177 KiB for the ML-DSA suites (136 KiB before) and
+  17 KiB for seed derivation and for ED-SH and SR-SH (10 KiB before).
+  Verification is not changed.
+
 ### Removed
 
 - `mnemonic::master_seed_from_mnemonic`, with
