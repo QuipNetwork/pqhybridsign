@@ -599,7 +599,7 @@ mod vrf_impl {
         };
         use crate::component::ClassicalScheme;
         use crate::vrf::{ClassicalVrf, PRE_OUTPUT_LEN};
-        use alloc::vec::Vec;
+        use std::vec::Vec;
 
         const LABEL: &[u8] = b"hybrid-ed25519-mldsa44-v1\0";
 
