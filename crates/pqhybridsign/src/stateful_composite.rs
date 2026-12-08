@@ -881,14 +881,15 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
         ctx: &[u8],
         sig: &Self::Signature,
     ) -> bool {
-        let Some((m_prime, decoded)) = decode_for_verify::<S>(pk, msg, ctx, sig) else {
+        let Some(decoded) = decode_for_verify::<S>(pk, sig) else {
             return false;
         };
         // Step 3 of `encoding_path`'s decode order, seen from the caller
         // that has already committed to one path: a selector naming the
-        // other path is refused here, before either component signature is
-        // checked, and the refusal does not depend on whether `signature`
-        // below would itself have verified. This is what keeps the
+        // other path is refused here, before `M'` is built or either
+        // component signature is checked, and the refusal does not depend
+        // on whether `signature` below would itself have verified. This is
+        // what keeps the
         // stateless path out of reach of a caller who asked for the
         // stateful one, as specification section 20.2 requires for ordinary
         // application messages.
@@ -897,7 +898,8 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
         };
         verify_components::<S>(
             pk,
-            &m_prime,
+            msg,
+            ctx,
             &decoded,
             signature,
             <S::Pq as PqStatefulScheme>::verify_stateful,
@@ -910,17 +912,18 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
         ctx: &[u8],
         sig: &Self::Signature,
     ) -> bool {
-        let Some((m_prime, decoded)) = decode_for_verify::<S>(pk, msg, ctx, sig) else {
+        let Some(decoded) = decode_for_verify::<S>(pk, sig) else {
             return false;
         };
         // The mirror image of the check in `verify_stateful`: a selector
-        // naming the stateful path is refused before any cryptography runs.
+        // naming the stateful path is refused before `M'` is built.
         let PathBody::Stateless { signature } = decoded.body else {
             return false;
         };
         verify_components::<S>(
             pk,
-            &m_prime,
+            msg,
+            ctx,
             &decoded,
             signature,
             <S::Pq as PqStatefulScheme>::verify_stateless,
@@ -928,25 +931,23 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
     }
 }
 
-/// Shared preamble for [`StatefulHybridSignatureScheme::verify_stateful`]
-/// and [`verify_stateless`](StatefulHybridSignatureScheme::verify_stateless):
-/// decode the wire signature far enough to read its `PathSelector`, build
-/// `M'`, and run the component precheck.
+/// The structural checks shared by
+/// [`StatefulHybridSignatureScheme::verify_stateful`] and
+/// [`verify_stateless`](StatefulHybridSignatureScheme::verify_stateless):
+/// decode the wire signature far enough to read its `PathSelector`.
 ///
-/// The decode comes first because it reads only the key and the signature.
-/// An undecodable signature is then refused before `M'` is sized, allocated
-/// or copied, so refusing it costs the same for any `msg`.
+/// This reads only the key and the signature. Each caller then matches the
+/// selector against its own path, and only [`verify_components`] builds
+/// `M'`. A signature that does not decode, or that names the other path, is
+/// therefore refused before `M'` is sized, allocated or copied, so refusing
+/// it costs the same for any `msg`.
 ///
-/// Returns `None` for anything that fails before a path is even known -- an
-/// undecodable signature, a malformed `ctx`/`msg` pairing, or a precheck
-/// rejection -- so both callers treat that the same as "reject", without
-/// needing to know why.
+/// Returns `None` for a signature that does not decode under the bound the
+/// verify key declares.
 fn decode_for_verify<'a, S: StatefulSuite>(
     pk: &PublicKey<S>,
-    msg: &[u8],
-    ctx: &[u8],
     sig: &'a [u8],
-) -> Option<(Vec<u8>, PathSelectedSig<'a>)> {
+) -> Option<PathSelectedSig<'a>> {
     // Step 2 of `encoding_path`'s decode order. The bound is read out of
     // the verify key the *verifier* holds, which is the only
     // `maxSignatures` in reach that the signature under test cannot
@@ -965,14 +966,7 @@ fn decode_for_verify<'a, S: StatefulSuite>(
     let max_signatures =
         <S::Pq as PqStatefulScheme>::max_signatures_from_vk(pk.pq_verify_key()).ok()?;
     let trusted_max = TrustedMaxSignatures::from_verified_bundle(max_signatures);
-    let decoded =
-        encoding_path::decode_path_selected(sig, trusted_max, &path_profile::<S>()).ok()?;
-
-    let m_prime = transcript::<S>(pk, msg, ctx).ok()?;
-    if !<S::Pq as PqStatefulScheme>::precheck(&m_prime) {
-        return None;
-    }
-    Some((m_prime, decoded))
+    encoding_path::decode_path_selected(sig, trusted_max, &path_profile::<S>()).ok()
 }
 
 /// `M'` over `msg` and `ctx`, committing to the complete verify-form `pk`.
@@ -984,28 +978,40 @@ fn transcript<S: StatefulSuite>(pk: &PublicKey<S>, msg: &[u8], ctx: &[u8]) -> Re
     m_prime(S::LABEL, &commitment, ctx, msg)
 }
 
-/// Verify the classical half of `decoded` against `m_prime`, and the
-/// post-quantum half of `component_signature` against `m_prime` through
-/// `verify_pq`, combining the two by bitwise AND.
+/// Build `M'` over `msg` and `ctx`, run the component precheck, then verify
+/// the classical half of `decoded` and the post-quantum half of
+/// `component_signature` against it through `verify_pq`, combining the two
+/// by bitwise AND.
 ///
-/// Called only once the caller has already matched `decoded.body` against
-/// the path it asked for, so by this point both halves are always checked:
-/// no short circuit stands between them, and neither the result nor the
-/// running time reveals which one rejected. Mirrors `composite::verify`.
+/// `M'` is built here and nowhere else on the verify side. This function
+/// takes the decoded signature and the component signature of the matched
+/// path, so the framing cannot run for a signature that did not decode or
+/// that names the other path.
+///
+/// Once `M'` passes the precheck both halves are always checked: no short
+/// circuit stands between them, and neither the result nor the running time
+/// reveals which one rejected. Mirrors `composite::verify`.
 fn verify_components<S: StatefulSuite>(
     pk: &PublicKey<S>,
-    m_prime: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
     decoded: &PathSelectedSig<'_>,
     component_signature: &[u8],
     verify_pq: impl FnOnce(&[u8], &[u8], &[u8]) -> subtle::Choice,
 ) -> bool {
+    let Ok(m_prime) = transcript::<S>(pk, msg, ctx) else {
+        return false;
+    };
+    if !<S::Pq as PqStatefulScheme>::precheck(&m_prime) {
+        return false;
+    }
     let classical_ok = <S::Classical as ClassicalScheme>::verify(
         pk.classical(),
-        m_prime,
+        &m_prime,
         S::LABEL,
         &decoded.classical[..],
     );
-    let pq_ok = verify_pq(pk.pq_verify_key(), m_prime, component_signature);
+    let pq_ok = verify_pq(pk.pq_verify_key(), &m_prime, component_signature);
     bool::from(classical_ok & pq_ok)
 }
 
@@ -2165,16 +2171,24 @@ mod tests {
         );
     }
 
-    /// A signature that does not decode is refused from its own bytes. The
-    /// precheck is the first step that reads `M'`, so it stands in for the
-    /// framing, which has no hook of its own.
+    /// A signature that does not decode, or that names the other path, is
+    /// refused from its own bytes.
+    ///
+    /// `M'` is built only inside `verify_components`, directly ahead of the
+    /// precheck, and that function needs the decoded signature and the
+    /// matched component signature. The function signatures hold the order;
+    /// this test holds that no refusal on structure reaches that function.
+    /// It cannot see a frame that some other code builds and never passes
+    /// to the precheck, because the framing has no hook of its own.
     #[test]
-    fn verify_decodes_the_signature_before_it_builds_the_transcript() {
+    fn verify_refuses_on_structure_before_it_builds_the_transcript() {
         let (mut sk, pk) = keygen::<FakeH>(&[10u8; 32], 4).expect("keygen");
         let mut journal = adopted_journal(&Rc::new(RefCell::new(JournalState::default())), &sk);
-        let sig = FakeH::sign_stateful(&mut sk, &mut journal, b"ok", b"").expect("sign");
-        let truncated = sig[..sig.len() - 1].to_vec();
-        let mut trailing = sig.clone();
+        let stateful = FakeH::sign_stateful(&mut sk, &mut journal, b"ok", b"").expect("sign");
+        let mut budget = MemoryStore::default();
+        let stateless = FakeH::sign_stateless(&sk, &mut budget, b"ok", b"").expect("sign");
+        let truncated = stateful[..stateful.len() - 1].to_vec();
+        let mut trailing = stateful.clone();
         trailing.push(0);
 
         let before = counter(&PRECHECK_CALLS);
@@ -2182,11 +2196,15 @@ mod tests {
             assert!(!FakeH::verify_stateful(&pk, b"ok", b"", malformed));
             assert!(!FakeH::verify_stateless(&pk, b"ok", b"", malformed));
         }
+        // Well formed, but each names the path the caller did not ask for.
+        assert!(!FakeH::verify_stateful(&pk, b"ok", b"", &stateless));
+        assert!(!FakeH::verify_stateless(&pk, b"ok", b"", &stateful));
         assert_eq!(counter(&PRECHECK_CALLS), before, "stopped before `M'`");
 
-        // The control: a well-formed signature does reach the precheck.
-        assert!(FakeH::verify_stateful(&pk, b"ok", b"", &sig));
-        assert_eq!(counter(&PRECHECK_CALLS), before + 1);
+        // The control: a signature on the caller's path does reach `M'`.
+        assert!(FakeH::verify_stateful(&pk, b"ok", b"", &stateful));
+        assert!(FakeH::verify_stateless(&pk, b"ok", b"", &stateless));
+        assert_eq!(counter(&PRECHECK_CALLS), before + 2);
     }
 
     /// The decoder's range check must use the bound the verify key actually
