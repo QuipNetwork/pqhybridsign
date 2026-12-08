@@ -21,24 +21,10 @@ header = """/* SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Every function here is prefixed `pqhs_`.
  *
- * For identity-bound signatures use the _versioned signing and verification
- * functions with PQHS_SIGNATURE_V2. Unversioned calls select v1. Select the
- * required version from the enclosing protocol because both versions use the
- * same signature encoding. SHRINCS uses the same leaf journal and stateless
- * budget across versions.
- *
- * For hybrid VRFs, pass PQHS_VRF_V1 or PQHS_VRF_V2 to the _versioned
- * functions for proving, verification and output derivation. Unversioned
- * VRF functions use v1. The proof bytes carry no version. Select it from
- * trusted protocol state. V2 binds the complete public key and changes the
- * derived output. For ED-SH and SR-SH, use a trusted verify-form key or
- * authenticate its SHRINCS bundle against the stored key before use. Both
- * versions use the same dedicated VRF key and stateless budget.
- *
  * --- Every entry point returns an error code ---
  *
  * `0` (PQHS_OK) is success. A nonzero return is one of the PQHS_ERR_*
- * constants below: 1..=24 mirror the Rust `pqhybridsign_abi::AbiError`
+ * constants below: 1..=25 mirror the Rust `pqhybridsign_abi::AbiError`
  * codes one for one, and 100 and above are this binding's own codes for
  * situations that only exist at a raw-pointer boundary. pqhs_error_message
  * turns any of them into a human-readable string. pqhs_verify is the one
@@ -50,8 +36,11 @@ header = """/* SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Every argument that can be checked before work starts is checked before
  * work starts: the suite, every pointer, and the exact length of every
- * fixed-size buffer. A call rejected on one of those has changed nothing
- * the caller can observe, so it is safe to fix the argument and call again.
+ * fixed-size buffer. A call rejected on one of those has spent no leaf and
+ * no budget unit and has changed no key, so it is safe to fix the argument
+ * and call again. The one thing it does change is the signature or proof
+ * output buffer, which holds zeros after every error; see "The caller owns
+ * every buffer" below.
  *
  * Three cases on the stateful path are different, and all three are
  * deliberate.
@@ -82,11 +71,22 @@ header = """/* SPDX-License-Identifier: AGPL-3.0-or-later
  * Every buffer parameter is a pointer plus a length. Passed this way, this
  * library never allocates a buffer it hands back, and never retains one
  * after a call returns. A length is always checked against what the call
- * needs before anything is written -- a caller-supplied length is never
+ * needs before any result is written -- a caller-supplied length is never
  * trusted past that check -- and a buffer that is too small comes back as
- * an error code, never a partial write past its bound. A null pointer is
+ * an error code, never a write past its bound. A null pointer is
  * likewise always an error code and never a dereference; a null pointer
  * paired with a length of 0 is read as an empty buffer, not an error.
+ *
+ * After any nonzero return from a signing or proving call, the caller's
+ * output buffer (`sig_out` or `proof_out`) holds zeros. That is all
+ * `sig_out_len` or `proof_out_len` bytes, including bytes past the
+ * signature or proof length, and it holds for every signing and proving
+ * function here and for every error code, an argument rejection and
+ * PQHS_ERR_PANIC included. The one exception is an output pointer that is
+ * itself unusable -- null with a nonzero length, or a length above
+ * PTRDIFF_MAX -- because there is no memory to clear. `sk_out` is not
+ * covered by this rule; "What an error code means" above says when it is
+ * written.
  *
  * No two pointer arguments to one call may refer to overlapping memory.
  * pqhs_sign_stateful detects and refuses the one overlap a C integrator is
@@ -104,7 +104,7 @@ header = """/* SPDX-License-Identifier: AGPL-3.0-or-later
  * --- Zeroizing secret key material is the caller's job ---
  *
  * Every secret key buffer this library reads or writes -- `sk`, `sk_out`,
- * the mnemonic-derived seed -- lives only in the caller's own buffers,
+ * the phrase-derived seed -- lives only in the caller's own buffers,
  * passed in and read back out, and there is nothing here for this library
  * to wipe on shutdown for those. Wiping a secret key buffer once you are
  * done with it is your own responsibility.

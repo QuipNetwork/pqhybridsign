@@ -28,6 +28,10 @@ impl ClassicalScheme for Ed25519Stub {
     fn derive(_s: &[u8; 32], _sk: &mut [u8], _pk: &mut [u8]) -> Result<()> {
         Ok(())
     }
+    fn public_key_from_secret(_sk: &[u8], pk: &mut [u8]) -> Result<()> {
+        pk.fill(0);
+        Ok(())
+    }
     fn sign(
         _a: &[u8],
         _b: &[u8],
@@ -59,6 +63,10 @@ impl PqScheme for MlDsaStub {
     const SEED_LEN: usize = 32;
     const IS_DETERMINISTIC: bool = true;
     fn derive(_s: &[u8], _sk: &mut [u8], _pk: &mut [u8]) -> Result<()> {
+        Ok(())
+    }
+    fn public_key_from_secret(_sk: &[u8], pk: &mut [u8]) -> Result<()> {
+        pk.fill(0);
         Ok(())
     }
     fn sign(
@@ -142,6 +150,10 @@ macro_rules! hash_classical_impl {
             fn derive(seed: &[u8; 32], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()> {
                 classical_derive(seed, sk_out, pk_out)
             }
+            fn public_key_from_secret(sk: &[u8], pk: &mut [u8]) -> Result<()> {
+                pk.copy_from_slice(&classical_public(sk));
+                Ok(())
+            }
             fn sign(
                 sk: &[u8],
                 msg: &[u8],
@@ -168,7 +180,7 @@ macro_rules! hash_classical_impl {
 }
 
 pub struct LimitedClassical;
-hash_classical_impl!(LimitedClassical, "limited", 64);
+hash_classical_impl!(LimitedClassical, "limited", 96);
 
 hash_classical_impl!(HashClassical, "ed25519");
 hash_classical_impl!(HashClassicalSr, "sr25519");
@@ -198,6 +210,10 @@ macro_rules! hash_pq_impl {
                 pk_out.copy_from_slice(&pq_public(sk_out));
                 Ok(())
             }
+            fn public_key_from_secret(sk: &[u8], pk: &mut [u8]) -> Result<()> {
+                pk.copy_from_slice(&pq_public(sk));
+                Ok(())
+            }
             fn sign(
                 sk: &[u8],
                 msg: &[u8],
@@ -224,13 +240,6 @@ macro_rules! hash_pq_impl {
 }
 
 hash_pq_impl!(HashPq, "mldsa44", 128);
-
-pub struct LongNamePq;
-hash_pq_impl!(
-    LongNamePq,
-    "custom-pq-component-with-a-long-suite-registry-token",
-    96
-);
 
 /// A fixed-signature-length post-quantum stub for `DeltaSuite` tests. Real
 /// FN-DSA-512 signatures under `fn-dsa` 0.4.0 are fixed-length too (see

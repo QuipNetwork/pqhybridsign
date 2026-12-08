@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! ed25519 strict RFC 8032 checks. Need std (curve25519-dalek, getrandom, alloc).
+//! Ed25519 weak-key rejection, and strict RFC 8032 checks on this crate's
+//! own output. Need std (curve25519-dalek, getrandom, alloc).
 #![cfg(feature = "std")]
 // Integration test binary: `cfg(test)` is always true here. `unwrap`/
 // `expect`/`panic` are the normal way a test fails; the `hybrid_suite!`
@@ -15,9 +16,6 @@
         unreachable_pub
     )
 )]
-//! QPA-01: public-key admission and signature verification must reject
-//! small-order Ed25519 keys, while preserving the remaining ZIP-215 rules.
-//! All security verdicts are hard assertions, including the legacy vectors.
 
 #[path = "support/mod.rs"]
 mod support;
@@ -25,7 +23,11 @@ mod support;
 use curve25519_dalek::edwards::CompressedEdwardsY;
 use pqhybridsign::classical::Ed25519;
 use pqhybridsign::EdMl44;
-use pqhybridsign::{component::ClassicalScheme, composite, suite::Suite};
+use pqhybridsign::{
+    component::{ClassicalScheme, PqScheme},
+    composite,
+    suite::Suite,
+};
 use support::{strict, weak_public_keys};
 
 const LABEL: &[u8] = b"hybrid-ed25519-mldsa44-v1\0";
@@ -36,7 +38,7 @@ fn keypair(seed: u8) -> ([u8; 64], [u8; 32]) {
     (sk, pk)
 }
 
-/// Hard-failing tests: this crate's own ed25519 output must stay valid under
+/// This crate's own ed25519 output must stay valid under
 /// both ZIP-215 and strict RFC 8032, for every seed and message tried.
 mod own_outputs {
     use super::*;
@@ -81,9 +83,8 @@ mod own_outputs {
     }
 
     /// The checked-in golden vectors are this crate's own pinned output, so
-    /// they belong to the hard-failing class: a golden ed25519 half that
-    /// stops satisfying the strict equation means the signing path
-    /// regressed, not that some third-party verifier changed its mind.
+    /// a golden ed25519 half that stops satisfying the strict equation means
+    /// the signing path regressed.
     ///
     /// Covers EdMl44 and EdFn512, the two ed25519-based suites. The ed25519
     /// component signs `M'`, which the composite layer builds, so the
@@ -107,7 +108,8 @@ mod own_outputs {
             let sig = hex::decode(&v.signature_hex).expect("sig hex");
             let ctx = hex::decode(&v.ctx_hex).expect("ctx hex");
             let msg = hex::decode(&v.msg_hex).expect("msg hex");
-            let m_prime = message::m_prime(label, &ctx, &msg).expect("M'");
+            let commitment = message::public_key_commitment(label, &pk);
+            let m_prime = message::m_prime(label, &commitment, &ctx, &msg).expect("M'");
 
             // Classical-first serialization: the ed25519 half is the leading
             // 32 bytes of the composite public key and the leading 64 of the
@@ -163,8 +165,8 @@ fn pinned_weak_key_vectors_are_rejected() {
     assert_eq!(vectors.len(), 3);
     for vector in vectors {
         let (pk, msg, sig) = parse_vector(&vector);
-        // Control: this remains a valid ZIP-215 forgery; our additional key
-        // policy is what must reject it.
+        // Control: ed25519-zebra alone accepts this forgery, so only the key
+        // policy rejects it.
         assert!(ed25519_zebra::VerificationKey::try_from(pk)
             .unwrap()
             .verify(&sig.into(), &msg)
@@ -175,22 +177,24 @@ fn pinned_weak_key_vectors_are_rejected() {
 }
 
 #[test]
-fn all_small_order_keys_and_aliases_are_rejected_for_every_message() {
+fn all_small_order_keys_and_aliases_are_rejected() {
     let mut sig = [0u8; 64];
     sig[0] = 1; // R = identity, s = 0.
-    for pk in weak_public_keys() {
+                // The forgery holds for any message, so the keys share three messages
+                // between them rather than each key repeating all three.
+    let messages = [b"first".as_slice(), b"second".as_slice(), b""];
+    for (i, pk) in weak_public_keys().into_iter().enumerate() {
         assert!(CompressedEdwardsY(pk)
             .decompress()
             .unwrap()
             .is_small_order());
         assert!(!Ed25519::public_key_is_valid(&pk));
-        for msg in [b"first".as_slice(), b"second".as_slice(), b""] {
-            assert!(ed25519_zebra::VerificationKey::try_from(pk)
-                .unwrap()
-                .verify(&sig.into(), msg)
-                .is_ok());
-            assert!(!bool::from(Ed25519::verify(&pk, msg, LABEL, &sig)));
-        }
+        let msg = messages[i % messages.len()];
+        assert!(ed25519_zebra::VerificationKey::try_from(pk)
+            .unwrap()
+            .verify(&sig.into(), msg)
+            .is_ok());
+        assert!(!bool::from(Ed25519::verify(&pk, msg, LABEL, &sig)));
     }
 }
 
@@ -247,7 +251,7 @@ fn cofactored_verification_and_small_order_r_remain_supported() {
     use curve25519_dalek::constants::{ED25519_BASEPOINT_POINT, EIGHT_TORSION};
     use curve25519_dalek::scalar::Scalar;
     use sha2::{Digest, Sha512};
-    let msg = b"QPA-01 restricts the public key, not R";
+    let msg = b"admission restricts the public key, not R";
     for point in [
         ED25519_BASEPOINT_POINT,
         ED25519_BASEPOINT_POINT + EIGHT_TORSION[1],
@@ -255,7 +259,8 @@ fn cofactored_verification_and_small_order_r_remain_supported() {
         let pk = point.compress().to_bytes();
         // Keep non-canonical R encodings and the scalar bound pinned too.
         for r in weak_public_keys() {
-            // Known prime-order secret = 1, nonce = 0. R has small order.
+            // Secret 1 and nonce 0 give s = k. R and any torsion in A vanish
+            // under the cofactor.
             let mut sig = [0u8; 64];
             sig[..32].copy_from_slice(&r);
             let challenge = Scalar::from_hash(
@@ -277,32 +282,49 @@ fn cofactored_verification_and_small_order_r_remain_supported() {
     }
 }
 
+/// The composite verifiers reach the classical key check. The primitive
+/// tests above own the inventory of weak encodings, so each verifier here
+/// takes one: an order-8 point for the fixed form, and a non-canonical alias
+/// for the delta form.
 #[test]
-fn edml44_rejects_weak_classical_keys_even_with_valid_pq_signatures() {
+fn composite_verifiers_reject_a_weak_classical_key_even_with_valid_pq_signatures() {
+    use pqhybridsign::{composite_delta, suite::DeltaSuite, EdFn512};
+    let weak = weak_public_keys();
+
     let mut sk = vec![0; EdMl44::SECRET_KEY_LEN];
     let mut pk = vec![0; EdMl44::PUBLIC_KEY_LEN];
     composite::keypair_from_seed::<EdMl44>(&[0x7b; 32], &mut sk, &mut pk).unwrap();
     let mut sig = vec![0; EdMl44::SIGNATURE_LEN];
-    composite::sign_deterministic::<EdMl44>(&sk, b"message", b"ctx", b"", &mut sig).unwrap();
+    let mut scratch = vec![0; EdMl44::PUBLIC_KEY_LEN];
+    let key = composite::signing_key::<EdMl44>(&sk, &pk, &mut scratch).unwrap();
+    composite::sign_deterministic::<EdMl44>(&key, b"message", b"ctx", b"", &mut sig).unwrap();
     assert!(composite::verify::<EdMl44>(&pk, b"message", b"ctx", &sig));
     assert!(!composite::verify::<EdMl44>(&pk, b"changed", b"ctx", &sig));
     sig[..64].fill(0);
     sig[0] = 1;
-    for weak in weak_public_keys() {
-        pk[..32].copy_from_slice(&weak);
-        assert!(!composite::verify::<EdMl44>(&pk, b"message", b"ctx", &sig));
-    }
-}
+    pk[..32].copy_from_slice(&weak[1]);
+    // Control: `M'` commits to the whole key, so the PQ half is re-signed for
+    // the weak key and verifies on its own. Only the classical key check can
+    // reject the composite.
+    let commitment = pqhybridsign::message::public_key_commitment(EdMl44::LABEL, &pk);
+    let m = pqhybridsign::message::m_prime(EdMl44::LABEL, &commitment, b"ctx", b"message").unwrap();
+    <<EdMl44 as Suite>::Pq as PqScheme>::sign_deterministic(&sk[64..], &m, b"", &mut sig[64..])
+        .unwrap();
+    assert!(bool::from(<<EdMl44 as Suite>::Pq as PqScheme>::verify(
+        &pk[32..],
+        &m,
+        &sig[64..]
+    )));
+    assert!(!composite::verify::<EdMl44>(&pk, b"message", b"ctx", &sig));
 
-#[test]
-fn edfn512_rejects_weak_classical_keys_even_with_valid_pq_signatures() {
-    use pqhybridsign::{composite_delta, suite::DeltaSuite, EdFn512};
     let mut sk = vec![0; EdFn512::SECRET_KEY_LEN];
     let mut pk = vec![0; EdFn512::PUBLIC_KEY_LEN];
     composite_delta::keypair_from_seed::<EdFn512>(&[0x5a; 32], &mut sk, &mut pk).unwrap();
     let mut sig = vec![0; EdFn512::MAX_SIGNATURE_LEN];
+    let mut scratch = vec![0; EdFn512::PUBLIC_KEY_LEN];
+    let key = composite_delta::signing_key::<EdFn512>(&sk, &pk, &mut scratch).unwrap();
     let len =
-        composite_delta::sign_deterministic::<EdFn512>(&sk, b"message", b"ctx", b"", &mut sig)
+        composite_delta::sign_deterministic::<EdFn512>(&key, b"message", b"ctx", b"", &mut sig)
             .unwrap();
     sig.truncate(len);
     assert!(composite_delta::verify::<EdFn512>(
@@ -311,12 +333,29 @@ fn edfn512_rejects_weak_classical_keys_even_with_valid_pq_signatures() {
     assert!(!composite_delta::verify::<EdFn512>(
         &pk, b"changed", b"ctx", &sig
     ));
-    sig[..64].fill(0);
-    sig[0] = 1;
-    for weak in weak_public_keys() {
-        pk[..32].copy_from_slice(&weak);
-        assert!(!composite_delta::verify::<EdFn512>(
-            &pk, b"message", b"ctx", &sig
-        ));
-    }
+    pk[..32].copy_from_slice(&weak[weak.len() - 1]);
+    // Control: the PQ half is re-signed for the weak key and verifies on its
+    // own.
+    let commitment = pqhybridsign::message::public_key_commitment(EdFn512::LABEL, &pk);
+    let m =
+        pqhybridsign::message::m_prime(EdFn512::LABEL, &commitment, b"ctx", b"message").unwrap();
+    let mut pq = vec![0; <<EdFn512 as DeltaSuite>::Pq as PqScheme>::SIGNATURE_LEN];
+    <<EdFn512 as DeltaSuite>::Pq as PqScheme>::sign_deterministic(&sk[64..], &m, b"", &mut pq)
+        .unwrap();
+    assert!(bool::from(
+        <<EdFn512 as DeltaSuite>::Pq as PqScheme>::verify(&pk[32..], &m, &pq)
+    ));
+    let mut classical = [0; 64];
+    classical[0] = 1;
+    let sig = pqhybridsign::encoding_delta::encode_delta(
+        &pqhybridsign::encoding_delta::DeltaSig {
+            classical: &classical,
+            pq: &pq,
+        },
+        EdFn512::MIN_PQ_SIG_LEN,
+    )
+    .unwrap();
+    assert!(!composite_delta::verify::<EdFn512>(
+        &pk, b"message", b"ctx", &sig
+    ));
 }

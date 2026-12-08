@@ -29,11 +29,12 @@
 //! key, and (on the 256s profiles only) imports the secret key and checks
 //! the leaf counter.
 //!
-//! `golden_stateful.rs` re-signs stateful leaves live and only compiles under
-//! `profile-256s`. Obtaining a secret key to re-sign with requires `keygen`
-//! or `SecretKey::import`, and both cost about 47 seconds at the 128s
-//! profiles. This binary never signs under any profile: the import path is
-//! gated to 256s so the 128s suites stay under a second.
+//! Obtaining a secret key to sign with requires `keygen` or
+//! `SecretKey::import`, and both cost about 47 seconds at the 128s profiles.
+//! This binary never signs under any profile: the import path is gated to
+//! 256s so the 128s suites stay under a second. `golden_stateful.rs` checks
+//! the H5 and H6 vectors for the active profile the same way, and signs only
+//! in its ignored generators.
 //!
 //! Verification costs under a second at every profile. See the cost trap in
 //! `fixture/mod.rs` before adding any path that imports a secret key at 128s.
@@ -41,6 +42,7 @@
 mod fixture;
 
 use pqhybridsign::component::PqStatefulScheme;
+use pqhybridsign::error::Error;
 use pqhybridsign::shrincs::{EdSh, PublicKey, ShrincsScheme, SrSh};
 use pqhybridsign::stateful::StatefulHybridSignatureScheme;
 
@@ -60,7 +62,7 @@ where
         f.suite
     );
     assert_eq!(f.max_signatures, 4);
-    assert_eq!(f.master_seed.len(), 32);
+    assert_eq!(f.root_seed.len(), 32);
     assert_eq!(f.stateful_leaf_index, 1);
     assert!(!f.secret_key.is_empty());
     assert!(!f.public_key.is_empty());
@@ -101,10 +103,11 @@ where
         f.suite
     );
 
-    // Cross-suite: reject at admission or at signature verification. An
-    // sr25519 encoding need not decode to an admissible Ed25519 point; since
-    // QPA-01, matching byte lengths alone no longer guarantee import succeeds.
+    // Cross-suite: the other suite's key must be rejected, by admission or by
+    // signature verification. An sr25519 encoding need not decode to an
+    // admissible Ed25519 point, so admission may fail first.
     let other_pk = PublicKey::<S>::from_bytes(other_pk_bytes);
+    assert!(matches!(other_pk, Ok(_) | Err(Error::ComponentFailure)));
     assert!(
         !other_pk.as_ref().is_ok_and(|key| S::verify_stateful(
             key,
@@ -155,15 +158,64 @@ where
 }
 
 #[test]
-fn ed_sh_fixture_golden_vectors_verify() {
+fn stateful_fixture_golden_vectors_verify() {
+    // Each suite's fixture, with the other suite's key as the foreign one.
+    check_suite::<EdSh>(fixture::ed_sh(), "ED-SH", &fixture::sr_sh().public_key);
+    check_suite::<SrSh>(fixture::sr_sh(), "SR-SH", &fixture::ed_sh().public_key);
+}
+
+/// Both stateful public-key constructors refuse a key whose Ed25519 half has
+/// small order, even when its PQ half is the fixture's real verify key.
+#[test]
+fn ed_sh_import_rejects_a_small_order_classical_key() {
+    use curve25519_dalek::constants::EIGHT_TORSION;
+
     let f = fixture::ed_sh();
-    let other = fixture::sr_sh();
-    check_suite::<EdSh>(f, "ED-SH", &other.public_key);
+    let pk = PublicKey::<EdSh>::from_bytes(&f.public_key).expect("honest key imports");
+    let stored = pk.stored_form().expect("stored form");
+    PublicKey::<EdSh>::from_stored_commitment_and_bundle(&stored, pk.pq_verify_key())
+        .expect("honest stored key imports");
+
+    for point in EIGHT_TORSION {
+        let weak = point.compress().to_bytes();
+
+        let mut bytes = f.public_key.clone();
+        bytes[..32].copy_from_slice(&weak);
+        assert_eq!(
+            PublicKey::<EdSh>::from_bytes(&bytes).err(),
+            Some(Error::ComponentFailure)
+        );
+
+        let mut weak_stored = stored.clone();
+        weak_stored[..32].copy_from_slice(&weak);
+        assert_eq!(
+            PublicKey::<EdSh>::from_stored_commitment_and_bundle(&weak_stored, pk.pq_verify_key())
+                .err(),
+            Some(Error::ComponentFailure)
+        );
+    }
 }
 
 #[test]
-fn sr_sh_fixture_golden_vectors_verify() {
+fn sr_sh_import_rejects_an_identity_classical_key() {
     let f = fixture::sr_sh();
-    let other = fixture::ed_sh();
-    check_suite::<SrSh>(f, "SR-SH", &other.public_key);
+    let pk = PublicKey::<SrSh>::from_bytes(&f.public_key).expect("honest key imports");
+    let stored = pk.stored_form().expect("stored form");
+    PublicKey::<SrSh>::from_stored_commitment_and_bundle(&stored, pk.pq_verify_key())
+        .expect("honest stored key imports");
+
+    let mut bytes = f.public_key.clone();
+    bytes[..32].fill(0);
+    assert_eq!(
+        PublicKey::<SrSh>::from_bytes(&bytes).err(),
+        Some(Error::ComponentFailure)
+    );
+
+    let mut weak_stored = stored;
+    weak_stored[..32].fill(0);
+    assert_eq!(
+        PublicKey::<SrSh>::from_stored_commitment_and_bundle(&weak_stored, pk.pq_verify_key())
+            .err(),
+        Some(Error::ComponentFailure)
+    );
 }

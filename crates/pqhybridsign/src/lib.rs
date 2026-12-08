@@ -17,10 +17,16 @@ Six suites, all AND-composed from a classical and a post-quantum half:
 
 # Hedged operations
 
-When the caller's RNG reports an entropy error during hedged signing or VRF
-generation, the component returns [`error::Error::ComponentFailure`]. Discard
-the entire signature or proof buffer on any error. An earlier component may
-already have written its output.
+When the caller's RNG reports an error during hedged signing or VRF
+generation, the call returns [`error::Error::EntropyFailure`]. The failure is
+transient. It spends no leaf and no budget unit, so the same call is safe to
+retry.
+
+# Output buffers
+
+The signing and proving functions in [`composite`], [`composite_delta`] and
+`vrf`, and `rotation::sign_rotation`, write into a buffer the caller owns. On
+any error they zero the whole buffer, so it holds no usable data.
 
 # Module layout
 
@@ -66,7 +72,6 @@ pub mod budget;
 pub mod component;
 pub mod composite;
 pub mod composite_delta;
-pub mod composite_v2;
 pub mod derive;
 pub mod encoding_delta;
 pub mod encoding_path;
@@ -75,8 +80,6 @@ pub mod message;
 #[cfg(feature = "mnemonic")]
 pub mod mnemonic;
 pub mod policy;
-#[cfg(feature = "quip-hd")]
-pub mod quip_hd;
 pub mod rotation;
 mod secret_sha512;
 mod seeded_rng;
@@ -89,9 +92,6 @@ pub mod suite;
 // schnorrkel's VRF code or the ed25519 ECVRF.
 #[cfg(feature = "vrf")]
 pub mod vrf;
-/// Explicit identity-bound v2 VRF entry points for lattice suites.
-#[cfg(feature = "vrf")]
-pub mod vrf_v2;
 
 // Lattice suites EdMl44 through SrFn512, over `ed25519-zebra`, `schnorrkel`,
 // `fips204`, and `fn-dsa`. Always compiled.

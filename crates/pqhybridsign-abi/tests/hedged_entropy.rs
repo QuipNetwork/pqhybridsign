@@ -8,21 +8,33 @@ use pqhybridsign::{
     component::{ClassicalScheme, PqScheme},
     error::Error,
     pq::{Falcon512, MlDsa44},
-    vrf::ClassicalVrf,
+    vrf::{ClassicalVrf, PRE_OUTPUT_LEN},
 };
-use pqhybridsign_abi::{self as abi, AbiError, SignatureVersion, Suite, VrfVersion};
+use pqhybridsign_abi::{self as abi, AbiError, Suite};
 use rand_core::{CryptoRng, RngCore};
 
+/// An entropy source whose first `successful_reads` reads succeed and whose
+/// later reads fail. The infallible methods panic, so a test also fails if a
+/// hedged path goes back to a read that cannot report an error.
 struct TestEntropy {
     successful_reads: usize,
     attempts: usize,
+    /// The byte every successful read is filled with.
+    seed_byte: u8,
 }
 
 impl TestEntropy {
     fn new(successful_reads: usize) -> Self {
+        Self::with_seed_byte(successful_reads, 0x51)
+    }
+
+    /// As [`TestEntropy::new`], with another seed. Two calls with one seed
+    /// make sr25519 sign the same bytes twice.
+    fn with_seed_byte(successful_reads: usize, seed_byte: u8) -> Self {
         Self {
             successful_reads,
             attempts: 0,
+            seed_byte,
         }
     }
 }
@@ -42,13 +54,11 @@ impl RngCore for TestEntropy {
     fn try_fill_bytes(&mut self, bytes: &mut [u8]) -> Result<(), rand_core::Error> {
         self.attempts += 1;
         if self.attempts > self.successful_reads {
-            // An RNG may report failure after writing part of the destination.
-            bytes[0] = 0x81;
             return Err(NonZeroU32::new(rand_core::Error::CUSTOM_START)
                 .unwrap()
                 .into());
         }
-        bytes.fill(0x51);
+        bytes.fill(self.seed_byte);
         Ok(())
     }
 }
@@ -61,73 +71,166 @@ fn secret_key(suite: Suite) -> Vec<u8> {
 }
 
 #[test]
-fn hedged_signature_propagates_each_component_entropy_failure() {
-    for (suite, draws) in [
-        (Suite::EdFn512, 1),
-        (Suite::SrFn512, 2),
-        (Suite::EdMl44, 1),
-        (Suite::SrMl44, 2),
-    ] {
+fn hedged_signing_returns_an_entropy_failure() {
+    // `completed` is the number of entropy reads that succeed before the
+    // failing one, and each row fails in a different component: ML-DSA-44,
+    // sr25519, then FN-DSA-512. In the first and last rows the classical half
+    // has already written its signature when the read fails, because ed25519
+    // signs without entropy and sr25519 has had its read.
+    for (suite, completed) in [(Suite::EdMl44, 0), (Suite::SrMl44, 0), (Suite::SrFn512, 1)] {
         let secret = secret_key(suite);
         let mut signature = vec![0; abi::signature_len(suite)];
-        for version in [SignatureVersion::V1, SignatureVersion::V2] {
-            for completed in 0..draws {
-                let mut rng = TestEntropy::new(completed);
-                assert_eq!(
-                    version.sign(
-                        suite,
-                        &secret,
-                        b"message",
-                        b"context",
-                        &mut rng,
-                        &mut signature
-                    ),
-                    Err(AbiError::ComponentFailure)
-                );
-                assert_eq!(rng.attempts, completed + 1);
-            }
-        }
+        let mut rng = TestEntropy::new(completed);
+        assert_eq!(
+            abi::sign(
+                suite,
+                &secret,
+                b"message",
+                b"context",
+                &mut rng,
+                &mut signature
+            ),
+            Err(AbiError::EntropyFailure),
+            "{suite:?} after {completed} completed reads"
+        );
+        // This is the only assertion that fails when the sr25519 error is
+        // swallowed. ML-DSA-44 then fails on the next read with the same
+        // error, so the result above still matches.
+        assert_eq!(rng.attempts, completed + 1);
     }
 }
 
 #[test]
-fn hedged_vrf_reads_entropy_only_for_the_sr25519_proof() {
-    for suite in [Suite::EdFn512, Suite::SrFn512] {
-        let secret = secret_key(suite);
-        let mut proof = vec![0; abi::vrf_proof_len(suite).unwrap()];
-        for version in [VrfVersion::V1, VrfVersion::V2] {
-            let mut rng = TestEntropy::new(0);
-            let result = version.prove(suite, &secret, b"input", &mut rng, &mut proof);
-            if suite == Suite::EdFn512 {
-                assert!(result.unwrap() > 0);
-                assert_eq!(rng.attempts, 0);
-            } else {
-                assert_eq!(result, Err(AbiError::ComponentFailure));
-                assert_eq!(rng.attempts, 1);
-            }
-        }
+fn a_failed_signature_leaves_a_zeroed_buffer() {
+    // The buffer already holds a valid signature over the same message.
+    // The second read fails, after sr25519 has written a fresh classical
+    // half next to the earlier post-quantum half. The failed call reads a
+    // different seed, so that classical half is new bytes and not a copy of
+    // the earlier one. Both halves are over the same message, so without
+    // the clearing the buffer still verifies. One suite per signing path:
+    // SR-ML-44 is fixed length and SR-FN-512 is delta length.
+    for suite in [Suite::SrMl44, Suite::SrFn512] {
+        let mut secret = vec![0; abi::secret_key_len(suite)];
+        let mut public = vec![0; abi::public_key_len(suite)];
+        abi::keygen_from_seed(suite, &[37; 32], &mut secret, &mut public).unwrap();
+        let mut signature = vec![0; abi::signature_len(suite)];
+        let sign = |rng: &mut TestEntropy, signature: &mut [u8]| {
+            abi::sign(suite, &secret, b"message", b"context", rng, signature)
+        };
+
+        let written = sign(&mut TestEntropy::new(2), &mut signature).unwrap();
+        assert!(
+            abi::verify(
+                suite,
+                &public,
+                b"message",
+                b"context",
+                &signature[..written]
+            ),
+            "{suite:?}"
+        );
+
+        assert_eq!(
+            sign(&mut TestEntropy::with_seed_byte(1, 0x52), &mut signature),
+            Err(AbiError::EntropyFailure),
+            "{suite:?}"
+        );
+        assert!(signature.iter().all(|byte| *byte == 0), "{suite:?}");
     }
 }
+
+#[test]
+fn hedged_vrf_generation_returns_an_entropy_failure() {
+    // One suite per proving path: SR-FN-512 has a delta-length proof and
+    // SR-ML-44 a fixed-length one, and each path calls the classical VRF
+    // itself.
+    for suite in [Suite::SrFn512, Suite::SrMl44] {
+        let secret = secret_key(suite);
+        let mut proof = vec![0; abi::vrf_proof_len(suite).unwrap()];
+        // A proof from an earlier call, so the zero check below shows that
+        // the failed call cleared the buffer.
+        abi::vrf_prove(
+            suite,
+            &secret,
+            b"input",
+            &mut TestEntropy::new(1),
+            &mut proof,
+        )
+        .unwrap();
+        let mut rng = TestEntropy::new(0);
+        assert_eq!(
+            abi::vrf_prove(suite, &secret, b"input", &mut rng, &mut proof),
+            Err(AbiError::EntropyFailure),
+            "{suite:?}"
+        );
+        assert_eq!(rng.attempts, 1, "{suite:?}");
+        assert!(proof.iter().all(|byte| *byte == 0), "{suite:?}");
+    }
+}
+
+/// A component call with one wrong length and every other argument correctly
+/// sized.
+type MalformedCall = fn(&mut TestEntropy) -> Result<(), Error>;
 
 #[test]
 fn components_validate_lengths_before_reading_entropy() {
+    // A malformed call must fail on its lengths without consuming entropy,
+    // so the error a caller sees does not depend on the entropy source. Each
+    // row has exactly one wrong length, so each check decides its own row:
+    // without it the call reaches the failing read.
+    const SR_SK: usize = Sr25519::SECRET_KEY_LEN;
+    const SR_SIG: usize = Sr25519::SIGNATURE_LEN;
+    const SR_PROOF: usize = <Sr25519 as ClassicalVrf>::PROOF_LEN;
+    const ML_SK: usize = MlDsa44::SECRET_KEY_LEN;
+    const ML_SIG: usize = MlDsa44::SIGNATURE_LEN;
+    const FN_SK: usize = Falcon512::SECRET_KEY_LEN;
+    const FN_SIG: usize = Falcon512::SIGNATURE_LEN;
+
+    let bad_length: [(&str, MalformedCall); 8] = [
+        ("sr25519 sign, secret key", |rng| {
+            Sr25519::sign(&[0; SR_SK - 1], b"m", b"s", rng, &mut [0; SR_SIG])
+        }),
+        ("sr25519 sign, signature", |rng| {
+            Sr25519::sign(&[0; SR_SK], b"m", b"s", rng, &mut [0; SR_SIG - 1])
+        }),
+        ("sr25519 VRF, secret key", |rng| {
+            let (mut pre, mut proof) = ([0; PRE_OUTPUT_LEN], [0; SR_PROOF]);
+            Sr25519::vrf_evaluate(&[0; SR_SK - 1], b"s", b"in", rng, &mut pre, &mut proof)
+        }),
+        ("sr25519 VRF, pre-output", |rng| {
+            let (mut pre, mut proof) = ([0; PRE_OUTPUT_LEN - 1], [0; SR_PROOF]);
+            Sr25519::vrf_evaluate(&[0; SR_SK], b"s", b"in", rng, &mut pre, &mut proof)
+        }),
+        ("sr25519 VRF, proof", |rng| {
+            let (mut pre, mut proof) = ([0; PRE_OUTPUT_LEN], [0; SR_PROOF - 1]);
+            Sr25519::vrf_evaluate(&[0; SR_SK], b"s", b"in", rng, &mut pre, &mut proof)
+        }),
+        ("ML-DSA-44, secret key", |rng| {
+            MlDsa44::sign(&[0; ML_SK - 1], b"m", rng, &mut [0; ML_SIG])
+        }),
+        ("ML-DSA-44, signature", |rng| {
+            MlDsa44::sign(&[0; ML_SK], b"m", rng, &mut [0; ML_SIG - 1])
+        }),
+        ("FN-DSA-512, signature", |rng| {
+            Falcon512::sign(&[0; FN_SK], b"m", rng, &mut [0; FN_SIG - 1])
+        }),
+    ];
+    for (name, call) in bad_length {
+        let mut rng = TestEntropy::new(0);
+        assert!(
+            matches!(call(&mut rng), Err(Error::BadLength { .. })),
+            "{name}"
+        );
+        assert_eq!(rng.attempts, 0, "{name}");
+    }
+
+    // FN-DSA-512 reports a wrong-length key as a key that does not decode,
+    // not as a bad length. The read count shows that the length check
+    // answered before the entropy read.
     let mut rng = TestEntropy::new(0);
-    let secret = [0; Sr25519::SECRET_KEY_LEN];
-    assert!(matches!(
-        Sr25519::sign(&secret, b"m", b"s", &mut rng, &mut []),
-        Err(Error::BadLength { .. })
-    ));
-    assert!(matches!(
-        Sr25519::vrf_evaluate(&secret, b"s", b"in", &mut rng, &mut [0; 32], &mut []),
-        Err(Error::BadLength { .. })
-    ));
-    assert!(matches!(
-        MlDsa44::sign(&[], b"m", &mut rng, &mut []),
-        Err(Error::BadLength { .. })
-    ));
-    assert!(matches!(
-        Falcon512::sign(&[], b"m", &mut rng, &mut []),
-        Err(Error::BadLength { .. })
-    ));
+    assert_eq!(
+        Falcon512::sign(&[0; FN_SK - 1], b"m", &mut rng, &mut [0; FN_SIG]),
+        Err(Error::ComponentFailure)
+    );
     assert_eq!(rng.attempts, 0);
 }

@@ -21,8 +21,8 @@ The library provides these constructions:
 - The `vrf` feature provides schnorrkel's `sr25519` VRF and the `RFC 9381` `ECVRF-EDWARDS25519-SHA512-TAI`.
   Each construction verifies a post-quantum binding.
   Output bytes derive only from the classical pre-output.
-- The `mnemonic` feature derives a master seed from English `BIP39` entropy and an optional password.
-  Hard junctions derive a child master seed.
+- The `mnemonic` feature derives the classical seed as polkadot.js and `subkey` do, or at the BIP-44 path Ledger and Talisman use, and the post-quantum seed by QUIP HD v1.
+  Hard junctions derive a child root seed.
   `HKDF` derives separate component seeds for each suite.
   The library does not support soft junctions.
 
@@ -39,11 +39,11 @@ A stateful signing integration must persist leaf state and protect the rotation 
 The [library README](../README.md#relationship-to-substrate) describes the Substrate relationship.
 The [VRF module](../crates/pqhybridsign/src/vrf.rs) lists the suites and binding limits.
 The [sr25519 transcript caveat](../crates/pqhybridsign/src/classical/sr25519.rs) explains the `BABE` input limits.
-The [hard derivation module](../crates/pqhybridsign/src/derive.rs) defines child master seeds.
+The [hard derivation module](../crates/pqhybridsign/src/derive.rs) defines child root seeds.
 
 ## Coverage table
 
-Covered means that the library provides the required signing primitive or master seed operation.
+Covered means that the library provides the required signing primitive or root seed operation.
 It does not mean that existing upstream keys, signatures, transcripts, or interfaces accept the hybrid construction.
 Partial means that a primitive exists but a required cryptographic operation or key interface needs more work.
 Not covered means that the library does not provide the listed operation.
@@ -140,13 +140,13 @@ Experimental and example code appears with an explicit note.
 | Experimental core schemes | `BLS12-381` | `substrate/primitives/core/src/bls.rs:79` | Provide signatures, key derivation, and possession proofs. | Not covered | The SDK scheme includes a Chaum-Pedersen proof. |
 | Experimental core schemes | `ecdsa_bls377` | `substrate/primitives/core/src/paired_crypto.rs:33` | Provide paired signatures and derived keys. | Not covered | Both paired schemes are classical. |
 | Experimental core schemes | `ecdsa_bls381` | `substrate/primitives/core/src/paired_crypto.rs:149` | Provide paired signatures and derived keys. | Not covered | The library ships neither component. |
-| Mnemonic seed recovery | `BIP39` entropy derivation | `substrate/primitives/core/src/crypto.rs:873`, `substrate/primitives/core/src/crypto.rs:881` | Recover key seeds from an English mnemonic. | Covered | The `mnemonic` feature matches the master seed derivation. Hybrid component keys still differ. |
-| Hard key paths | `ed25519` hard junctions | `substrate/primitives/core/src/ed25519.rs:66`, `substrate/primitives/core/src/ed25519.rs:98` | Derive child keys from a seed and chain code. | Partial | Hybrid hard junctions exist. Upstream uses `Ed25519HDKD` and Blake2, while the library derives a master seed with `HKDF`. |
+| Mnemonic seed recovery | `BIP39` entropy derivation | `substrate/primitives/core/src/crypto.rs:873`, `substrate/primitives/core/src/crypto.rs:881` | Recover key seeds from an English mnemonic. | Covered | `mnemonic::substrate_sr25519_seed` and `substrate_ed25519_seed` match the seed derivation and seed only the classical half. The post-quantum half comes from QUIP HD v1. |
+| Hard key paths | `ed25519` hard junctions | `substrate/primitives/core/src/ed25519.rs:66`, `substrate/primitives/core/src/ed25519.rs:98` | Derive child keys from a seed and chain code. | Partial | Hybrid hard junctions exist. Upstream uses `Ed25519HDKD` and Blake2, while the library derives a root seed with `HKDF`. |
 | Hard key paths | `sr25519` hard junctions | `substrate/primitives/core/src/sr25519.rs:199`, `substrate/primitives/core/src/sr25519.rs:251` | Derive child keys from a secret and chain code. | Partial | The library re-derives both hybrid components. It does not reproduce the native `sr25519` derivation operation. |
 | Hard key paths | `ECDSA` over `secp256k1` | `substrate/primitives/core/src/ecdsa.rs:217`, `substrate/primitives/core/src/ecdsa.rs:378` | Derive child `ECDSA` keys. | Not covered | Native derivation uses `Secp256k1HDKD` and Blake2. The library has no `ECDSA` component. |
 | Hard key paths | `Bandersnatch` | `substrate/primitives/core/src/bandersnatch.rs:114`, `substrate/primitives/core/src/bandersnatch.rs:125` | Derive child `Bandersnatch` keys. | Not covered | Native derivation uses `bandersnatch-vrf-HDKD` and Blake2. Soft junctions fail. |
 | Soft key paths | `sr25519` soft junctions | `substrate/primitives/core/src/sr25519.rs:79`, `substrate/primitives/core/src/sr25519.rs:250` | Derive public and private child keys. | Not covered | The library rejects soft junctions by design. |
-| Secret URI handling | Mnemonic and junction parsing | `substrate/primitives/core/src/crypto.rs:949` | Parse phrases, passwords, seeds, and junction strings. | Partial | Seed recovery and hard derivation exist. String parsing and chain code encoding stay in the integration. |
+| Secret URI handling | Mnemonic and junction parsing | `substrate/primitives/core/src/crypto.rs:949` | Parse phrases, passwords, seeds, and junction strings. | Partial | The `mnemonic` functions parse hard-only paths for the classical seed. Soft junctions and `///` passwords stay in the integration. |
 
 ## Gaps
 
@@ -227,9 +227,8 @@ The library does not provide this interface or an efficient hybrid batch algorit
 Runtime requirements and batch verification costs remain unknown.
 
 **Next / Directional — hard junctions and secret URI parsing.**
-The library derives hybrid child master seeds with `HKDF` and re-derives both components.
+The library derives hybrid child root seeds with `HKDF` and re-derives both components.
 Upstream `ed25519` and `sr25519` use their native hard derivation operations.
-Matching mnemonic master seeds does not imply matching component keys or derived child keys.
 An integration can use hybrid hard junctions, but it must parse junction strings and encode chain codes.
 Existing key compatibility and the required parsing rules remain unknown.
 `SHRINCS` child keys also need persistent state after their first derivation.
