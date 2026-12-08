@@ -1,94 +1,158 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Master seed derivation: recovery phrases and hard junctions.
+//! Seed derivation: BIP-39 mnemonics and hard junctions.
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
-use pqhybridsign_abi::{AbiError, CHAIN_CODE_LEN, MASTER_SEED_LEN};
+use pqhybridsign_abi::{AbiError, BIP39_ROOT_SEED_LEN, CHAIN_CODE_LEN, ROOT_SEED_LEN};
 
 use crate::bytes_in::extract_bytes;
 use crate::errors::to_py_err;
 use crate::suite::PySuite;
 
-/// Turn an English BIP39 recovery phrase into a master seed.
+/// Wrap an `N`-byte seed in `bytes`. The Rust copy is wiped on drop.
+fn seed_bytes<const N: usize>(
+    py: Python<'_>,
+    derive: impl FnOnce(&mut [u8; N]) -> Result<(), AbiError>,
+) -> PyResult<Py<PyBytes>> {
+    let mut seed = Zeroizing::new([0u8; N]);
+    derive(&mut seed).map_err(to_py_err)?;
+    Ok(PyBytes::new(py, &*seed).unbind())
+}
+
+/// Borrow a 64-byte BIP-39 root seed. The Rust copy is wiped on drop.
+fn bip39_root_seed(
+    py: Python<'_>,
+    root: &Bound<'_, PyAny>,
+) -> PyResult<Zeroizing<[u8; BIP39_ROOT_SEED_LEN]>> {
+    let bytes = Zeroizing::new(extract_bytes(py, root)?);
+    let mut out = Zeroizing::new([0u8; BIP39_ROOT_SEED_LEN]);
+    if bytes.len() != BIP39_ROOT_SEED_LEN {
+        return Err(to_py_err(AbiError::BadLength));
+    }
+    out.copy_from_slice(&bytes);
+    Ok(out)
+}
+
+/// The 64-byte BIP-39 root seed of a recovery phrase. It is not a key: pass
+/// it to `pq_seed` and `ed25519_bip44_seed`.
 ///
-/// This is Substrate's seed derivation, not standard BIP39: PBKDF2-HMAC-
-/// SHA512 runs over the mnemonic's **entropy**, not over the phrase text,
-/// salted with `"mnemonic" || password`, for 2048 rounds, and the first 32
-/// bytes are the master seed. A caller that reproduces this with a stock
-/// BIP39 library gets a different seed and therefore a different key.
-///
-/// `password` is the empty string when `None`, matching Substrate's
-/// `Pair::from_phrase`.
-///
-/// The returned seed is a Python `bytes` object. A `bytes` object cannot be
-/// zeroized, and this binding cannot reach into the interpreter heap to
-/// wipe it; it zeroizes only its own Rust copy before it drops. See
-/// `keygen_from_seed` for the same caveat on secret key material.
+/// The returned seed is a Python `bytes` object and holds secret material.
+/// A `bytes` object cannot be zeroized, and this binding cannot reach into
+/// the interpreter heap to wipe it; it zeroizes only its own Rust copy
+/// before it drops. See `keygen_from_seed` for the same caveat on secret key
+/// material.
 ///
 /// # Errors
 ///
-/// `InvalidMnemonicError` if `phrase` is not a valid English BIP39
-/// mnemonic: a wrong word count, an unknown word, or a bad checksum. The
-/// three are not distinguished, because telling an attacker which part of
-/// a guessed phrase was wrong narrows the search.
+/// `InvalidMnemonicError` if `mnemonic` is not a valid English BIP39 mnemonic.
 #[pyfunction]
-#[pyo3(signature = (phrase, password=None))]
-fn master_seed_from_mnemonic(
+#[pyo3(signature = (mnemonic, passphrase=None))]
+fn bip39_root_seed_from_mnemonic(
     py: Python<'_>,
-    phrase: &str,
-    password: Option<&str>,
+    mnemonic: &str,
+    passphrase: Option<&str>,
 ) -> PyResult<Py<PyBytes>> {
-    let mut seed = [0u8; MASTER_SEED_LEN];
-    let result = pqhybridsign_abi::master_seed_from_mnemonic(phrase, password, &mut seed);
-    let out = result.map(|()| PyBytes::new(py, &seed).unbind());
-    seed.zeroize();
-    out.map_err(to_py_err)
+    seed_bytes::<BIP39_ROOT_SEED_LEN>(py, |out| {
+        pqhybridsign_abi::bip39_root_seed_from_mnemonic(mnemonic, passphrase, out)
+    })
 }
 
-/// The 32-byte master seed of `suite`'s key for a recovery phrase, by QUIP
-/// HD v1: standard BIP-39 over the phrase text, then the hardened path
-/// `m / 0x514E' / alg' / 20049' / account' / index'` at the suite's
-/// algorithm level (ED_ML_44 `0x100`, ED_FN_512 `0x200`, SR_ML_44 `0x300`,
-/// SR_FN_512 `0x400`). Pass it to `keygen_from_seed` with the same suite.
-///
-/// Whitespace runs in `phrase` collapse and the phrase and `passphrase` are
-/// NFKD-normalized; `passphrase` is the BIP-39 passphrase, empty when
-/// `None`. This is not `master_seed_from_mnemonic`, which is Substrate's
-/// derivation: the same phrase gives a different key through the two.
-///
-/// The returned seed is a Python `bytes` object and holds secret material;
-/// see `master_seed_from_mnemonic` for the same zeroizing caveat.
+/// The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and `index`
+/// of the BIP-39 root seed `root` (DESIGN.md, "Mnemonic derivation"). Pass it
+/// with a classical seed to `keygen_from_component_seeds` with the same suite.
+/// The returned seed holds secret material; see `bip39_root_seed_from_mnemonic`
+/// for the zeroizing caveat.
 ///
 /// # Errors
 ///
 /// `WrongEntryPointForSuiteError` for ED_SH and SR_SH, which have no QUIP HD
 /// level. `HdIndexOutOfRangeError` if `account` or `index` is `2**31` or
-/// more. `InvalidMnemonicError` if `phrase` is not a valid English BIP39
-/// mnemonic. `OverflowError` if `account` or `index` is negative or 2**32 or
-/// more: it does not fit the 32-bit level, so pyo3 refuses it before this
-/// function runs.
+/// more. `BadLengthError` if `root` is not 64 bytes. `OverflowError` if
+/// `account` or `index` is negative or 2**32 or more: it does not fit the
+/// 32-bit level, so pyo3 refuses it before this function runs.
 #[pyfunction]
-#[pyo3(signature = (suite, phrase, passphrase=None, account=0, index=0))]
-fn hybrid_leaf(
+#[pyo3(signature = (suite, root, account=0, index=0))]
+fn pq_seed(
     py: Python<'_>,
     suite: PySuite,
-    phrase: &str,
-    passphrase: Option<&str>,
+    root: &Bound<'_, PyAny>,
     account: u32,
     index: u32,
 ) -> PyResult<Py<PyBytes>> {
-    let mut leaf = [0u8; MASTER_SEED_LEN];
-    let result =
-        pqhybridsign_abi::hybrid_leaf(suite.into(), phrase, passphrase, account, index, &mut leaf);
-    let out = result.map(|()| PyBytes::new(py, &leaf).unbind());
-    leaf.zeroize();
-    out.map_err(to_py_err)
+    let root = bip39_root_seed(py, root)?;
+    seed_bytes::<ROOT_SEED_LEN>(py, |out| {
+        pqhybridsign_abi::pq_seed(suite.into(), &root, account, index, out)
+    })
 }
 
-/// Derive a hard-junction child master seed.
+/// The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of the
+/// BIP-39 root seed `root`: the same ed25519 account as Ledger and Talisman.
+/// The returned seed holds secret material; see `bip39_root_seed_from_mnemonic`
+/// for the zeroizing caveat.
+///
+/// # Errors
+///
+/// As `pq_seed`, without the suite errors.
+#[pyfunction]
+#[pyo3(signature = (root, account=0, index=0))]
+fn ed25519_bip44_seed(
+    py: Python<'_>,
+    root: &Bound<'_, PyAny>,
+    account: u32,
+    index: u32,
+) -> PyResult<Py<PyBytes>> {
+    let root = bip39_root_seed(py, root)?;
+    seed_bytes::<ROOT_SEED_LEN>(py, |out| {
+        pqhybridsign_abi::ed25519_bip44_seed(&root, account, index, out)
+    })
+}
+
+/// The sr25519 seed of the Substrate secret URI `mnemonic` + `path`, as
+/// `subkey`, polkadot.js and Talisman derive it. `path` is empty for the
+/// root account, or hard junctions such as `//0` or `//polkadot//0`. The
+/// returned seed holds secret material; see `bip39_root_seed_from_mnemonic`
+/// for the zeroizing caveat.
+///
+/// # Errors
+///
+/// `InvalidMnemonicError` if `mnemonic` is not a valid English BIP39 mnemonic.
+/// `InvalidDerivationPathError` if `path` is not hard junctions only.
+#[pyfunction]
+#[pyo3(signature = (mnemonic, password=None, path=""))]
+fn substrate_sr25519_seed(
+    py: Python<'_>,
+    mnemonic: &str,
+    password: Option<&str>,
+    path: &str,
+) -> PyResult<Py<PyBytes>> {
+    seed_bytes::<ROOT_SEED_LEN>(py, |out| {
+        pqhybridsign_abi::substrate_sr25519_seed(mnemonic, password, path, out)
+    })
+}
+
+/// The ed25519 seed of the Substrate secret URI `mnemonic` + `path`.
+/// Otherwise as `substrate_sr25519_seed`.
+///
+/// # Errors
+///
+/// As `substrate_sr25519_seed`.
+#[pyfunction]
+#[pyo3(signature = (mnemonic, password=None, path=""))]
+fn substrate_ed25519_seed(
+    py: Python<'_>,
+    mnemonic: &str,
+    password: Option<&str>,
+    path: &str,
+) -> PyResult<Py<PyBytes>> {
+    seed_bytes::<ROOT_SEED_LEN>(py, |out| {
+        pqhybridsign_abi::substrate_ed25519_seed(mnemonic, password, path, out)
+    })
+}
+
+/// Derive a hard-junction child root seed.
 ///
 /// `[a, b]` in `derive_hard_junction_path` means
 /// `derive_hard_junction(derive_hard_junction(parent, a), b)`. Order is
@@ -108,21 +172,21 @@ fn hybrid_leaf(
 /// junction on a second host.
 ///
 /// The returned seed is a Python `bytes` object and holds secret material;
-/// see `master_seed_from_mnemonic` for the same zeroizing caveat.
+/// see `bip39_root_seed_from_mnemonic` for the same zeroizing caveat.
 ///
 /// # Errors
 ///
-/// `BadLengthError` if `parent_master` or `chain_code` is not 32 bytes.
+/// `BadLengthError` if `parent_root` or `chain_code` is not 32 bytes.
 /// `ComponentFailureError` if the key derivation function fails.
 #[pyfunction]
 fn derive_hard_junction(
     py: Python<'_>,
-    parent_master: &Bound<'_, PyAny>,
+    parent_root: &Bound<'_, PyAny>,
     chain_code: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyBytes>> {
-    let parent_master = extract_bytes(py, parent_master)?;
-    let parent_master: Zeroizing<[u8; MASTER_SEED_LEN]> = Zeroizing::new(
-        <[u8; MASTER_SEED_LEN]>::try_from(&parent_master[..])
+    let parent_root = extract_bytes(py, parent_root)?;
+    let parent_root: Zeroizing<[u8; ROOT_SEED_LEN]> = Zeroizing::new(
+        <[u8; ROOT_SEED_LEN]>::try_from(&parent_root[..])
             .map_err(|_| to_py_err(AbiError::BadLength))?,
     );
     let chain_code = extract_bytes(py, chain_code)?;
@@ -131,11 +195,9 @@ fn derive_hard_junction(
             .map_err(|_| to_py_err(AbiError::BadLength))?,
     );
 
-    let mut out = [0u8; MASTER_SEED_LEN];
-    let result = pqhybridsign_abi::derive_hard_junction(&parent_master, &chain_code, &mut out);
-    let bytes = result.map(|()| PyBytes::new(py, &out).unbind());
-    out.zeroize();
-    bytes.map_err(to_py_err)
+    seed_bytes::<ROOT_SEED_LEN>(py, |out| {
+        pqhybridsign_abi::derive_hard_junction(&parent_root, &chain_code, out)
+    })
 }
 
 /// Apply a sequence of chain codes in order, each child becoming the next
@@ -144,7 +206,7 @@ fn derive_hard_junction(
 /// Every intermediate seed is wiped once the next is derived from it. Only
 /// the final seed reaches the returned `bytes`.
 ///
-/// **An empty `chain_codes` returns `parent_master` unchanged.** That is
+/// **An empty `chain_codes` returns `parent_root` unchanged.** That is
 /// the identity a path of no junctions should have, and it is a trap for a
 /// caller building the path from parsed input: a parse that silently
 /// yielded no junctions hands back the parent key rather than failing. A
@@ -155,18 +217,18 @@ fn derive_hard_junction(
 ///
 /// # Errors
 ///
-/// `BadLengthError` if `parent_master` is not 32 bytes. `ValueError`
+/// `BadLengthError` if `parent_root` is not 32 bytes. `ValueError`
 /// naming the offending index if any element of `chain_codes` is not 32
 /// bytes. `ComponentFailureError` if the key derivation function fails.
 #[pyfunction]
 fn derive_hard_junction_path(
     py: Python<'_>,
-    parent_master: &Bound<'_, PyAny>,
+    parent_root: &Bound<'_, PyAny>,
     chain_codes: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyBytes>> {
-    let parent_master = extract_bytes(py, parent_master)?;
-    let parent_master: Zeroizing<[u8; MASTER_SEED_LEN]> = Zeroizing::new(
-        <[u8; MASTER_SEED_LEN]>::try_from(&parent_master[..])
+    let parent_root = extract_bytes(py, parent_root)?;
+    let parent_root: Zeroizing<[u8; ROOT_SEED_LEN]> = Zeroizing::new(
+        <[u8; ROOT_SEED_LEN]>::try_from(&parent_root[..])
             .map_err(|_| to_py_err(AbiError::BadLength))?,
     );
 
@@ -182,16 +244,17 @@ fn derive_hard_junction_path(
         codes.push(code);
     }
 
-    let mut out = [0u8; MASTER_SEED_LEN];
-    let result = pqhybridsign_abi::derive_hard_junction_path(&parent_master, &codes, &mut out);
-    let bytes = result.map(|()| PyBytes::new(py, &out).unbind());
-    out.zeroize();
-    bytes.map_err(to_py_err)
+    seed_bytes::<ROOT_SEED_LEN>(py, |out| {
+        pqhybridsign_abi::derive_hard_junction_path(&parent_root, &codes, out)
+    })
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(master_seed_from_mnemonic, m)?)?;
-    m.add_function(wrap_pyfunction!(hybrid_leaf, m)?)?;
+    m.add_function(wrap_pyfunction!(bip39_root_seed_from_mnemonic, m)?)?;
+    m.add_function(wrap_pyfunction!(pq_seed, m)?)?;
+    m.add_function(wrap_pyfunction!(ed25519_bip44_seed, m)?)?;
+    m.add_function(wrap_pyfunction!(substrate_sr25519_seed, m)?)?;
+    m.add_function(wrap_pyfunction!(substrate_ed25519_seed, m)?)?;
     m.add_function(wrap_pyfunction!(derive_hard_junction, m)?)?;
     m.add_function(wrap_pyfunction!(derive_hard_junction_path, m)?)?;
     Ok(())

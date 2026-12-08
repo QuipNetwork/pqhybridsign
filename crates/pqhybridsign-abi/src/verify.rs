@@ -2,6 +2,7 @@
 use pqhybridsign::{composite, composite_delta};
 use pqhybridsign::{EdFn512, EdMl44, SrFn512, SrMl44};
 
+use crate::stateful_suites::verify_stateful_pk;
 use crate::suite::Suite;
 
 /// Verify `sig` over `msg` under `ctx` for `suite`, against `pk`.
@@ -36,9 +37,8 @@ pub fn verify(suite: Suite, pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bo
         Suite::SrMl44 => composite::verify::<SrMl44>(pk, msg, ctx, sig),
         Suite::EdFn512 => composite_delta::verify::<EdFn512>(pk, msg, ctx, sig),
         Suite::SrFn512 => composite_delta::verify::<SrFn512>(pk, msg, ctx, sig),
-        Suite::EdSh | Suite::SrSh => crate::SignatureVersion::V1
-            .verify_stateful(suite, pk, msg, ctx, sig)
-            .unwrap_or(false),
+        Suite::EdSh => verify_stateful_pk::<pqhybridsign::shrincs::EdSh>(pk, msg, ctx, sig),
+        Suite::SrSh => verify_stateful_pk::<pqhybridsign::shrincs::SrSh>(pk, msg, ctx, sig),
     }
 }
 

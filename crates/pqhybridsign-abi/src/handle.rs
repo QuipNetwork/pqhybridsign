@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! An imported stateful secret key, held across signing calls.
 
-use zeroize::Zeroize;
-
 use pqhybridsign::budget::StatelessBudgetStore;
 use pqhybridsign::shrincs::{EdSh, SrSh};
 use pqhybridsign::stateful::{KeyIdentity, LeafJournal, StatefulHybridSignatureScheme};
@@ -10,8 +8,7 @@ use pqhybridsign::stateful_composite::SecretKey;
 use pqhybridsign::suite::StatefulSuite;
 
 use crate::error::AbiError;
-use crate::{SignatureVersion, Suite};
-use pqhybridsign::component::{PublicKeyFromSecret, StatefulVerifyKeyFromSecret};
+use crate::suite::Suite;
 
 /// An imported stateful secret key, held across signing calls.
 ///
@@ -65,7 +62,9 @@ impl StatefulKeyHandle {
     /// [`AbiError::WrongEntryPointForSuite`] for EdMl44-SrFn512.
     /// [`AbiError::BadLength`] if `sk` is not [`crate::secret_key_len`]
     /// bytes for `suite`, checked before `import` runs.
-    /// [`AbiError::ComponentFailure`] if the blob does not import.
+    /// [`AbiError::ComponentFailure`] if the blob does not import, which
+    /// includes a blob whose cached verify key or classical half does not
+    /// belong to its secret key.
     pub fn open(suite: Suite, sk: &[u8]) -> Result<Self, AbiError> {
         match suite {
             Suite::EdSh => Ok(Self {
@@ -144,14 +143,9 @@ fn export_checked<S: StatefulSuite>(
     if sk_out.len() != SecretKey::<S>::exported_len() {
         return Err(AbiError::BadLength);
     }
-    // The temporary is wiped rather than dropped: it is a full plaintext
-    // copy of the composite secret key carrying the leaf counter, so one
-    // recovered from freed heap is a usable signer, not a fragment.
-    let mut exported = sk.export()?;
+    let exported = sk.export()?;
     sk_out.copy_from_slice(&exported);
-    let written = exported.len();
-    exported.zeroize();
-    Ok(written)
+    Ok(exported.len())
 }
 
 /// Sign `msg` under `ctx` with `handle`, spending one leaf.
@@ -170,6 +164,9 @@ fn export_checked<S: StatefulSuite>(
 ///
 /// Returns the number of bytes written into `sig_out`.
 ///
+/// After any error, all of `sig_out` holds zeros, including bytes past the
+/// signature length.
+///
 /// # Errors
 ///
 /// [`AbiError::JournalKeyMismatch`] if `journal` is not bound to this key;
@@ -186,55 +183,22 @@ pub fn sign_stateful_with_handle(
     ctx: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    SignatureVersion::V1.sign_stateful_with_handle(handle, journal, msg, ctx, sig_out)
-}
-
-impl SignatureVersion {
-    /// Version-selected counterpart of [`sign_stateful_with_handle`].
-    pub fn sign_stateful_with_handle(
-        self,
-        handle: &mut StatefulKeyHandle,
-        journal: &mut impl LeafJournal,
-        msg: &[u8],
-        ctx: &[u8],
-        sig_out: &mut [u8],
-    ) -> Result<usize, AbiError> {
-        let sig = self.sign_stateful_bytes(handle, journal, msg, ctx)?;
-        crate::stateful_suites::write_sig(sig_out, &sig)
-    }
-
-    pub(crate) fn sign_stateful_bytes(
-        self,
-        handle: &mut StatefulKeyHandle,
-        journal: &mut impl LeafJournal,
-        msg: &[u8],
-        ctx: &[u8],
-    ) -> Result<Vec<u8>, AbiError> {
-        match &mut handle.inner {
-            Inner::EdSh(sk) => sign_one::<EdSh>(self, sk, journal, msg, ctx),
-            Inner::SrSh(sk) => sign_one::<SrSh>(self, sk, journal, msg, ctx),
-        }
-    }
+    crate::output::zeroed_on_error(sig_out, |sig_out| match &mut handle.inner {
+        Inner::EdSh(sk) => sign_one::<EdSh>(sk, journal, msg, ctx, sig_out),
+        Inner::SrSh(sk) => sign_one::<SrSh>(sk, journal, msg, ctx, sig_out),
+    })
 }
 
 fn sign_one<S: StatefulSuite>(
-    version: SignatureVersion,
     sk: &mut SecretKey<S>,
     journal: &mut impl LeafJournal,
     msg: &[u8],
     ctx: &[u8],
-) -> Result<Vec<u8>, AbiError>
-where
-    S::Classical: PublicKeyFromSecret,
-    S::Pq: StatefulVerifyKeyFromSecret,
-{
-    match version {
-        SignatureVersion::V1 => {
-            <S as StatefulHybridSignatureScheme>::sign_stateful(sk, journal, msg, ctx)
-        }
-        SignatureVersion::V2 => sk.sign_stateful_v2(journal, msg, ctx),
-    }
-    .map_err(AbiError::from)
+    sig_out: &mut [u8],
+) -> Result<usize, AbiError> {
+    let sig = <S as StatefulHybridSignatureScheme>::sign_stateful(sk, journal, msg, ctx)
+        .map_err(AbiError::from)?;
+    crate::stateful_suites::write_sig(sig_out, sig.as_ref())
 }
 
 /// Sign `msg` under `ctx` with `handle` without spending any leaf,
@@ -247,6 +211,9 @@ where
 /// advance the key, so there is nothing new to export afterwards.
 ///
 /// Returns the number of bytes written into `sig_out`.
+///
+/// After any error, all of `sig_out` holds zeros, including bytes past the
+/// signature length.
 ///
 /// # Errors
 ///
@@ -261,45 +228,21 @@ pub fn sign_stateless_with_handle(
     ctx: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    SignatureVersion::V1.sign_stateless_with_handle(handle, budget, msg, ctx, sig_out)
-}
-
-impl SignatureVersion {
-    /// Version-selected counterpart of [`sign_stateless_with_handle`].
-    pub fn sign_stateless_with_handle(
-        self,
-        handle: &StatefulKeyHandle,
-        budget: &mut impl StatelessBudgetStore,
-        msg: &[u8],
-        ctx: &[u8],
-        sig_out: &mut [u8],
-    ) -> Result<usize, AbiError> {
-        match &handle.inner {
-            Inner::EdSh(sk) => sign_one_stateless::<EdSh>(self, sk, budget, msg, ctx, sig_out),
-            Inner::SrSh(sk) => sign_one_stateless::<SrSh>(self, sk, budget, msg, ctx, sig_out),
-        }
-    }
+    crate::output::zeroed_on_error(sig_out, |sig_out| match &handle.inner {
+        Inner::EdSh(sk) => sign_one_stateless::<EdSh>(sk, budget, msg, ctx, sig_out),
+        Inner::SrSh(sk) => sign_one_stateless::<SrSh>(sk, budget, msg, ctx, sig_out),
+    })
 }
 
 fn sign_one_stateless<S: StatefulSuite>(
-    version: SignatureVersion,
     sk: &SecretKey<S>,
     budget: &mut impl StatelessBudgetStore,
     msg: &[u8],
     ctx: &[u8],
     sig_out: &mut [u8],
-) -> Result<usize, AbiError>
-where
-    S::Classical: PublicKeyFromSecret,
-    S::Pq: StatefulVerifyKeyFromSecret,
-{
-    let sig = match version {
-        SignatureVersion::V1 => {
-            <S as StatefulHybridSignatureScheme>::sign_stateless(sk, budget, msg, ctx)
-        }
-        SignatureVersion::V2 => sk.sign_stateless_v2(budget, msg, ctx),
-    }
-    .map_err(AbiError::from)?;
+) -> Result<usize, AbiError> {
+    let sig = <S as StatefulHybridSignatureScheme>::sign_stateless(sk, budget, msg, ctx)
+        .map_err(AbiError::from)?;
     crate::stateful_suites::write_sig(sig_out, sig.as_ref())
 }
 

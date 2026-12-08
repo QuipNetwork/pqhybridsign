@@ -28,6 +28,10 @@ impl ClassicalScheme for Ed25519Stub {
     fn derive(_s: &[u8; 32], _sk: &mut [u8], _pk: &mut [u8]) -> Result<()> {
         Ok(())
     }
+    fn public_key_from_secret(_sk: &[u8], pk: &mut [u8]) -> Result<()> {
+        pk.fill(0);
+        Ok(())
+    }
     fn sign(
         _a: &[u8],
         _b: &[u8],
@@ -61,6 +65,10 @@ impl PqScheme for MlDsaStub {
     fn derive(_s: &[u8], _sk: &mut [u8], _pk: &mut [u8]) -> Result<()> {
         Ok(())
     }
+    fn public_key_from_secret(_sk: &[u8], pk: &mut [u8]) -> Result<()> {
+        pk.fill(0);
+        Ok(())
+    }
     fn sign(
         _a: &[u8],
         _b: &[u8],
@@ -88,12 +96,6 @@ impl PqScheme for MlDsaStub {
 pub struct HashClassical;
 pub struct HashClassicalSr;
 pub struct HashPq;
-
-// Each verifier test observes only calls made on its own thread.
-thread_local! {
-    pub(super) static SR_FRAME_CHECKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-    pub(super) static HASH_PQ_VERIFICATIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-}
 
 /// Fill `out` with counter-indexed SHA-256 blocks over `parts`.
 fn kdf(out: &mut [u8], domain: &[u8], parts: &[&[u8]]) {
@@ -138,15 +140,19 @@ fn classical_verify(pk: &[u8], msg: &[u8], label: &[u8], sig: &[u8]) -> Choice {
 }
 
 macro_rules! hash_classical_impl {
-    ($ty:ty, $name:literal $(, $field_policy:item)?) => {
+    ($ty:ty, $name:literal $(, $limit:literal)?) => {
         impl ClassicalScheme for $ty {
-            $($field_policy)?
+            $(const MAX_TRANSCRIPT_FIELD_LEN: usize = $limit;)?
             const NAME: &'static str = $name;
             const PUBLIC_KEY_LEN: usize = 32;
             const SECRET_KEY_LEN: usize = 32;
             const SIGNATURE_LEN: usize = 64;
             fn derive(seed: &[u8; 32], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()> {
                 classical_derive(seed, sk_out, pk_out)
+            }
+            fn public_key_from_secret(sk: &[u8], pk: &mut [u8]) -> Result<()> {
+                pk.copy_from_slice(&classical_public(sk));
+                Ok(())
             }
             fn sign(
                 sk: &[u8],
@@ -173,22 +179,17 @@ macro_rules! hash_classical_impl {
     };
 }
 
+/// A classical component whose transcript takes at most 96 bytes.
 pub struct LimitedClassical;
-hash_classical_impl!(
-    LimitedClassical,
-    "limited",
-    const MAX_TRANSCRIPT_FIELD_LEN: usize = 64;
-);
+hash_classical_impl!(LimitedClassical, "limited", 96);
+
+/// [`LimitedClassical`] without the limit. It derives the same keys and
+/// writes the same signatures, so it signs what the limited suite refuses.
+pub struct UnlimitedTwin;
+hash_classical_impl!(UnlimitedTwin, "limited");
 
 hash_classical_impl!(HashClassical, "ed25519");
-hash_classical_impl!(
-    HashClassicalSr,
-    "sr25519",
-    fn check_transcript_len(len: usize) -> Result<()> {
-        SR_FRAME_CHECKS.with(|n| n.set(n.get() + 1));
-        HashClassical::check_transcript_len(len)
-    }
-);
+hash_classical_impl!(HashClassicalSr, "sr25519");
 
 fn pq_public(sk: &[u8]) -> [u8; 32] {
     let mut pk = [0u8; 32];
@@ -215,6 +216,10 @@ macro_rules! hash_pq_impl {
                 pk_out.copy_from_slice(&pq_public(sk_out));
                 Ok(())
             }
+            fn public_key_from_secret(sk: &[u8], pk: &mut [u8]) -> Result<()> {
+                pk.copy_from_slice(&pq_public(sk));
+                Ok(())
+            }
             fn sign(
                 sk: &[u8],
                 msg: &[u8],
@@ -232,7 +237,6 @@ macro_rules! hash_pq_impl {
                 pq_sign(sk, msg, sig_out)
             }
             fn verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Choice {
-                HASH_PQ_VERIFICATIONS.with(|n| n.set(n.get() + 1));
                 let mut expected = [0u8; $siglen];
                 kdf(&mut expected, b"stub-pq-sig", &[pk, msg]);
                 sig.ct_eq(&expected)
@@ -242,13 +246,6 @@ macro_rules! hash_pq_impl {
 }
 
 hash_pq_impl!(HashPq, "mldsa44", 128);
-
-pub struct LongNamePq;
-hash_pq_impl!(
-    LongNamePq,
-    "custom-pq-component-with-a-long-suite-registry-token",
-    96
-);
 
 /// A fixed-signature-length post-quantum stub for `DeltaSuite` tests. Real
 /// FN-DSA-512 signatures under `fn-dsa` 0.4.0 are fixed-length too (see

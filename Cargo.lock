@@ -110,7 +110,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "90dbd31c98227229239363921e60fcf5e558e43ec69094d46fc4996f08d1d5bc"
 dependencies = [
  "bitcoin_hashes",
- "unicode-normalization",
  "zeroize",
 ]
 
@@ -143,6 +142,15 @@ name = "bitflags"
 version = "2.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b588b76d00fde79687d7646a9b5bdf3cc0f655e0bbd080335a95d7e96f3587da"
+
+[[package]]
+name = "blake2"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
+dependencies = [
+ "digest",
+]
 
 [[package]]
 name = "block-buffer"
@@ -735,15 +743,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 
 [[package]]
-name = "pbkdf2"
-version = "0.12.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
-dependencies = [
- "digest",
-]
-
-[[package]]
 name = "pem-rfc7468"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -785,9 +784,10 @@ dependencies = [
 
 [[package]]
 name = "pqhybridsign"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bip39",
+ "blake2",
  "curve25519-dalek",
  "ed25519-zebra",
  "fips204",
@@ -797,7 +797,6 @@ dependencies = [
  "hkdf",
  "hmac",
  "merlin",
- "pbkdf2",
  "pqhybridsign-test-support",
  "proptest",
  "rand_chacha 0.3.1",
@@ -809,12 +808,13 @@ dependencies = [
  "sha3",
  "subtle",
  "trybuild",
+ "unicode-normalization",
  "zeroize",
 ]
 
 [[package]]
 name = "pqhybridsign-abi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pqhybridsign",
  "pqhybridsign-test-support",
@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "pqhybridsign-cffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cbindgen",
  "pqhybridsign-abi",
@@ -833,7 +833,7 @@ dependencies = [
 
 [[package]]
 name = "pqhybridsign-py"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pqhybridsign-abi",
  "pyo3",
@@ -843,14 +843,14 @@ dependencies = [
 
 [[package]]
 name = "pqhybridsign-test-support"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pqhybridsign",
 ]
 
 [[package]]
 name = "pqhybridsign-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "getrandom 0.2.17",
  "js-sys",
