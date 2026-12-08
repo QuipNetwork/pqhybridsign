@@ -972,8 +972,9 @@ quarter of that figure and 4096 bytes more.
 
 | Class of operation | Stack used, bytes | Wipe | Stack needed after |
 |---|---|---|---|
-| Seed derivation, ED-SH, SR-SH | 9296 | 16 KiB | 16824 |
+| Seed derivation, ED-SH, SR-SH, other VRF output derivation | 9296 | 16 KiB | 16824 |
 | FN-DSA-512 key generation | 28136 | 40 KiB | 41288 |
+| ML-DSA-44 VRF output derivation | 97720 | 124 KiB | 127384 |
 | ML-DSA-44 key generation, signing, VRF | 138944 | 176 KiB | 180680 |
 | FN-DSA-512 signing, VRF | 180616 | 228 KiB | 233928 |
 

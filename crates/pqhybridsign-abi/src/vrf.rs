@@ -309,6 +309,20 @@ pub fn vrf_make_bytes(
     context: &[u8],
     out: &mut [u8; VRF_OUTPUT_LEN],
 ) -> Result<(), AbiError> {
+    wiped(StackDepth::vrf_output(suite), || {
+        vrf_make_bytes_unwiped(suite, pk, input, proof, context, out)
+    })
+}
+
+/// The body of [`vrf_make_bytes`], which runs it under the stack wipe.
+fn vrf_make_bytes_unwiped(
+    suite: Suite,
+    pk: &[u8],
+    input: &[u8],
+    proof: &[u8],
+    context: &[u8],
+    out: &mut [u8; VRF_OUTPUT_LEN],
+) -> Result<(), AbiError> {
     crate::output::zeroed_on_error(out, |out| {
         let bytes = match suite {
             Suite::EdMl44 => make_bytes_fixed::<EdMl44>(pk, input, proof, context)?,
