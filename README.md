@@ -464,6 +464,13 @@ without the `alloc` feature. Treat a failure there as a defect. `DESIGN.md`
 states it in full, with the rule it puts on authors: core has no `std`
 prelude, so every `alloc` type needs an import by its full path.
 
+Without `alloc`, verify a lattice signature with
+`composite::verify_with_scratch` or `composite_delta::verify_with_scratch`.
+The boolean `verify` functions need `alloc`. Pass `Some(&mut buffer)` with
+`message::m_prime_len` bytes. A shorter buffer returns
+`OutputBufferTooSmall { needed, actual }`, which is not a rejection. The
+signing functions that end in `_with_scratch` take the same buffer.
+
 Continuous integration builds core for `thumbv7em-none-eabi`, which has no
 `std` to link against, and for `wasm32-unknown-unknown`, which the workspace
 ships to. The SHRINCS suites need `std`.

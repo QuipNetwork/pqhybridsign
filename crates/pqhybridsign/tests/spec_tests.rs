@@ -31,10 +31,12 @@
 //
 // `composite_sizes_match_the_specification` is an extra size check, not one
 // of the numbered tests.
+#[path = "lattice/mod.rs"]
+mod lattice;
 #[path = "signing_key/mod.rs"]
 mod signing_key;
 
-use pqhybridsign::composite::{
+use lattice::composite::{
     keypair_from_seed, sign, sign_deterministic, signing_key_from_secret, verify,
 };
 use pqhybridsign::suite::Suite;

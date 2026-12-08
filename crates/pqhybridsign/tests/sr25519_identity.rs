@@ -2,11 +2,14 @@
 //! sr25519 identity-key rejection, including when the PQ signature is valid.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+#[path = "lattice/mod.rs"]
+mod lattice;
+
 use curve25519_dalek::constants::RISTRETTO_BASEPOINT_COMPRESSED;
+use lattice::{composite, composite_delta};
 use pqhybridsign::{
     classical::Sr25519,
     component::{ClassicalScheme, PqScheme},
-    composite, composite_delta,
     encoding_delta::{self, DeltaSig},
     error::Error,
     message,

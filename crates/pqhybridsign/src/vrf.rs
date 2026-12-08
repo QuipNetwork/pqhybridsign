@@ -555,8 +555,8 @@ where
 /// under the composite key that produced it.
 ///
 /// The two results combine with a bitwise `Choice` conjunction, never `&&`,
-/// mirroring [`crate::composite::verify`]: no short circuit, so neither the
-/// result nor the running time reveals which half failed.
+/// mirroring [`crate::composite::verify_with_scratch`]: no short circuit, so
+/// neither the result nor the running time reveals which half failed.
 #[must_use]
 pub fn verify<S: Suite>(pk: &[u8], input: &[u8], proof: &[u8]) -> bool
 where

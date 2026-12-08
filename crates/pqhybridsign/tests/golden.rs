@@ -33,9 +33,13 @@
 // are covered; the composition layer this crate adds is not.
 //
 // Adding external or cross-implementation vectors is Cycle 2 work.
+#[path = "lattice/mod.rs"]
+mod lattice;
+
+use lattice::{composite, composite_delta};
 use pqhybridsign::{
     component::{ClassicalScheme, PqScheme},
-    composite, composite_delta, encoding_delta, message,
+    encoding_delta, message,
     suite::{DeltaSuite, Suite},
 };
 use pqhybridsign::{EdFn512, EdMl44, SrFn512, SrMl44};

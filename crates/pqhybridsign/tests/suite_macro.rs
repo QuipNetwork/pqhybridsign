@@ -14,6 +14,8 @@
     )
 )]
 mod common;
+#[path = "lattice/mod.rs"]
+mod lattice;
 
 use common::{Ed25519Stub, MlDsaStub};
 use pqhybridsign::derive;
@@ -96,7 +98,8 @@ hybrid_suite! {
 /// message therefore fills the limit exactly, and one more byte exceeds it.
 #[test]
 fn component_limit_applies_to_the_complete_frame() {
-    use pqhybridsign::{composite, suite::Suite};
+    use lattice::composite;
+    use pqhybridsign::suite::Suite;
     let (mut sk, mut pk) = (
         [0; LimitedSuite::SECRET_KEY_LEN],
         [0; LimitedSuite::PUBLIC_KEY_LEN],

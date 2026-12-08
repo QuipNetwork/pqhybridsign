@@ -78,6 +78,11 @@ functions are removed or changed, and every version field is 0.2.0.
   cleared.
 - `Falcon512::sign` and `Falcon512::sign_deterministic` return `BadLength`,
   not `ComponentFailure`, for a secret key of the wrong length.
+- Breaking for a build without `alloc`: `composite::verify` and
+  `composite_delta::verify` need the `alloc` feature. Without it they
+  returned `false` for a valid signature when `M'` was longer than the
+  512-byte stack buffer. Call `verify_with_scratch` in such a build. A build
+  with `alloc` does not change.
 
 ### Removed
 
@@ -118,6 +123,13 @@ functions are removed or changed, and every version field is 0.2.0.
   (25), C has `PQHS_ERR_ENTROPY_FAILURE` (25) and Python has
   `EntropyFailureError`. JavaScript throws an `Error` whose message names the
   entropy failure.
+- `composite::verify_with_scratch`, `sign_with_scratch` and
+  `sign_deterministic_with_scratch`, and the `composite_delta` functions of
+  the same names. Each builds `M'` in storage that the caller passes as
+  `Some(&mut buffer)`, sized with `message::m_prime_len`, and wipes the bytes
+  that it used. `None` selects the built-in storage. Storage shorter than
+  `M'` returns `OutputBufferTooSmall { needed, actual }`. The verifiers
+  return `Result<bool>`, and that error is not a rejection.
 - `Error::TranscriptTooLong` and `StatefulSignError::TranscriptTooLong`:
   signing returns it for a message that sr25519 cannot take, where it
   panicked before. The ABI reports `AbiError::BadLength` (1). A classical

@@ -281,6 +281,12 @@ suites. The rotation message `M'_rotation` uses the `M'` layout above
 with `RotationLabel` in place of `Label`, and with `C` computed under the
 ordinary `Label` over the current verify-form key.
 
+The storage for `M'` does not decide a signature. Without `alloc`, an `M'`
+longer than the 512-byte stack buffer needs storage from the caller, which
+the `_with_scratch` functions take. A verifier with short storage returns
+`OutputBufferTooSmall` and not `false`, so the boolean verifiers need
+`alloc`. A drop guard wipes the storage that held `M'`.
+
 ## Encodings
 
 Three encoding shapes exist. Each shape gets its own module and its own

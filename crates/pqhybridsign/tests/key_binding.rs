@@ -2,9 +2,12 @@
 //! A composite signature binds the complete composite public key.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[path = "lattice/mod.rs"]
+mod lattice;
+
+use lattice::{composite, composite_delta};
 use pqhybridsign::{
     component::ClassicalScheme,
-    composite, composite_delta,
     encoding_delta::{self, DeltaSig},
     error::Error,
     suite::{DeltaSuite, Suite},

@@ -20,10 +20,12 @@
 mod common;
 
 use common::{HashClassical, HashClassicalSr, HashPqDelta};
+#[path = "lattice/mod.rs"]
+mod lattice;
 #[path = "signing_key/mod.rs"]
 mod signing_key;
 
-use pqhybridsign::composite_delta::{keypair_from_seed, sign, sign_deterministic, verify};
+use lattice::composite_delta::{keypair_from_seed, sign, sign_deterministic, verify};
 use pqhybridsign::{error::Error, hybrid_delta_suite, suite::DeltaSuite};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

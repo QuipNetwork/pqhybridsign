@@ -18,13 +18,16 @@
 // `generate_lattice_vectors` writes tests/vectors/h1.json through h4.json
 // directly, after checking that each signature verifies.
 // tests/golden.rs compares the committed files against this implementation.
+#[path = "lattice/mod.rs"]
+mod lattice;
 #[path = "support/mod.rs"]
 mod support;
 
+use lattice::{composite, composite_delta};
 use pqhybridsign::classical::Ed25519;
 use pqhybridsign::{
     component::ClassicalScheme,
-    composite, composite_delta, message,
+    message,
     suite::{DeltaSuite, Suite},
 };
 use pqhybridsign::{EdFn512, EdMl44, SrFn512, SrMl44};

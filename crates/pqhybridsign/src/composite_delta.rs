@@ -3,7 +3,7 @@
 //! SrFn512).
 //!
 //! [`crate::composite::sign`], [`crate::composite::sign_deterministic`] and
-//! [`crate::composite::verify`] assume a suite's wire signature is
+//! [`crate::composite::verify_with_scratch`] assume a suite's wire signature is
 //! [`Suite::SIGNATURE_LEN`](crate::suite::Suite::SIGNATURE_LEN) bytes split at the
 //! fixed offset [`Suite::SPLIT`](crate::suite::Suite::SPLIT). Neither holds for
 //! FN-DSA-512: its wire form carries a 1-byte length field between the
@@ -28,7 +28,7 @@
 //! by [`signing_key`] or [`signing_key_from_secret`].
 
 use crate::composite::{
-    at_least, clear_on_error, derived_signing_key, exact, with_m_prime, SigningKey,
+    at_least, clear_on_error, decision, derived_signing_key, exact, with_m_prime, SigningKey,
 };
 use crate::encoding_delta::{self, CLASSICAL_SIG_LEN, DELTA_LEN};
 use crate::{
@@ -195,8 +195,30 @@ pub fn sign<S: DeltaSuite>(
     rng: &mut impl rand_core::CryptoRngCore,
     sig_out: &mut [u8],
 ) -> Result<usize> {
+    sign_with_scratch::<S>(key, msg, ctx, rng, sig_out, None)
+}
+
+/// [`sign`], with `M'` built in storage the caller chooses.
+///
+/// `scratch` works as it does for [`crate::composite::sign_with_scratch`]:
+/// `Some(scratch)` holds `M'` and is wiped, and `None` selects the storage
+/// [`sign`] uses.
+///
+/// # Errors
+///
+/// [`Error::OutputBufferTooSmall`] if the storage is shorter than `M'`:
+/// `needed` is the length of `M'`, and `scratch` is untouched. Otherwise the
+/// same as [`sign`], and `sig_out` is zeroed on every error.
+pub fn sign_with_scratch<S: DeltaSuite>(
+    key: &SigningKey<'_, S>,
+    msg: &[u8],
+    ctx: &[u8],
+    rng: &mut impl rand_core::CryptoRngCore,
+    sig_out: &mut [u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<usize> {
     clear_on_error(sig_out, |sig_out| {
-        with_m_prime::<S::Classical, usize>(S::LABEL, key.commitment(), msg, ctx, |m| {
+        with_m_prime::<S::Classical, usize>(S::LABEL, key.commitment(), msg, ctx, scratch, |m| {
             let (sk_classical, sk_pq) = split_sk::<S>(key.secret())?;
             let (classical_slot, delta_slot, pq_slot) = split_sig_out::<S>(sig_out)?;
 
@@ -230,8 +252,26 @@ pub fn sign_deterministic<S: DeltaSuite>(
     nonce: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize> {
+    sign_deterministic_with_scratch::<S>(key, msg, ctx, nonce, sig_out, None)
+}
+
+/// [`sign_deterministic`], with `M'` built in storage the caller chooses.
+///
+/// `scratch` works as it does for [`sign_with_scratch`].
+///
+/// # Errors
+///
+/// The same as [`sign_with_scratch`].
+pub fn sign_deterministic_with_scratch<S: DeltaSuite>(
+    key: &SigningKey<'_, S>,
+    msg: &[u8],
+    ctx: &[u8],
+    nonce: &[u8],
+    sig_out: &mut [u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<usize> {
     clear_on_error(sig_out, |sig_out| {
-        with_m_prime::<S::Classical, usize>(S::LABEL, key.commitment(), msg, ctx, |m| {
+        with_m_prime::<S::Classical, usize>(S::LABEL, key.commitment(), msg, ctx, scratch, |m| {
             let (sk_classical, sk_pq) = split_sk::<S>(key.secret())?;
             let (classical_slot, delta_slot, pq_slot) = split_sig_out::<S>(sig_out)?;
 
@@ -262,40 +302,66 @@ pub fn sign_deterministic<S: DeltaSuite>(
 /// bitwise `Choice` conjunction, never `&&`, mirroring
 /// [`crate::composite::verify`]: no short circuit, so neither the result nor
 /// the running time reveals which component failed.
+///
+/// Needs the `alloc` feature, for the reason [`crate::composite::verify`]
+/// gives. A build without `alloc` calls [`verify_with_scratch`].
+#[cfg(feature = "alloc")]
 pub fn verify<S: DeltaSuite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
+    // The heap holds any `M'` that passes the length checks, so no storage
+    // error reaches this point.
+    verify_with_scratch::<S>(pk, msg, ctx, sig, None).unwrap_or(false)
+}
+
+/// Composite verification, with `M'` built in storage the caller chooses.
+///
+/// `scratch` and the result work as they do for
+/// [`crate::composite::verify_with_scratch`]. The wire encoding is decoded
+/// first, from the bytes of `sig` alone, so a signature that is not well
+/// formed is `Ok(false)` for any storage.
+///
+/// # Errors
+///
+/// [`Error::OutputBufferTooSmall`] if the storage is shorter than `M'`:
+/// `needed` is the length of `M'`, and `scratch` is untouched. The signature
+/// is then not checked, so the error is not a rejection. No other error is
+/// returned.
+pub fn verify_with_scratch<S: DeltaSuite>(
+    pk: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
+    sig: &[u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<bool> {
     if pk.len() != S::PUBLIC_KEY_LEN {
-        return false;
+        return Ok(false);
     }
     // Decoding rejects a bad length field, a truncated body and trailing
     // bytes (`crate::encoding_delta`'s own decode order). It reads only
     // `sig`, so it runs ahead of everything that reads `pk` or `msg`.
     let Ok(decoded) = encoding_delta::decode_delta(sig, S::MIN_PQ_SIG_LEN) else {
-        return false;
+        return Ok(false);
     };
     let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
     let commitment = public_key_commitment(S::LABEL, pk);
 
-    let outcome = with_m_prime::<S::Classical, Choice>(S::LABEL, &commitment, msg, ctx, |m| {
-        let classical_ok = <S::Classical as ClassicalScheme>::verify(
-            &pk[..c_pk],
-            m,
-            S::LABEL,
-            &decoded.classical[..],
-        );
-        // A `decoded.pq` length the post-quantum component cannot verify
-        // (any length other than its own `SIGNATURE_LEN`) fails inside
-        // `verify` itself, the same way a malformed classical signature
-        // does: there is no separate length check here to short-circuit on.
-        let pq_ok = <S::Pq as PqScheme>::verify(&pk[c_pk..], m, decoded.pq);
-        // Bitwise AND, never `&&`: no short circuit, no timing signal.
-        Ok(classical_ok & pq_ok)
-    });
-
-    match outcome {
-        // The only conversion to `bool`, at the API boundary.
-        Ok(choice) => bool::from(choice),
-        Err(_) => false,
-    }
+    let outcome =
+        with_m_prime::<S::Classical, Choice>(S::LABEL, &commitment, msg, ctx, scratch, |m| {
+            let classical_ok = <S::Classical as ClassicalScheme>::verify(
+                &pk[..c_pk],
+                m,
+                S::LABEL,
+                &decoded.classical[..],
+            );
+            // A `decoded.pq` length the post-quantum component cannot verify
+            // (any length other than its own `SIGNATURE_LEN`) fails inside
+            // `verify` itself, the same way a malformed classical signature
+            // does: there is no separate length check here to short-circuit
+            // on.
+            let pq_ok = <S::Pq as PqScheme>::verify(&pk[c_pk..], m, decoded.pq);
+            // Bitwise AND, never `&&`: no short circuit, no timing signal.
+            Ok(classical_ok & pq_ok)
+        });
+    decision(outcome)
 }
 
 /// Split a composite secret key into its classical and post-quantum halves.

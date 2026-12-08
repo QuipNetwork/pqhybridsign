@@ -18,6 +18,7 @@ use alloc::vec::Vec;
 use crate::component::{check_transcript_len, ClassicalScheme};
 use crate::error::{Error, Result};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroize;
 
 /// Hybrid construction prefix, the first byte of every `M'`.
 pub const PREFIX: u8 = 0x02;
@@ -123,6 +124,61 @@ pub fn write_m_prime(
     Ok(at)
 }
 
+/// Largest `M'` this crate builds on the stack.
+///
+/// 512 bytes is the largest buffer this crate is willing to place on the
+/// stack of an embedded or wasm target that has no allocator. `M'` is
+/// `0x02 || Label || C || len(ctx) || ctx || M` with a 32-byte `C`, so the
+/// space left for `M` is `512 - 1 - Label.len() - 32 - 1 - ctx.len()`. The
+/// ML-DSA-44 suites carry a 26-byte label, which leaves 452 bytes for the
+/// message and the context together. A longer `M'` needs the `alloc` feature
+/// or storage from the caller.
+const STACK_M_PRIME: usize = 512;
+
+/// Hand `f` the first `needed` bytes of the storage for one `M'`, and wipe
+/// those bytes when `f` is done.
+///
+/// `scratch` is the caller's storage. Without it the storage is a
+/// [`STACK_M_PRIME`]-byte stack buffer, or the heap for a longer `M'` when
+/// the `alloc` feature is on. Storage shorter than `needed` returns
+/// [`Error::OutputBufferTooSmall`] and is left untouched.
+///
+/// `M'` carries the message, which can be sensitive, and `scratch` outlives
+/// the call. The wipe therefore runs from a drop guard, so an error from `f`
+/// and a panic inside it leave no part of `M'` behind either.
+pub(crate) fn with_frame_storage<T>(
+    needed: usize,
+    scratch: Option<&mut [u8]>,
+    f: impl FnOnce(&mut [u8]) -> Result<T>,
+) -> Result<T> {
+    struct WipeOnDrop<'a>(&'a mut [u8]);
+    impl Drop for WipeOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.zeroize();
+        }
+    }
+
+    let framed = |storage: &mut [u8]| {
+        let actual = storage.len();
+        let frame = storage
+            .get_mut(..needed)
+            .ok_or(Error::OutputBufferTooSmall { needed, actual })?;
+        let frame = WipeOnDrop(frame);
+        f(&mut *frame.0)
+    };
+    match scratch {
+        Some(storage) => framed(storage),
+        None if needed <= STACK_M_PRIME => framed(&mut [0u8; STACK_M_PRIME]),
+        #[cfg(feature = "alloc")]
+        None => framed(&mut alloc::vec![0u8; needed]),
+        #[cfg(not(feature = "alloc"))]
+        None => Err(Error::OutputBufferTooSmall {
+            needed,
+            actual: STACK_M_PRIME,
+        }),
+    }
+}
+
 /// Allocating convenience wrapper around [`write_m_prime`].
 #[cfg(feature = "alloc")]
 pub fn m_prime(
@@ -162,6 +218,17 @@ mod tests {
             m_prime_len_for::<Sr25519>(ED_ML44, &ctx, largest + 1),
             Err(Error::TranscriptTooLong)
         );
+    }
+
+    #[test]
+    fn used_scratch_is_wiped_on_error() {
+        let mut buf = [0xa5; 5];
+        let outcome: Result<()> = with_frame_storage(4, Some(&mut buf), |frame| {
+            frame.fill(1);
+            Err(Error::ComponentFailure)
+        });
+        assert_eq!(outcome, Err(Error::ComponentFailure));
+        assert_eq!(buf, [0, 0, 0, 0, 0xa5]);
     }
 
     #[test]

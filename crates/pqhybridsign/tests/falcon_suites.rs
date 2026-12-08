@@ -19,10 +19,12 @@
 //! edge cases (buffer sizing, trailing bytes, truncation) against a
 //! cheaper stub component; this file only needs to show the real
 //! composition works end to end.
+#[path = "lattice/mod.rs"]
+mod lattice;
 #[path = "signing_key/mod.rs"]
 mod signing_key;
 
-use pqhybridsign::composite_delta::{keypair_from_seed, sign, sign_deterministic, verify};
+use lattice::composite_delta::{keypair_from_seed, sign, sign_deterministic, verify};
 use pqhybridsign::suite::DeltaSuite;
 use pqhybridsign::{EdFn512, EdMl44, SrFn512};
 use rand_core::OsRng;
@@ -134,7 +136,8 @@ fn a_signature_does_not_verify_under_a_different_suite() {
     // Neither verifies under EdMl44: an unrelated EdMl44 key, and a wire length
     // (731 bytes) that does not even match EdMl44::SIGNATURE_LEN (2484 bytes),
     // which `composite::verify`'s length check rejects outright.
-    use pqhybridsign::{composite, suite::Suite};
+    use lattice::composite;
+    use pqhybridsign::suite::Suite;
     let (_ed_ml44_sk, ed_ml44_pk) = {
         let mut sk = vec![0u8; EdMl44::SECRET_KEY_LEN];
         let mut pk = vec![0u8; EdMl44::PUBLIC_KEY_LEN];

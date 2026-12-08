@@ -16,24 +16,14 @@ use crate::{
     component::{ClassicalScheme, PqScheme},
     derive::derive_component_seeds,
     error::{Error, Result},
-    message::{m_prime_len_for, public_key_commitment, write_m_prime, KEY_COMMITMENT_LEN},
+    message::{
+        m_prime_len_for, public_key_commitment, with_frame_storage, write_m_prime,
+        KEY_COMMITMENT_LEN,
+    },
     suite::Suite,
 };
 use subtle::Choice;
 use zeroize::{Zeroize, Zeroizing};
-
-/// Largest `M'` this crate builds on the stack. Longer messages need the
-/// `alloc` feature.
-///
-/// 512 bytes is the largest buffer this crate is willing to place on the
-/// stack of an embedded or wasm target that has no allocator. `M'` is
-/// `0x02 || Label || C || len(ctx) || ctx || M` with a 32-byte `C`, so the
-/// space left for `M` is `512 - 1 - Label.len() - 32 - 1 - ctx.len()`. The
-/// ML-DSA-44 suites carry a 26-byte label, which leaves 452 bytes for the
-/// message and the context together. Beyond that, and without the `alloc`
-/// feature, signing and verification return [`Error::OutputBufferTooSmall`];
-/// nothing is truncated.
-const STACK_M_PRIME: usize = 512;
 
 /// Largest post-quantum seed this crate expands from the root seed.
 const MAX_PQ_SEED: usize = 64;
@@ -228,10 +218,11 @@ pub fn signing_key_from_secret<'a, S: Suite>(
 /// randomness, so under EdMl44 the classical half repeats across calls while
 /// the post-quantum half does not.
 ///
-/// Without the `alloc` feature, `M'` is built in a `STACK_M_PRIME`-byte
-/// stack buffer. `ctx.len() + msg.len()` above 452 bytes for the 26-byte
-/// ML-DSA-44 suite labels returns [`Error::OutputBufferTooSmall`]; the
-/// message is never truncated.
+/// Without the `alloc` feature, `M'` is built in a 512-byte stack buffer.
+/// `ctx.len() + msg.len()` above 452 bytes for the 26-byte ML-DSA-44 suite
+/// labels returns [`Error::OutputBufferTooSmall`]; the message is never
+/// truncated. [`sign_with_scratch`] signs such a message in storage the
+/// caller provides.
 ///
 /// `sig_out` must be at least [`Suite::SIGNATURE_LEN`] bytes; a larger
 /// buffer is accepted, with only the first `SIGNATURE_LEN` bytes written, so
@@ -259,8 +250,32 @@ pub fn sign<S: Suite>(
     rng: &mut impl rand_core::CryptoRngCore,
     sig_out: &mut [u8],
 ) -> Result<()> {
+    sign_with_scratch::<S>(key, msg, ctx, rng, sig_out, None)
+}
+
+/// [`sign`], with `M'` built in storage the caller chooses.
+///
+/// `Some(scratch)` builds `M'` in `scratch`, and never on the stack or the
+/// heap. `scratch` must hold [`crate::message::m_prime_len`] bytes for the
+/// suite label, `ctx` and `msg`. The bytes that held `M'` are zero when the
+/// call returns, with a signature or with an error. `None` selects the
+/// storage [`sign`] uses.
+///
+/// # Errors
+///
+/// [`Error::OutputBufferTooSmall`] if the storage is shorter than `M'`:
+/// `needed` is the length of `M'`, and `scratch` is untouched. Otherwise the
+/// same as [`sign`], and `sig_out` is zeroed on every error.
+pub fn sign_with_scratch<S: Suite>(
+    key: &SigningKey<'_, S>,
+    msg: &[u8],
+    ctx: &[u8],
+    rng: &mut impl rand_core::CryptoRngCore,
+    sig_out: &mut [u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<()> {
     clear_on_error(sig_out, |sig_out| {
-        with_m_prime::<S::Classical, ()>(S::LABEL, &key.commitment, msg, ctx, |m| {
+        with_m_prime::<S::Classical, ()>(S::LABEL, &key.commitment, msg, ctx, scratch, |m| {
             let (sk_halves, sig_halves) = split::<S>(key.secret, sig_out)?;
             // The label is the classical component's signing context.
             // Dropping it would leave sr25519 signatures unbound to the
@@ -305,8 +320,28 @@ pub fn sign_deterministic<S: Suite>(
     nonce: &[u8],
     sig_out: &mut [u8],
 ) -> Result<()> {
+    sign_deterministic_with_scratch::<S>(key, msg, ctx, nonce, sig_out, None)
+}
+
+/// [`sign_deterministic`], with `M'` built in storage the caller chooses.
+///
+/// `scratch` works as it does for [`sign_with_scratch`].
+///
+/// # Errors
+///
+/// [`Error::OutputBufferTooSmall`] if the storage is shorter than `M'`.
+/// Otherwise the same as [`sign_deterministic`], and `sig_out` is zeroed on
+/// every error.
+pub fn sign_deterministic_with_scratch<S: Suite>(
+    key: &SigningKey<'_, S>,
+    msg: &[u8],
+    ctx: &[u8],
+    nonce: &[u8],
+    sig_out: &mut [u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<()> {
     clear_on_error(sig_out, |sig_out| {
-        with_m_prime::<S::Classical, ()>(S::LABEL, &key.commitment, msg, ctx, |m| {
+        with_m_prime::<S::Classical, ()>(S::LABEL, &key.commitment, msg, ctx, scratch, |m| {
             let (sk_halves, sig_halves) = split::<S>(key.secret, sig_out)?;
             <S::Classical as ClassicalScheme>::sign_deterministic(
                 sk_halves.0,
@@ -332,26 +367,77 @@ pub fn sign_deterministic<S: Suite>(
 /// `false` rather than an error for the same reason, since an error variant
 /// would leak through the error channel exactly what the constant-time
 /// combination hides.
+///
+/// Needs the `alloc` feature. A `bool` cannot report that `M'` did not fit
+/// the storage, and without an allocator a valid signature over a long
+/// message would then read as invalid. A build without `alloc` calls
+/// [`verify_with_scratch`].
+#[cfg(feature = "alloc")]
 pub fn verify<S: Suite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
+    // The heap holds any `M'` that passes the length checks, so no storage
+    // error reaches this point.
+    verify_with_scratch::<S>(pk, msg, ctx, sig, None).unwrap_or(false)
+}
+
+/// Composite verification, with `M'` built in storage the caller chooses.
+///
+/// `Some(scratch)` builds `M'` in `scratch`, and never on the stack or the
+/// heap. `scratch` must hold [`crate::message::m_prime_len`] bytes for the
+/// suite label, `ctx` and `msg`, and the bytes that held `M'` are zero when
+/// the call returns. `None` selects a 512-byte stack buffer, or the heap for
+/// a longer `M'` when the `alloc` feature is on.
+///
+/// `Ok` carries the decision, and it is the same in every build and for
+/// every storage that holds `M'`. `Ok(false)` covers an invalid signature and
+/// input that no signer can produce a signature for: a wrong length, a `ctx`
+/// above 255 bytes, or an `M'` longer than the classical component accepts.
+///
+/// # Errors
+///
+/// [`Error::OutputBufferTooSmall`] if the storage is shorter than `M'`:
+/// `needed` is the length of `M'`, and `scratch` is untouched. The signature
+/// is then not checked, so the error is not a rejection. Call again with
+/// `needed` bytes. No other error is returned.
+pub fn verify_with_scratch<S: Suite>(
+    pk: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
+    sig: &[u8],
+    scratch: Option<&mut [u8]>,
+) -> Result<bool> {
     if pk.len() != S::PUBLIC_KEY_LEN || sig.len() != S::SIGNATURE_LEN {
-        return false;
+        return Ok(false);
     }
     let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
     let split = S::SPLIT;
     let commitment = public_key_commitment(S::LABEL, pk);
 
-    let outcome = with_m_prime::<S::Classical, Choice>(S::LABEL, &commitment, msg, ctx, |m| {
-        let classical_ok =
-            <S::Classical as ClassicalScheme>::verify(&pk[..c_pk], m, S::LABEL, &sig[..split]);
-        let pq_ok = <S::Pq as PqScheme>::verify(&pk[c_pk..], m, &sig[split..]);
-        // Bitwise AND, never `&&`: no short circuit, no timing signal.
-        Ok(classical_ok & pq_ok)
-    });
+    let outcome =
+        with_m_prime::<S::Classical, Choice>(S::LABEL, &commitment, msg, ctx, scratch, |m| {
+            let classical_ok =
+                <S::Classical as ClassicalScheme>::verify(&pk[..c_pk], m, S::LABEL, &sig[..split]);
+            let pq_ok = <S::Pq as PqScheme>::verify(&pk[c_pk..], m, &sig[split..]);
+            // Bitwise AND, never `&&`: no short circuit, no timing signal.
+            Ok(classical_ok & pq_ok)
+        });
+    decision(outcome)
+}
 
+/// Turn the outcome of a verification over `M'` into the caller's result.
+///
+/// Shared with [`crate::composite_delta`], so both verifiers draw the line
+/// between a rejection and an undecided check in the same place.
+pub(crate) fn decision(outcome: Result<Choice>) -> Result<bool> {
     match outcome {
         // The only conversion to `bool`, at the API boundary.
-        Ok(choice) => bool::from(choice),
-        Err(_) => false,
+        Ok(choice) => Ok(bool::from(choice)),
+        // Short storage says nothing about the signature. Reporting it as a
+        // rejection would make the answer depend on the build and the buffer.
+        Err(short @ Error::OutputBufferTooSmall { .. }) => Err(short),
+        // What remains is an `M'` that cannot be built for any storage: a
+        // context or a frame over its limit. No signer can sign it either,
+        // so the signature is invalid.
+        Err(_) => Ok(false),
     }
 }
 
@@ -442,34 +528,26 @@ pub(crate) fn clear_on_error<T>(
 /// Build `M' = Prefix || Label || C || len(ctx) || ctx || M` for `label` and
 /// the key commitment `C`, hand it to `f`, then wipe the buffer.
 ///
+/// The length of `M'` is checked against the limit of `C` first, so an
+/// oversized message is refused before any storage is chosen or written.
+/// `scratch` is the caller's storage for `M'`, as
+/// [`with_frame_storage`] describes.
+///
 /// `pub(crate)` so [`crate::composite_delta`] can share it: `M'` does not
 /// depend on how a suite's signature is split, only on its label and key, so
 /// the delta-length composite functions reuse this rather than duplicate the
-/// stack/alloc fallback.
+/// choice of storage.
 pub(crate) fn with_m_prime<C: ClassicalScheme, T>(
     label: &'static [u8],
     commitment: &[u8; KEY_COMMITMENT_LEN],
     msg: &[u8],
     ctx: &[u8],
+    scratch: Option<&mut [u8]>,
     f: impl FnOnce(&[u8]) -> Result<T>,
 ) -> Result<T> {
     let needed = m_prime_len_for::<C>(label, ctx, msg.len())?;
-    if needed <= STACK_M_PRIME {
-        let mut buf = Zeroizing::new([0u8; STACK_M_PRIME]);
-        let n = write_m_prime(&mut buf[..needed], label, commitment, ctx, msg)?;
-        return f(&buf[..n]);
-    }
-    #[cfg(feature = "alloc")]
-    {
-        let mut buf = Zeroizing::new(alloc::vec![0u8; needed]);
-        let n = write_m_prime(&mut buf, label, commitment, ctx, msg)?;
-        f(&buf[..n])
-    }
-    #[cfg(not(feature = "alloc"))]
-    {
-        Err(Error::OutputBufferTooSmall {
-            needed,
-            actual: STACK_M_PRIME,
-        })
-    }
+    with_frame_storage(needed, scratch, |frame| {
+        write_m_prime(frame, label, commitment, ctx, msg)?;
+        f(frame)
+    })
 }
