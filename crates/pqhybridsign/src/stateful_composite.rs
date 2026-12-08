@@ -1617,7 +1617,7 @@ mod tests {
         assert!(RaggedH::sign_stateful(&mut sk, &mut journal, b"whole", b"").is_ok());
     }
 
-    /// The pqhs-aww reproduction at the generic layer: one key, two journals
+    /// The journal-fork reproduction at the generic layer: one key, two journals
     /// that have each recorded nothing, two different messages. Both journals
     /// truthfully report that leaf `0` is next, so no counter comparison can
     /// separate them -- only the binding can.
