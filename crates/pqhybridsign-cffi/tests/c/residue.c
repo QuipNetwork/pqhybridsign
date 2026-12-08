@@ -273,7 +273,7 @@ struct stack_use {
 /* The most stack a call may leave unerased, counted down from the call.
  * These are the frames of the C entry point and of the wrappers above the
  * wipe, which hold pointers, lengths and return addresses. The largest seen
- * is 0x1c0. A larger figure means a frame with real work in it has moved
+ * is 0x1c2. A larger figure means a frame with real work in it has moved
  * above the wipe. */
 #define UNERASED_MAX 1024
 /* The most a call may write below the erased region: the return address
