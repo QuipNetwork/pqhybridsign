@@ -110,14 +110,19 @@
  * It does not touch registers, and it does not touch your buffers.
  *
  * The erased region is larger than the stack the call itself uses, so a
- * thread that calls this library needs this much free stack, measured on
+ * thread that makes such a call needs this much free stack, measured on
  * x86-64 with the default SHRINCS profile:
  *
- *   suites 2 and 4 (FN-DSA-512)        229 KiB, 177 KiB before version 0.2.0
- *   suites 1 and 3 (ML-DSA-44)         177 KiB, 136 KiB before version 0.2.0
- *   every other call                    17 KiB,  10 KiB before version 0.2.0
+ *   key generation, signing and VRF proving, suites 2 and 4 (FN-DSA-512)
+ *       229 KiB, 177 KiB before version 0.2.0
+ *   key generation, signing and VRF proving, suites 1 and 3 (ML-DSA-44)
+ *       177 KiB, 136 KiB before version 0.2.0
+ *   seed derivation, and every call of suites 5 and 6 (ED-SH, SR-SH)
+ *   that takes a secret or an open handle
+ *       17 KiB, 10 KiB before version 0.2.0
  *
- * A callback you pass in runs inside that call, and its stack use adds to
+ * Verification and the other calls that take no secret are not changed.
+ * A callback you pass in runs inside the call, and its stack use adds to
  * these figures.
  *
  * --- ED-SH and SR-SH keep their guardrails ---

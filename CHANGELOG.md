@@ -25,10 +25,11 @@ removed, and every version field is 0.2.0.
   `root_seed_hex`. No key or vector value changes.
 
 - The C, Python and WebAssembly bindings erase the stack that a
-  secret-handling call used before the call returns. A binding call needs
-  more stack for that. On x86-64 the need is 229 KiB for the FN-DSA suites
+  secret-handling call used before the call returns. Such a call needs more
+  stack for that. On x86-64 the need is 229 KiB for the FN-DSA suites
   (177 KiB before), 177 KiB for the ML-DSA suites (136 KiB before) and
-  17 KiB for every other call (10 KiB before).
+  17 KiB for seed derivation and for ED-SH and SR-SH (10 KiB before).
+  Verification is not changed.
 
 ### Removed
 
