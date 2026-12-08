@@ -964,11 +964,10 @@ them apart handles all of them wrongly.
 | `StatelessBudgetExhausted` (ABI 19) | The few-time bound for this key's stateless material is spent. Nothing was spent on the refused attempt. | Permanent for this material. Rotate to material that actually differs. Do not raise the bound. |
 | `BudgetStoreFailed` (ABI 20) | The budget store could not read or durably record the spend. Nothing was recorded. | Transient. Repair the storage fault; the same unit is still available. |
 
-An entropy failure during hedged signing or hedged VRF generation returns
-`ComponentFailure`. The failure is transient. It spends no leaf and no budget
-unit, so a retry is safe. The caller must discard the output buffer on any
-error. In all four stateless suites the classical component signs first, so
-its signature can already be in the buffer.
+An entropy failure during hedged signing or hedged VRF generation returns its
+own error, `EntropyFailure` (ABI 25). The failure is transient. It spends no
+leaf and no budget unit, so a retry is safe. On any error, the core signing
+and proving functions zero the caller's output buffer.
 
 Library code holds no `unwrap` or `expect` outside tests.
 

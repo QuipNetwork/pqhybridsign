@@ -68,6 +68,12 @@ functions are removed or changed, and every version field is 0.2.0.
   tracked, and any nonzero return is a read failure. A JavaScript `consumed`
   callback returns `null` for that material, and `undefined` is now an error.
   A Python `consumed` callback must not return `True` or `False`.
+- The signing functions in `composite` and `composite_delta`, the proving
+  functions in `vrf`, and `rotation::sign_rotation` zero the whole output
+  buffer on any error. In C, `pqhs_sign`, `pqhs_sign_deterministic`,
+  `pqhs_vrf_prove`, `pqhs_vrf_prove_deterministic` and
+  `pqhs_vrf_prove_stateless` zero it when signing or proving fails. A call
+  rejected before that work starts leaves the buffer unchanged.
 
 ### Removed
 
@@ -102,6 +108,12 @@ functions are removed or changed, and every version field is 0.2.0.
   classical and post-quantum seeds. See DESIGN.md, "Mnemonic derivation".
 - `Error::HdIndexOutOfRange` and `Error::InvalidDerivationPath`, behind the
   feature.
+- `Error::EntropyFailure`: hedged signing and hedged VRF generation return it
+  when the random source reports an error. The failure is transient and
+  spends nothing, so a retry is safe. The ABI has `AbiError::EntropyFailure`
+  (25), C has `PQHS_ERR_ENTROPY_FAILURE` (25) and Python has
+  `EntropyFailureError`. JavaScript throws an `Error` whose message names the
+  entropy failure.
 - Bindings: the five seed functions and `keygen_from_component_seeds`, with
   `AbiError::HdIndexOutOfRange` (23) and `AbiError::InvalidDerivationPath`
   (24) in the ABI. C has the same names with a `pqhs_` prefix,
