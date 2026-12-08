@@ -97,6 +97,13 @@ pub struct HashClassical;
 pub struct HashClassicalSr;
 pub struct HashPq;
 
+std::thread_local! {
+    /// Calls into a hash post-quantum stub's `verify`. Per thread, so a test
+    /// counts its own calls and not those of tests running beside it.
+    pub static HASH_PQ_VERIFICATIONS: core::cell::Cell<usize> =
+        const { core::cell::Cell::new(0) };
+}
+
 /// Fill `out` with counter-indexed SHA-256 blocks over `parts`.
 fn kdf(out: &mut [u8], domain: &[u8], parts: &[&[u8]]) {
     for (counter, chunk) in out.chunks_mut(32).enumerate() {
@@ -237,6 +244,7 @@ macro_rules! hash_pq_impl {
                 pq_sign(sk, msg, sig_out)
             }
             fn verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Choice {
+                HASH_PQ_VERIFICATIONS.with(|n| n.set(n.get() + 1));
                 let mut expected = [0u8; $siglen];
                 kdf(&mut expected, b"stub-pq-sig", &[pk, msg]);
                 sig.ct_eq(&expected)

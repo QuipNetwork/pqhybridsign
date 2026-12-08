@@ -253,23 +253,29 @@ pub fn sign_deterministic<S: DeltaSuite>(
 /// Composite verification. Both components must accept, over an `M'` that
 /// commits to the complete `pk`.
 ///
-/// The two component results combine with a bitwise `Choice` conjunction,
-/// never `&&`, mirroring [`crate::composite::verify`]: no short circuit, so
-/// neither the result nor the running time reveals which component failed
-/// or whether the wire encoding itself was malformed.
+/// The wire encoding is decoded first. A signature that is not well formed
+/// is refused from its own bytes, before the key commitment is hashed and
+/// before `M'` is sized, allocated or copied, so refusing it costs the same
+/// for any `msg`.
+///
+/// For a well-formed signature the two component results combine with a
+/// bitwise `Choice` conjunction, never `&&`, mirroring
+/// [`crate::composite::verify`]: no short circuit, so neither the result nor
+/// the running time reveals which component failed.
 pub fn verify<S: DeltaSuite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
     if pk.len() != S::PUBLIC_KEY_LEN {
         return false;
     }
+    // Decoding rejects a bad length field, a truncated body and trailing
+    // bytes (`crate::encoding_delta`'s own decode order). It reads only
+    // `sig`, so it runs ahead of everything that reads `pk` or `msg`.
+    let Ok(decoded) = encoding_delta::decode_delta(sig, S::MIN_PQ_SIG_LEN) else {
+        return false;
+    };
     let c_pk = <S::Classical as ClassicalScheme>::PUBLIC_KEY_LEN;
     let commitment = public_key_commitment(S::LABEL, pk);
 
     let outcome = with_m_prime::<S::Classical, Choice>(S::LABEL, &commitment, msg, ctx, |m| {
-        // Decoding rejects a bad length field, a truncated body and
-        // trailing bytes before anything below reads the post-quantum
-        // signature (`crate::encoding_delta`'s own decode order).
-        let decoded = encoding_delta::decode_delta(sig, S::MIN_PQ_SIG_LEN)?;
-
         let classical_ok = <S::Classical as ClassicalScheme>::verify(
             &pk[..c_pk],
             m,

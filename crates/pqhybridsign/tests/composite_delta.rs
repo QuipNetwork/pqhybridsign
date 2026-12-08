@@ -25,6 +25,44 @@ mod signing_key;
 
 use pqhybridsign::composite_delta::{keypair_from_seed, sign, sign_deterministic, verify};
 use pqhybridsign::{error::Error, hybrid_delta_suite, suite::DeltaSuite};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+std::thread_local! {
+    /// Bytes the current thread has asked the heap for. Framing has no hook
+    /// that a test double can count: the frame-length check is a crate
+    /// function and the copy is internal. The heap buffer of a frame too
+    /// large for the stack is the one effect of framing that is visible from
+    /// outside the library. Per thread, so tests that run in parallel do not
+    /// see each other's allocations.
+    static HEAP_BYTES_REQUESTED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The system allocator, counting into [`HEAP_BYTES_REQUESTED`].
+struct CountingAllocator;
+
+#[expect(
+    unsafe_code,
+    reason = "`GlobalAlloc` is an unsafe trait; this impl only counts and forwards"
+)]
+// SAFETY: every call forwards its arguments unchanged to `System`, which
+// upholds the `GlobalAlloc` contract. The counter is const-initialised and
+// has no destructor, so touching it neither allocates nor unwinds.
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        HEAP_BYTES_REQUESTED.with(|n| n.set(n.get() + layout.size()));
+        // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract.
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` came from `alloc` above, so from `System`, with
+        // this `layout`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 /// `HashPqDelta::SIGNATURE_LEN` is 96; `min_pq_sig_len` sits well below it
 /// so the wire `DeltaLen` byte is not pinned at either edge of its range.
@@ -95,6 +133,48 @@ fn a_signature_round_trips() {
     .expect("sign");
     sig.truncate(written);
     assert!(verify::<DeltaH2Test>(&pk, b"m", b"chain", &sig));
+}
+
+// The heap frame is what this test observes, and without `alloc` there is
+// none: a message this long is refused.
+#[cfg(feature = "alloc")]
+#[test]
+fn delta_structure_is_checked_before_message_framing() {
+    use common::HASH_PQ_VERIFICATIONS;
+    // Longer than the stack buffer `M'` is built in, so framing it allocates.
+    let msg = [0x5au8; 600];
+    let (sk, pk) = keys::<DeltaH4Test>(1);
+    let mut sig = vec![0u8; DeltaH4Test::MAX_SIGNATURE_LEN];
+    let written = sign_deterministic::<DeltaH4Test>(
+        &signing_key::delta::<DeltaH4Test>(&sk),
+        &msg,
+        b"",
+        b"n",
+        &mut sig,
+    )
+    .expect("sign");
+    sig.truncate(written);
+    let mut trailing = sig.clone();
+    trailing.push(0);
+
+    HASH_PQ_VERIFICATIONS.set(0);
+    let before = HEAP_BYTES_REQUESTED.get();
+    for malformed in [&[][..], &sig[..written - 1], &trailing] {
+        assert!(!verify::<DeltaH4Test>(&pk, &msg, b"", malformed));
+    }
+    assert_eq!(HEAP_BYTES_REQUESTED.get(), before, "no frame was built");
+    assert_eq!(HASH_PQ_VERIFICATIONS.get(), 0);
+
+    // The control: a well-formed signature does reach the heap frame, so the
+    // zero above is the decode order and not a blind counter.
+    assert!(verify::<DeltaH4Test>(&pk, &msg, b"", &sig));
+    assert!(HEAP_BYTES_REQUESTED.get() - before >= msg.len());
+    assert_eq!(HASH_PQ_VERIFICATIONS.get(), 1);
+
+    // A failing classical half does not skip the post-quantum half.
+    sig[0] ^= 1;
+    assert!(!verify::<DeltaH4Test>(&pk, &msg, b"", &sig));
+    assert_eq!(HASH_PQ_VERIFICATIONS.get(), 2);
 }
 
 #[test]
