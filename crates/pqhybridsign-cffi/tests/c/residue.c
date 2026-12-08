@@ -365,7 +365,6 @@ static size_t g_hit_count;
 static uint8_t *g_scan_buffer; /* SCAN_CHUNK + WINDOW_LEN bytes, never scanned */
 static int g_memory_fd = -1;
 static char g_maps[1 << 18];
-static uint64_t g_bytes_scanned;
 static uint64_t g_bytes_unreadable;
 static unsigned g_scan_count;
 
@@ -437,7 +436,6 @@ static void scan_span(uintptr_t lo, uintptr_t hi, uintptr_t map_lo, const char *
         }
         uint8_t *fresh = g_scan_buffer + carry;
         size_t fresh_len = (size_t)got;
-        g_bytes_scanned += fresh_len;
         bool fresh_is_zero = all_zero(fresh, fresh_len);
         at += fresh_len;
         /* No needle is all zeros, so a run of zeros holds none. */
@@ -1238,8 +1236,12 @@ int main(int argc, char **argv) {
         printf("STALE allowlist entry, no residue matches it: %s %s %s\n", g_allowed[i].operation,
                g_allowed[i].needle, g_allowed[i].where);
     }
-    printf("%u scans, %llu MiB read, %llu bytes unreadable\n", g_scan_count,
-           (unsigned long long)(g_bytes_scanned >> 20), (unsigned long long)g_bytes_unreadable);
+    /* The number of bytes read is left out: it follows the layout of the
+     * address space, which changes from run to run, and the output of two
+     * runs should compare equal. A scan that read nothing would have failed
+     * the controls. */
+    printf("%u scans, %llu bytes unreadable\n", g_scan_count,
+           (unsigned long long)g_bytes_unreadable);
     printf("residue: %u allowlisted, %u not allowlisted, %u stale allowlist entries\n",
            g_residue_allowed, g_residue_new, stale);
     if (g_residue_new != 0) {
