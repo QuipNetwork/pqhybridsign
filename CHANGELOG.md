@@ -76,8 +76,8 @@ functions are removed or changed, and every version field is 0.2.0.
   ABI and in C, the stateful ones included. It covers an argument rejection
   and a panic. In C, an output pointer that is itself rejected cannot be
   cleared.
-- `Falcon512::sign` returns `BadLength`, not `ComponentFailure`, for a secret
-  key of the wrong length.
+- `Falcon512::sign` and `Falcon512::sign_deterministic` return `BadLength`,
+  not `ComponentFailure`, for a secret key of the wrong length.
 
 ### Removed
 

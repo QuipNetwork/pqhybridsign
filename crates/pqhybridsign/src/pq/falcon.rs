@@ -171,7 +171,7 @@ mod tests {
     use crate::component::PqScheme;
 
     // Per-thread counters of the work the length checks must come before.
-    // Each test runs on its own thread, so the counts do not interfere.
+    // Each test resets its counter first, so the counts do not interfere.
     std::thread_local! {
         pub(super) static PUBLIC_KEY_DECODES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
         pub(super) static NONCE_SEED_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };

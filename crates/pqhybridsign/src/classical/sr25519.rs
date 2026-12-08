@@ -93,6 +93,8 @@ impl ClassicalScheme for Sr25519 {
     ) -> Result<()> {
         check_transcript_len::<Self>(label.len().max(msg.len()))?;
         check_len(sk, Self::SECRET_KEY_LEN)?;
+        // Before the nonce seed, which hashes the whole key and message.
+        check_len(sig_out, Self::SIGNATURE_LEN)?;
         let seed = nonce_seed(sk, nonce, msg);
         sign_with_rng(sk, msg, label, &mut SeededRng::new(*seed), sig_out)
     }
@@ -272,6 +274,9 @@ mod vrf_impl {
         ) -> Result<()> {
             check_transcript_len::<Self>(label.len().max(input.len()))?;
             check_len(sk, Self::SECRET_KEY_LEN)?;
+            // Before the nonce seed, which hashes the whole key and input.
+            check_len(pre_output_out, PRE_OUTPUT_LEN)?;
+            check_len(proof_out, Self::PROOF_LEN)?;
             let seed = nonce_seed_in(VRF_NONCE_SEED_DOMAIN, sk, label, input);
             evaluate_with_rng(
                 sk,
