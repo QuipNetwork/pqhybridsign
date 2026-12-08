@@ -631,6 +631,19 @@ static void sha512_short(const uint8_t *message, size_t len, uint8_t out[64]) {
     /* The dead frame is cleared by `main_stack_scrub` before any scan. */
 }
 
+/* A needle computed here that is wrong matches nothing and fails silent,
+ * so check the hash against the FIPS 180-4 "abc" vector before using it. */
+static void sha512_self_test(void) {
+    static const uint8_t want[16] = {0xdd, 0xaf, 0x35, 0xa1, 0x93, 0x61, 0x7a, 0xba,
+                                     0xcc, 0x41, 0x73, 0x49, 0xae, 0x20, 0x41, 0x31};
+    static const uint8_t want_tail[4] = {0xa5, 0x4c, 0xa4, 0x9f};
+    uint8_t digest[64];
+    sha512_short((const uint8_t *)"abc", 3, digest);
+    if (memcmp(digest, want, sizeof(want)) != 0 || memcmp(digest + 60, want_tail, 4) != 0) {
+        die("the SHA-512 self-test failed");
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Library calls. Each runs on the operation stack.                    */
 /* ------------------------------------------------------------------ */
@@ -1212,6 +1225,7 @@ int main(int argc, char **argv) {
     g_memory_fd = open("/proc/self/mem", O_RDONLY);
     if (g_memory_fd < 0) die("open /proc/self/mem: %s", strerror(errno));
 
+    sha512_self_test();
     load_allowlist(argv[1]);
     printf("library profile: %s\n", pqhs_profile_name());
     run_controls();
