@@ -23,6 +23,7 @@ use pqhybridsign::stateful_composite::{keygen, CommittedVerifyKey, PublicKey, Se
 use pqhybridsign::suite::StatefulSuite;
 
 use crate::error::AbiError;
+use crate::stack::{wiped, StackDepth};
 use crate::suite::Suite;
 
 /// Derive a stateful keypair for `suite` from a 32-byte root seed, giving
@@ -42,6 +43,19 @@ use crate::suite::Suite;
 /// lengths. [`AbiError::ComponentFailure`] if `max_stateful_signatures` is
 /// zero or exceeds the component's leaf capacity limit.
 pub fn keygen_stateful_from_seed(
+    suite: Suite,
+    seed: &[u8],
+    max_stateful_signatures: u32,
+    sk_out: &mut [u8],
+    pk_out: &mut [u8],
+) -> Result<(), AbiError> {
+    wiped(StackDepth::Small, || {
+        keygen_stateful_from_seed_unwiped(suite, seed, max_stateful_signatures, sk_out, pk_out)
+    })
+}
+
+/// The body of [`keygen_stateful_from_seed`], which runs it under the stack wipe.
+fn keygen_stateful_from_seed_unwiped(
     suite: Suite,
     seed: &[u8],
     max_stateful_signatures: u32,
@@ -115,6 +129,13 @@ fn key_identity_of<S: StatefulSuite>(public_key: &[u8]) -> Result<KeyIdentity, A
 /// if `sk` is not [`crate::secret_key_len`] bytes for `suite`.
 /// [`AbiError::ComponentFailure`] if the blob does not import.
 pub fn key_identity_from_secret_key(suite: Suite, sk: &[u8]) -> Result<KeyIdentity, AbiError> {
+    wiped(StackDepth::Small, || {
+        key_identity_from_secret_key_unwiped(suite, sk)
+    })
+}
+
+/// The body of [`key_identity_from_secret_key`], which runs it under the stack wipe.
+fn key_identity_from_secret_key_unwiped(suite: Suite, sk: &[u8]) -> Result<KeyIdentity, AbiError> {
     match suite {
         Suite::EdSh => secret_key_identity_of::<EdSh>(sk),
         Suite::SrSh => secret_key_identity_of::<SrSh>(sk),
@@ -235,6 +256,21 @@ pub fn sign_stateful(
     sk_out: &mut [u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
+    wiped(StackDepth::Small, || {
+        sign_stateful_unwiped(suite, sk, journal, msg, ctx, sk_out, sig_out)
+    })
+}
+
+/// The body of [`sign_stateful`], which runs it under the stack wipe.
+fn sign_stateful_unwiped(
+    suite: Suite,
+    sk: &[u8],
+    journal: &mut impl LeafJournal,
+    msg: &[u8],
+    ctx: &[u8],
+    sk_out: &mut [u8],
+    sig_out: &mut [u8],
+) -> Result<usize, AbiError> {
     match suite {
         Suite::EdSh => sign_stateful_suite::<EdSh>(sk, journal, msg, ctx, sk_out, sig_out),
         Suite::SrSh => sign_stateful_suite::<SrSh>(sk, journal, msg, ctx, sk_out, sig_out),
@@ -313,6 +349,20 @@ fn sign_stateful_suite<S: StatefulSuite>(
 /// spend; nothing was recorded either. See
 /// [`pqhybridsign::stateful::StatefulSignError`] for the rest.
 pub fn sign_stateless(
+    suite: Suite,
+    sk: &[u8],
+    budget: &mut impl StatelessBudgetStore,
+    msg: &[u8],
+    ctx: &[u8],
+    sig_out: &mut [u8],
+) -> Result<usize, AbiError> {
+    wiped(StackDepth::Small, || {
+        sign_stateless_unwiped(suite, sk, budget, msg, ctx, sig_out)
+    })
+}
+
+/// The body of [`sign_stateless`], which runs it under the stack wipe.
+fn sign_stateless_unwiped(
     suite: Suite,
     sk: &[u8],
     budget: &mut impl StatelessBudgetStore,
