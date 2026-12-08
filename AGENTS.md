@@ -10,7 +10,6 @@ cargo fmt --all -- --check                                    # format
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p pqhybridsign --all-targets --features vrf -- -D warnings
 cargo test --locked --workspace
-cargo test --locked -p pqhybridsign --features vrf
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 ```
 

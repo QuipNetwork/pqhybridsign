@@ -421,7 +421,7 @@ def test_stateful_key_rejects_a_stateless_suite():
 
 @pytest.mark.parametrize("suite", STATEFUL_SUITES)
 def test_two_loads_of_one_blob_sharing_a_journal_refuse_the_fork(suite):
-    """The confirmed pqhs-aww hazard: export() + load_stateful_secret_key()
+    """The confirmed fork hazard: export() + load_stateful_secret_key()
     handed a fresh caller a second holder of the same leaf budget, with no
     way to notice. Binding the journal at load time cannot stop a caller
     from constructing two Python objects over one blob -- Python has no
@@ -452,7 +452,7 @@ def test_two_loads_of_one_blob_sharing_a_journal_refuse_the_fork(suite):
 
 @pytest.mark.parametrize("suite", STATEFUL_SUITES)
 def test_two_fresh_journals_cannot_fork_one_keys_leaf_budget(suite):
-    """The pqhs-aww reproduction.
+    """The reproduction of that fork.
 
     One exported blob, two journals that have each recorded nothing. Both
     truthfully report that leaf 0 is next -- which is also what the key's

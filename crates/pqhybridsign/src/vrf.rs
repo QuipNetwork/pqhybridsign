@@ -51,7 +51,7 @@
 //!
 //! This is not hypothetical. The deployed testnet build sets
 //! `hybrid_output = SHA256(pre_output || binding)` and is grindable at about
-//! 11 signatures per slot (QUI-925).
+//! 11 signatures per slot.
 //!
 //! # Randomness does not move the output
 //!
@@ -1311,8 +1311,8 @@ mod tests {
         assert!(verify::<SrMl44>(&pk, INPUT, &proof));
     }
 
-    /// QUI-1766. `make_bytes` reads the pre-output, the first 32 bytes, and
-    /// the old code checked nothing past them. A binding altered after the
+    /// `make_bytes` reads the pre-output, the first 32 bytes, and the old
+    /// code checked nothing past them. A binding altered after the
     /// header still decodes to the same pre-output, so only a check over the
     /// whole proof refuses it. A proof for another input is the second case:
     /// its pre-output decodes too, and it is the wrong one.
@@ -1450,7 +1450,7 @@ mod tests {
     }
 
     /// The uniqueness property, from the attacker's side, and the reason the
-    /// deployed testnet VRF is defective (QUI-925).
+    /// deployed testnet VRF is defective.
     ///
     /// A block producer holds its own post-quantum key, so it can mint as many
     /// valid bindings over one message as it likes: ML-DSA-44's hedged mode
@@ -1905,9 +1905,9 @@ mod tests {
     }
 
     /// The uniqueness property from the attacker's side, for EdMl44. The grind is
-    /// the same one QUI-925 describes: the block producer holds its own
-    /// ML-DSA-44 key and can mint as many valid bindings over one message as
-    /// it likes.
+    /// the one the module documentation describes: the block producer holds
+    /// its own ML-DSA-44 key and can mint as many valid bindings over one
+    /// message as it likes.
     #[test]
     fn a_second_valid_binding_gives_the_same_output_on_ed25519() {
         let (sk, pk) = ed_ml44_keypair(22);
@@ -2419,7 +2419,7 @@ mod stateful_tests {
     }
 
     // -----------------------------------------------------------------------
-    // The dedicated stateless key (pqhs-1l6): a validator's ordinary VRF use
+    // The dedicated stateless key: a validator's ordinary VRF use
     // must draw on its own SHRINCS few-time budget, never the rotation and
     // recovery reserve of the same suite's identity key.
     // -----------------------------------------------------------------------
@@ -2463,8 +2463,8 @@ mod stateful_tests {
         assert_eq!(first.pq_verify_key(), second.pq_verify_key());
     }
 
-    /// The whole point of pqhs-1l6: evaluating the VRF through the dedicated
-    /// key must leave the identity key's rotation/recovery reserve at zero,
+    /// The whole point of the dedicated key: evaluating the VRF through it
+    /// must leave the identity key's rotation/recovery reserve at zero,
     /// even when a single [`StatelessBudgetStore`] tracks both keys. Before
     /// this change, passing the identity key itself to `sign_stateless` would
     /// have charged exactly the budget entry this test checks for.

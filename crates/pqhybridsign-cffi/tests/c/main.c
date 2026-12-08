@@ -1287,7 +1287,9 @@ done:
  * proof byte for byte. ED-SH proving is reproducible although this API draws
  * the prover's randomness itself: the Ed25519 VRF derives its nonce from the
  * key and the input, and the SHRINCS stateless signature takes no randomness.
- * check_seed_and_vrf covers a tampered proof. */
+ * This function tampers with nothing. check_seed_and_vrf checks that
+ * pqhs_vrf_make_bytes refuses a tampered proof, and the Rust tests of this
+ * crate check that pqhs_vrf_verify clears *valid for one. */
 static int check_vrf_vector(const struct vrf_vector *v) {
     uint8_t suite = v->suite;
     struct byte_span seed = v->root_seed, input = v->input, context = v->output_context;

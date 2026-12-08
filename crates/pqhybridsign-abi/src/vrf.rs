@@ -28,8 +28,8 @@
 //! reject EdSh and SrSh, and [`vrf_prove_stateless`] covers EdSh and SrSh through
 //! a key handle and a budget store.
 //!
-//! EdSh and SrSh also need a key that is not the identity key. `pqhs-1l6`
-//! settled that: `vrf::derive_stateless_key` derives a SHRINCS key
+//! EdSh and SrSh also need a key that is not the identity key:
+//! `vrf::derive_stateless_key` derives a SHRINCS key
 //! disjoint from the rotation and recovery identity key, under a separate
 //! label. The core type is `DedicatedVrfKey<S>`, which cannot be exported
 //! to bytes, so a binding must hold it. [`VrfStatelessKey`] is that
@@ -557,7 +557,7 @@ mod tests {
         }
     }
 
-    /// QUI-1766: `vrf_make_bytes` verifies before it derives, so a proof
+    /// `vrf_make_bytes` verifies before it derives, so a proof
     /// that `vrf_verify` rejects is refused with its own code rather than
     /// turned into output bytes.
     #[test]
@@ -996,7 +996,7 @@ mod tests {
     #[test]
     #[ignore = "derive_stateless_key runs keygen; 47s at 128s"]
     fn the_stateless_vrf_key_is_not_the_identity_key() {
-        // pqhs-1l6: the VRF must not draw on the rotation and recovery
+        // The VRF must not draw on the rotation and recovery
         // budget of the identity key. Two keys derived from one root seed
         // under different labels must not collide.
         //
