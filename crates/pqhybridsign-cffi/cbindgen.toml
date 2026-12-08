@@ -82,7 +82,8 @@ header = """/* SPDX-License-Identifier: AGPL-3.0-or-later
  * `sig_out_len` or `proof_out_len` bytes, including bytes past the
  * signature or proof length, and it holds for every signing and proving
  * function here and for every error code, an argument rejection and
- * PQHS_ERR_PANIC included. The one exception is an output pointer that is
+ * PQHS_ERR_PANIC included. pqhs_vrf_make_bytes keeps the same rule for
+ * `out`, because a caller may use the derived bytes as a secret. The one exception is an output pointer that is
  * itself unusable -- null with a nonzero length, or a length above
  * PTRDIFF_MAX -- because there is no memory to clear. `sk_out` is not
  * covered by this rule; "What an error code means" above says when it is

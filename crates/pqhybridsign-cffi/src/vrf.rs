@@ -303,6 +303,10 @@ pub unsafe extern "C" fn pqhs_vrf_verify(
 /// not decode. `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero
 /// length is null.
 ///
+/// After any nonzero return, all `out_len` bytes of `out` hold zeros. A
+/// caller may use the derived bytes as a secret, so an error must not leave
+/// an earlier value in the buffer.
+///
 /// # Safety
 ///
 /// Every pointer parameter, if non-null, must be valid for the documented
@@ -324,7 +328,7 @@ pub unsafe extern "C" fn pqhs_vrf_make_bytes(
     out: *mut u8,
     out_len: usize,
 ) -> c_int {
-    guard(move || {
+    let call = move || {
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -357,7 +361,10 @@ pub unsafe extern "C" fn pqhs_vrf_make_bytes(
             Ok(()) => PQHS_OK,
             Err(e) => code_of(e),
         }
-    })
+    };
+    // SAFETY: forwarded from this function's caller. `call` drops its borrow
+    // of `out` before it returns.
+    unsafe { guard_output(out, out_len, call) }
 }
 
 /// A SHRINCS key dedicated to VRF evaluation under ED-SH or SR-SH, held across
@@ -622,8 +629,8 @@ pub unsafe extern "C" fn pqhs_vrf_prove_stateless(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::PQHS_ERR_INVALID_PROOF;
     use crate::error::PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE;
+    use crate::error::{PQHS_ERR_INVALID_PROOF, PQHS_ERR_INVALID_SUITE};
     use crate::keygen::pqhs_keygen_from_seed;
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -861,6 +868,32 @@ mod tests {
             );
             assert_eq!(out_a, out_b);
         }
+    }
+
+    /// An unknown suite is refused before the library sees the buffer, so
+    /// only the guard at this boundary can clear it.
+    #[test]
+    fn make_bytes_zeroes_the_output_when_it_refuses_an_argument() {
+        let mut out = [0xAAu8; VRF_OUTPUT_LEN];
+        // SAFETY: `out` is a live local buffer of the length passed; every
+        // other pointer is null with a zero length.
+        let rc = unsafe {
+            pqhs_vrf_make_bytes(
+                0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_INVALID_SUITE);
+        assert_eq!(out, [0u8; VRF_OUTPUT_LEN]);
     }
 
     #[test]
@@ -1314,7 +1347,7 @@ mod tests {
                 sk.len(),
                 proof_len,
                 false,
-                crate::error::PQHS_ERR_INVALID_SUITE,
+                PQHS_ERR_INVALID_SUITE,
             ),
             (
                 "stateful suite",

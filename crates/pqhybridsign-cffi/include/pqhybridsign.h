@@ -80,7 +80,8 @@
  * `sig_out_len` or `proof_out_len` bytes, including bytes past the
  * signature or proof length, and it holds for every signing and proving
  * function here and for every error code, an argument rejection and
- * PQHS_ERR_PANIC included. The one exception is an output pointer that is
+ * PQHS_ERR_PANIC included. pqhs_vrf_make_bytes keeps the same rule for
+ * `out`, because a caller may use the derived bytes as a secret. The one exception is an output pointer that is
  * itself unusable -- null with a nonzero length, or a length above
  * PTRDIFF_MAX -- because there is no memory to clear. `sk_out` is not
  * covered by this rule; "What an error code means" above says when it is
@@ -2038,6 +2039,10 @@ int pqhs_vrf_verify(uint8_t suite,
  * under `pk` and `input`, including a public key or pre-output that does
  * not decode. `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero
  * length is null.
+ *
+ * After any nonzero return, all `out_len` bytes of `out` hold zeros. A
+ * caller may use the derived bytes as a secret, so an error must not leave
+ * an earlier value in the buffer.
  *
  * # Safety
  *
