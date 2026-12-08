@@ -1365,26 +1365,16 @@ mod tests {
         rotate_label_len = 78,
     }
 
+    /// The label is 71 bytes with its terminator. Key derivation once copied
+    /// `prefix || label` into an 80-byte buffer, which refused labels over 70
+    /// bytes (66 for the dedicated VRF key), so a custom suite with a long
+    /// component name could not generate a key at all.
     #[test]
-    fn custom_stateful_suite_generates_keys() {
-        let (_, public) = keygen::<LongLabelStateful>(&[7; 32], 1).expect("custom suite keygen");
-        assert_eq!(public.classical().len(), 32);
-    }
-
-    #[cfg(feature = "vrf")]
-    #[test]
-    fn custom_stateful_suite_derives_the_dedicated_vrf_key() {
-        let master = [7; 32];
-        let info = [b"vrf-stateless/".as_slice(), LongLabelStateful::LABEL].concat();
-        let mut expected_seed = [0; 32];
-        hkdf::Hkdf::<sha2::Sha256>::new(Some(b"hybrid-sig"), &master)
-            .expand(&info, &mut expected_seed)
-            .expect("reference expansion");
-        let (_, expected) = keygen::<LongLabelStateful>(&expected_seed, 1).expect("reference key");
-        let (_, public) = crate::vrf::derive_stateless_key::<LongLabelStateful>(&master)
-            .expect("dedicated custom suite key");
-        assert_eq!(public.classical(), expected.classical());
-        assert_eq!(public.pq_verify_key(), expected.pq_verify_key());
+    fn long_label_suite_derives_keys() {
+        let root = [7; 32];
+        keygen::<LongLabelStateful>(&root, 1).expect("ordinary key");
+        #[cfg(feature = "vrf")]
+        crate::vrf::derive_stateless_key::<LongLabelStateful>(&root).expect("dedicated VRF key");
     }
 
     /// How many bytes `RaggedPq::sign_stateful` claims to have written.

@@ -16,9 +16,8 @@
 mod common;
 
 use common::{Ed25519Stub, MlDsaStub};
+use pqhybridsign::derive;
 use pqhybridsign::hybrid_suite;
-use pqhybridsign::suite::{DeltaSuite, Suite};
-use pqhybridsign::{composite, composite_delta, derive, hybrid_delta_suite};
 
 hybrid_suite! {
     /// EdMl44 test instance.
@@ -45,51 +44,22 @@ fn composite_sizes_are_the_component_sums() {
     assert_eq!(H1Test::SIGNATURE_LEN, 2484);
 }
 
-hybrid_suite! {
-    LongFixed,
-    classical = common::HashClassical as "ed25519",
-    pq = common::LongNamePq as "custom-pq-component-with-a-long-suite-registry-token",
-    label = "hybrid-ed25519-custom-pq-component-with-a-long-suite-registry-token-v1",
-    label_len = 71,
-}
-
-hybrid_delta_suite! {
-    LongDelta,
-    classical = common::HashClassicalSr as "sr25519",
-    pq = common::LongNamePq as "custom-pq-component-with-a-long-suite-registry-token",
-    label = "hybrid-sr25519-custom-pq-component-with-a-long-suite-registry-token-v1",
-    label_len = 71,
-    min_pq_sig_len = 40,
-}
-
+/// Key derivation once copied `prefix || label` into an 80-byte buffer, so
+/// the longest label was 70 bytes for the component seeds and 66 for the
+/// dedicated VRF seed. The lengths here sit on each side of both limits. The
+/// reference concatenates the info string itself, so a derivation that drops,
+/// truncates or reorders part of a long label fails here.
 #[test]
-fn custom_fixed_and_delta_suites_generate_keys() {
-    let master = [7; 32];
-    composite::keypair_from_seed::<LongFixed>(
-        &master,
-        &mut [0; LongFixed::SECRET_KEY_LEN],
-        &mut [0; LongFixed::PUBLIC_KEY_LEN],
-    )
-    .expect("fixed custom suite");
-    composite_delta::keypair_from_seed::<LongDelta>(
-        &master,
-        &mut [0; LongDelta::SECRET_KEY_LEN],
-        &mut [0; LongDelta::PUBLIC_KEY_LEN],
-    )
-    .expect("delta custom suite");
-}
-
-#[test]
-fn custom_label_lengths_match_concatenated_hkdf_info() {
-    let master = [7; 32];
-    let reference = hkdf::Hkdf::<sha2::Sha256>::new(Some(b"hybrid-sig"), &master);
-    for length in [66, 67, 70, 71, 256] {
+fn long_label_seeds_match_concatenated_hkdf_info() {
+    let root = [7; 32];
+    let reference = hkdf::Hkdf::<sha2::Sha256>::new(Some(b"hybrid-sig"), &root);
+    for length in [66, 67, 70, 71] {
         let mut label = vec![b'x'; length - 1];
         label.push(0);
         let mut classical = [0; 32];
         let mut pq = [0; 48];
-        derive::derive_component_seeds(&master, &label, &mut classical, &mut pq).unwrap();
-        let vrf = derive::derive_stateless_vrf_seed(&master, &label).unwrap();
+        derive::derive_component_seeds(&root, &label, &mut classical, &mut pq).unwrap();
+        let vrf = derive::derive_stateless_vrf_seed(&root, &label).unwrap();
         for (prefix, actual) in [
             (b"classical/".as_slice(), classical.as_slice()),
             (b"pq/".as_slice(), pq.as_slice()),

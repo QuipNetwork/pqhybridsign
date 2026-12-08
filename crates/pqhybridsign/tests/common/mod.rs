@@ -237,13 +237,6 @@ macro_rules! hash_pq_impl {
 
 hash_pq_impl!(HashPq, "mldsa44", 128);
 
-pub struct LongNamePq;
-hash_pq_impl!(
-    LongNamePq,
-    "custom-pq-component-with-a-long-suite-registry-token",
-    96
-);
-
 /// A fixed-signature-length post-quantum stub for `DeltaSuite` tests. Real
 /// FN-DSA-512 signatures under `fn-dsa` 0.4.0 are fixed-length too (see
 /// `pqhybridsign::pq::Falcon512`); the delta-length wire encoding still
