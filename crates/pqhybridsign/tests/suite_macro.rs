@@ -83,6 +83,14 @@ hybrid_suite! {
     label_len = 26,
 }
 
+hybrid_suite! {
+    UnlimitedTwinSuite,
+    classical = common::UnlimitedTwin as "limited",
+    pq = common::HashPq as "mldsa44",
+    label = "hybrid-limited-mldsa44-v1",
+    label_len = 26,
+}
+
 /// `LimitedClassical` takes at most 96 bytes, and `M'` for an empty context
 /// is `1 + 26 + 32 + 1` bytes of header ahead of the message. A 36-byte
 /// message therefore fills the limit exactly, and one more byte exceeds it.
@@ -109,5 +117,17 @@ fn component_limit_applies_to_the_complete_frame() {
         composite::sign_deterministic(&key, &msg, b"", b"", &mut sig),
         Err(pqhybridsign::error::Error::TranscriptTooLong)
     );
+
+    // The refused call zeroed `sig`, so it cannot show that verification
+    // applies the limit. The twin suite has the same label, keys and
+    // signatures and no limit, so its signature over the longer message is
+    // one the limited suite would accept if it checked the signature alone.
+    let mut twin_scratch = [0; UnlimitedTwinSuite::PUBLIC_KEY_LEN];
+    let twin_key =
+        composite::signing_key::<UnlimitedTwinSuite>(&sk, &pk, &mut twin_scratch).unwrap();
+    composite::sign_deterministic(&twin_key, &msg, b"", b"", &mut sig).unwrap();
+    assert!(composite::verify::<UnlimitedTwinSuite>(
+        &pk, &msg, b"", &sig
+    ));
     assert!(!composite::verify::<LimitedSuite>(&pk, &msg, b"", &sig));
 }

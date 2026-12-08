@@ -183,6 +183,11 @@ macro_rules! hash_classical_impl {
 pub struct LimitedClassical;
 hash_classical_impl!(LimitedClassical, "limited", 96);
 
+/// [`LimitedClassical`] without the limit. It derives the same keys and
+/// writes the same signatures, so it signs what the limited suite refuses.
+pub struct UnlimitedTwin;
+hash_classical_impl!(UnlimitedTwin, "limited");
+
 hash_classical_impl!(HashClassical, "ed25519");
 hash_classical_impl!(HashClassicalSr, "sr25519");
 
