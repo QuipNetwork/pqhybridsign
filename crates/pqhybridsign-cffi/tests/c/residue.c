@@ -292,9 +292,13 @@ static struct stack_use measure_op_stack(void) {
     for (const uint8_t *p = deepest; p <= floor; p++) {
         if (p < floor && *p == 0) continue;
         if ((size_t)(p - run) >= ERASED_MIN) {
+            /* Every wipe depth is a whole multiple of ERASED_MIN, so the
+             * region is counted in those units. A byte just above it that
+             * happens to be zero, in a saved pointer, then changes no
+             * figure from one run or one linkage to the next. */
             use.below = (size_t)(run - deepest);
-            use.erased = (size_t)(p - run);
-            use.unerased = (size_t)(floor - p);
+            use.erased = (size_t)(p - run) / ERASED_MIN * ERASED_MIN;
+            use.unerased = (size_t)(floor - run) - use.erased;
             return use;
         }
         run = p + 1;
