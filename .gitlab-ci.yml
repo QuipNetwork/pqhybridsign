@@ -57,7 +57,9 @@ workflow:
     - if: $CI_COMMIT_TAG
 
 default:
-  image: rust:1.97.1
+  # rust 1.97.1, image built 2026-08-05. The digest is the multi-arch index,
+  # read from Docker Hub on 2026-12-07. Nothing watches this pin for updates.
+  image: rust:1.97.1@sha256:b1b3c9c0d921d7fa0a6d1f9ec7e4eab87f8c8ec97644c3d791450f131dec813f
   before_script:
     - rustup component add clippy rustfmt
     - rustup target add wasm32-unknown-unknown
@@ -686,7 +688,10 @@ smoke:cpp:
 smoke:python:
   extends: .smoke
   tags: [docker, amd64]
-  image: python:3.11
+  # python 3.11.18, image built 2026-12-04. The digest is the multi-arch
+  # index, read from Docker Hub on 2026-12-07. Nothing watches this pin for
+  # updates.
+  image: python:3.11.18@sha256:540a82a61964e04df689de5f0a278cf15e192b5689df41a252f76b46786c6867
   before_script: []
   script:
     - python -m venv /opt/venv
@@ -807,7 +812,10 @@ release:pypi:
   # A plain Python image, because this job builds nothing. It promotes the
   # wheel and sdist release:validate built and smoke:python installed and
   # ran.
-  image: python:3.11
+  # python 3.11.18, image built 2026-12-04. The digest is the multi-arch
+  # index, read from Docker Hub on 2026-12-07. Nothing watches this pin for
+  # updates.
+  image: python:3.11.18@sha256:540a82a61964e04df689de5f0a278cf15e192b5689df41a252f76b46786c6867
   <<: *on-release-tag
   # Waits for npm, the one registry whose publish can still be undone.
   needs:

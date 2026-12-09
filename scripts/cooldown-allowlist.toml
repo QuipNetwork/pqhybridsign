@@ -8,8 +8,3 @@
 # project controls, or a version a human has read and vetted. The version is
 # exact on purpose: a later release of the same crate must be vetted again.
 # Remove an entry once the version has aged past the cooldown on its own.
-
-[[allow]]
-name = "hashsigs-rs"
-version = "0.2.1"
-reason = "First-party crate (quip.network), published and vetted by the maintainer."

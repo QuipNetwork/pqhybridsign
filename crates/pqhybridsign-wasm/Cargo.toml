@@ -21,8 +21,8 @@ crate-type = ["cdylib", "rlib"]
 pqhybridsign-abi = { path = "../pqhybridsign-abi", version = "0.1.0" }
 rand_core = { workspace = true, features = ["getrandom"] }
 zeroize.workspace = true
-wasm-bindgen = "0.2.127"
-js-sys = "0.3.104"
+wasm-bindgen = "0.2.130"
+js-sys = "0.3.107"
 
 # `getrandom` backs `rand_core::OsRng`. On `wasm32-unknown-unknown` it has no
 # OS source of randomness to call by default and needs the `js` backend
@@ -35,7 +35,7 @@ getrandom = { version = "0.2", features = ["js"] }
 # The shared `MemoryBudget` test double. Path-only, so `cargo package`
 # strips it and the unpublished crate never blocks a release.
 pqhybridsign-test-support = { path = "../pqhybridsign-test-support" }
-wasm-bindgen-test = "0.3.77"
+wasm-bindgen-test = "0.3.80"
 sha2 = "0.10.9"
 
 [lints]
