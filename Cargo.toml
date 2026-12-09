@@ -38,25 +38,25 @@ serde_json = "1"
 opt-level = 3
 
 [workspace.lints.rust]
-missing-docs           = "deny"
-unsafe-code            = "deny"
-unused-must-use        = "deny"
-unreachable-pub        = "warn"
-unused-qualifications  = "warn"
+missing_docs           = "deny"
+unsafe_code            = "deny"
+unused_must_use        = "deny"
+unreachable_pub        = "warn"
+unused_qualifications  = "warn"
 
 [workspace.lints.clippy]
 # Panic prevention. A panic unwinding across `extern "C"` is undefined
 # behaviour, and the C ABI's catch_unwind is the only thing standing in
 # for these lints today. All four cost nothing: the workspace has zero
 # violations of each as of 2026-08-17.
-unwrap-used    = "deny"
+unwrap_used    = "deny"
 panic          = "deny"
 todo           = "deny"
 unimplemented  = "deny"
 # One violation, at pqhybridsign-cffi/src/profile.rs:32, carrying an
 # `#[expect]` -- not an allow -- so it fails the build if the lint ever
 # stops firing there. Its justification is in the doc comment above it.
-expect-used    = "deny"
+expect_used    = "deny"
 # 109 violations in the library targets, 444 counting tests, every one a
 # slice an upstream length check already guards. Denying it would need a
 # targeted suppression at each, which trains a reader to skip the
@@ -65,5 +65,5 @@ expect-used    = "deny"
 # when you re-measure, because the two numbers differ fourfold. Recorded
 # decision: leave it off and revisit only if a genuinely unguarded slice
 # ever appears.
-indexing-slicing = "allow"
-allow-attributes = "deny"
+indexing_slicing = "allow"
+allow_attributes = "deny"
