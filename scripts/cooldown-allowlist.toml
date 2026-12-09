@@ -13,3 +13,8 @@
 name = "hashsigs-rs"
 version = "0.2.1"
 reason = "First-party crate (quip.network), published and vetted by the maintainer."
+
+[[allow]]
+name = "serde_json"
+version = "1.0.157"
+reason = "Lowest serde_json that fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650. The xquad maintainers vetted and allowlisted the same version for xquad v0.7.0 (xquad e342897). Remove after 2026-12-14."
