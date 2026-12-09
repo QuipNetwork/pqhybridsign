@@ -36,9 +36,10 @@ bip39 = { version = "2.2", default-features = false, optional = true, features =
 ] }
 # NFKD for recovery phrases and passphrases. This crate normalizes into
 # storage it wipes, rather than through `bip39`'s `alloc` feature, which
-# normalizes into a `String` it never wipes. The version is the one that
-# `bip39`'s optional NFKD dependency resolved to.
-unicode-normalization = { version = "0.1.26", default-features = false, optional = true }
+# normalizes into a `String` it never wipes. The floor is 0.1.22, not the
+# newest release: `parity-bip39` 2.0.1, which crates.io `sp-core` uses, pins
+# `=0.1.22`, and a Substrate workspace holds one 0.1.x version of the crate.
+unicode-normalization = { version = "0.1.22", default-features = false, optional = true }
 # BLAKE2b-256 for Substrate hard junctions in `mnemonic`: the ed25519 HDKD
 # step and long junction names. The 0.10 line shares `digest` 0.10 with `sha2`.
 blake2 = { version = "0.10.6", default-features = false, optional = true }
