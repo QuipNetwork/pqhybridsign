@@ -108,20 +108,17 @@ fn generate_h4() {
 
 const ED25519_LABEL: &[u8] = b"hybrid-ed25519-mldsa44-v1\0";
 
-/// Emit one ZIP-215/strict-RFC-8032 divergence vector for `msg`, and verify
-/// as it is generated that: `ed25519-zebra` accepts it (matching this
-/// crate's own `Ed25519::verify`), the cofactorless equation fails on this
+/// Emit one ZIP-215/strict-RFC-8032 negative vector for `msg`, and verify
+/// as it is generated that: this crate's strict `Ed25519::verify` rejects it,
+/// the cofactored equation holds while the cofactorless equation fails on this
 /// concrete message (not merely on average), and it is rejected for a
-/// small-order reason too. A vector that fails any of these checks would
-/// not demonstrate the divergence `tests/ed25519_strict.rs` pins, so this
-/// panics rather than emit a vector that does not hold up.
+/// small-order reason too.
 fn emit_zip215_negative(description: &str, msg: &[u8]) {
     let (pk, sig) = weak_classical_forgery();
 
-    let zebra_accepts = bool::from(Ed25519::verify(&pk, msg, ED25519_LABEL, &sig));
     assert!(
-        zebra_accepts,
-        "{description}: expected ed25519-zebra (ZIP-215) to accept this vector"
+        !bool::from(Ed25519::verify(&pk, msg, ED25519_LABEL, &sig)),
+        "{description}: expected strict Ed25519::verify to reject this vector"
     );
 
     let outcome = strict::check(&pk, msg, &sig);

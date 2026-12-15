@@ -150,50 +150,27 @@ hides the no-allocator half of the same module from the no-allocator run.
 The `stateful` suites need `std`, because the reference signer needs `std`
 today.
 
-### ed25519 verification: ZIP-215 acceptance is stated, not mandated
+### ed25519 verification: strict RFC 8032
 
-The ed25519 component verifies under ZIP-215, through `ed25519-zebra`. It
-accepts non-canonical encodings of the public key and of the signature's `R`
-value, and it checks the cofactored group equation `[8][s]B = [8]R + [8][k]A`
-rather than the cofactorless `[s]B = R + [k]A`.
+The ed25519 component signs per RFC 8032 (through `ed25519-zebra`) and verifies
+per strict RFC 8032 (directly on `curve25519-dalek` and `sha2`):
 
-RFC 8032 section 5.1.7 permits both equations, so checking the cofactored one
-is not by itself a departure from RFC 8032. The divergence is confined to
-section 5.1.3, which requires rejecting non-canonical encodings of `A` and `R`
-where ZIP-215 requires accepting them. This design states that property of this
-implementation. It does not require a second implementation to reproduce it.
-Reproducing it is RECOMMENDED, not mandatory.
+- `s` must be canonical (`s < L`).
+- `A` and `R` must decode as canonical encodings per RFC 8032 section 5.1.3
+  (`y < p` and no sign bit set when `x = 0`, verified by round-tripping through
+  `compress`).
+- Neither `A` nor `R` may be a small-order point (`!point.is_small_order()`),
+  matching `ed25519-dalek::verify_strict`.
+- The cofactorless verification equation `[s]B = R + [k]A` must hold.
 
-A second implementation that verifies with a stricter and more commonly
-deployed verifier stays conformant. Go's `crypto/ed25519`, the `verify_strict`
-path of `ed25519-dalek`, and the common Solidity ed25519 ports all qualify.
-Such an implementation can still disagree with this one about whether a
-specific attacker-supplied signature is valid. The attacker needs no secret
-key: an ed25519 public key with no prime-order component, of order 2, 4 or 8,
-makes a fixed forgery accept under ZIP-215 for almost any message, with `R`
-and `s` as fixed public constants. Rejecting such a key is a `verify_strict`
-convention. Neither RFC 8032 nor ZIP-215 requires it, so an implementation
-that omits the check stays conformant to both while still disagreeing with
-this one.
-
-This is a difference in the accepted set, not a signature-malleability
-finding. Malleability is closed under ZIP-215 and under strict verification
-alike: `s` must be canonical, and the encoded bytes of `R` are hashed into the
-challenge `k`, so an attacker cannot derive a second valid signature over one
-message from a first.
-
-The outputs of this library are unaffected. `derive` and `sign_deterministic`
-always produce output that is valid under ZIP-215 and under strict
-verification, so the disadvantage falls on a second implementation that takes
-the stricter path, never on a signature this library produces. The test suite
-splits along that line. The tests that pin our own outputs as strict-valid
-fail the build, because this library controls those bytes. The tests that
-probe the divergence in the accepted set print a warning and pass, because the
-accepted set of a third-party verifier is not ours to bind, and a dependency
-upgrade that narrows or widens the gap is not a defect in this library. See
-the rustdoc on `pqhybridsign::classical::Ed25519` and
-`crates/pqhybridsign/tests/ed25519_strict.rs` for the pinned vectors and the
-demonstration at the EdMl44 composite level.
+This closes both small-order classical-key neutralization (where `[8]A = O`
+lets a fixed `(R, s)` verify for every message under cofactored ZIP-215
+verification) and consensus splits against strict RFC 8032 verifiers
+(`ed25519-dalek`'s `verify_strict`, Go's `crypto/ed25519`, and Solidity
+verifiers). It matches the strict decoding and small-order rejection the
+ed25519 ECVRF verifier already enforces. See the rustdoc on
+`pqhybridsign::classical::Ed25519` and
+`crates/pqhybridsign/tests/ed25519_strict.rs`.
 
 ### Component traits
 
