@@ -11,7 +11,7 @@ use fn_dsa::{
 };
 use sha2::{Digest, Sha512};
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// FN-DSA-512 post-quantum component (Falcon), `fn-dsa` crate 0.4.0.
 ///
@@ -32,6 +32,12 @@ const EMPTY_DOMAIN: DomainContext<'static> = DOMAIN_NONE;
 /// for the other's. Trailing NUL follows the suite-label convention
 /// (`hybrid-<classical>-<pq>-v1\0`), matching `sr25519`'s domain constant.
 const NONCE_SEED_DOMAIN: &[u8] = b"pqhybridsign/nonce-seed/fn-dsa-512/v1\0";
+
+/// Domain separator for the hedged signing seed. Distinct from
+/// [`NONCE_SEED_DOMAIN`] so hedged signing and deterministic signing never
+/// share an expander seed even if a faulty caller RNG emits the same bytes
+/// as a deterministic nonce.
+const HEDGED_SEED_DOMAIN: &[u8] = b"pqhybridsign/hedged-seed/fn-dsa-512/v1\0";
 
 impl PqScheme for Falcon512 {
     const NAME: &'static str = "falcon512";
@@ -58,29 +64,29 @@ impl PqScheme for Falcon512 {
         Ok(())
     }
 
-    /// Hedged signing: `rng` seeds the internal deterministic expander that
-    /// drives FN-DSA's Gaussian sampler for this one signature.
+    /// Hedged signing: mixes 32 bytes from `rng` with `sk` and `msg` under
+    /// `HEDGED_SEED_DOMAIN` before seeding the internal deterministic
+    /// expander that drives FN-DSA's Gaussian sampler. This hedges at the
+    /// wrapper boundary even if the caller's RNG is faulty or rolled back,
+    /// without relying solely on upstream `fn-dsa` internals.
     fn sign(
         sk: &[u8],
         msg: &[u8],
         rng: &mut impl rand_core::CryptoRngCore,
         sig_out: &mut [u8],
     ) -> Result<()> {
-        let mut seed = [0u8; 32];
-        rng.fill_bytes(&mut seed);
-        let result = sign_with_seed(sk, msg, &seed, sig_out);
-        seed.zeroize();
-        result
+        let mut rnd = Zeroizing::new([0u8; 32]);
+        rng.fill_bytes(&mut *rnd);
+        let seed = Zeroizing::new(derive_seed(HEDGED_SEED_DOMAIN, sk, &*rnd, msg));
+        sign_with_seed(sk, msg, &seed, sig_out)
     }
 
     /// See `nonce_seed` for the seed construction: the same length-prefixed
     /// layout `Sr25519` uses, with a domain constant distinct to this
     /// component.
     fn sign_deterministic(sk: &[u8], msg: &[u8], nonce: &[u8], sig_out: &mut [u8]) -> Result<()> {
-        let mut seed = nonce_seed(sk, nonce, msg);
-        let result = sign_with_seed(sk, msg, &seed, sig_out);
-        seed.zeroize();
-        result
+        let seed = Zeroizing::new(nonce_seed(sk, nonce, msg));
+        sign_with_seed(sk, msg, &seed, sig_out)
     }
 
     fn verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Choice {
@@ -114,21 +120,26 @@ fn check_len(buf: &[u8], want: usize) -> Result<()> {
 /// The deterministic nonce seed:
 /// `SHA-512(NONCE_SEED_DOMAIN || u64_be(len(sk)) || sk || u64_be(len(nonce))
 /// || nonce || u64_be(len(msg)) || msg)`, truncated to 32 bytes.
+fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> [u8; 32] {
+    derive_seed(NONCE_SEED_DOMAIN, sk, nonce, msg)
+}
+
+/// Derive a 32-byte `SeededRng` seed from `(domain, sk, extra, msg)`.
 ///
 /// Each variable-length field is length-prefixed so that no pair of
-/// (nonce, msg) values can be re-cut into another pair with the same
+/// `(extra, msg)` values can be re-cut into another pair with the same
 /// concatenation; the same discipline `KeyIdentity::derive` and `M'`
 /// already use. Lengths are `u64` big-endian, not `usize`: `usize` is
-/// 4 bytes on a 32-bit target and 8 on a 64-bit one, and a nonce seed
-/// that depended on the pointer width of the machine that computed it
-/// would not survive being written down.
-fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> [u8; 32] {
+/// 4 bytes on a 32-bit target and 8 on a 64-bit one, and a seed that
+/// depended on the pointer width of the machine that computed it would
+/// not survive being written down.
+fn derive_seed(domain: &[u8], sk: &[u8], extra: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut hasher = Sha512::new();
-    hasher.update(NONCE_SEED_DOMAIN);
+    hasher.update(domain);
     hasher.update((sk.len() as u64).to_be_bytes());
     hasher.update(sk);
-    hasher.update((nonce.len() as u64).to_be_bytes());
-    hasher.update(nonce);
+    hasher.update((extra.len() as u64).to_be_bytes());
+    hasher.update(extra);
     hasher.update((msg.len() as u64).to_be_bytes());
     hasher.update(msg);
     let mut digest = hasher.finalize();
@@ -258,6 +269,106 @@ mod tests {
         assert_eq!(
             hex::encode(nonce_seed(&sk, b"a", b"bc")),
             "2cfa34a60d0ca4a1e7c22135e83dd1ec6532609c07b02c699766ab05da9a7aeb"
+        );
+    }
+
+    /// A broken RNG that always emits the same byte, modelling a rolled-back VM
+    /// snapshot or a stuck hardware entropy source.
+    struct StuckRng(u8);
+
+    impl rand_core::RngCore for StuckRng {
+        fn next_u32(&mut self) -> u32 {
+            u32::from_le_bytes([self.0; 4])
+        }
+        fn next_u64(&mut self) -> u64 {
+            u64::from_le_bytes([self.0; 8])
+        }
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            dest.fill(self.0);
+        }
+        fn try_fill_bytes(
+            &mut self,
+            dest: &mut [u8],
+        ) -> core::result::Result<(), rand_core::Error> {
+            dest.fill(self.0);
+            Ok(())
+        }
+    }
+
+    impl rand_core::CryptoRng for StuckRng {}
+
+    /// FN-DSA-512 places its 40-byte random nonce (salt) at `sig[1..41]`.
+    /// Under a stuck RNG, hedged signing must mix both the secret key and the
+    /// message into the expander seed so neither different messages nor
+    /// different keys repeat the same Falcon salt.
+    #[test]
+    fn hedged_signing_mixes_secret_key_and_message_against_a_stuck_rng() {
+        let (sk1, pk1) = keypair(11);
+        let (sk2, pk2) = keypair(12);
+
+        let mut sig_m1 = [0u8; Falcon512::SIGNATURE_LEN];
+        let mut sig_m2 = [0u8; Falcon512::SIGNATURE_LEN];
+        let mut sig_sk2 = [0u8; Falcon512::SIGNATURE_LEN];
+
+        Falcon512::sign(&sk1, b"message one", &mut StuckRng(0x55), &mut sig_m1).expect("sign m1");
+        Falcon512::sign(&sk1, b"message two", &mut StuckRng(0x55), &mut sig_m2).expect("sign m2");
+        Falcon512::sign(&sk2, b"message one", &mut StuckRng(0x55), &mut sig_sk2).expect("sign sk2");
+
+        assert!(bool::from(Falcon512::verify(&pk1, b"message one", &sig_m1)));
+        assert!(bool::from(Falcon512::verify(&pk1, b"message two", &sig_m2)));
+        assert!(bool::from(Falcon512::verify(
+            &pk2,
+            b"message one",
+            &sig_sk2
+        )));
+
+        assert_ne!(
+            &sig_m1[1..41],
+            &sig_m2[1..41],
+            "hedged signing must derive distinct salts for distinct messages even with a stuck RNG"
+        );
+        assert_ne!(
+            &sig_m1[1..41],
+            &sig_sk2[1..41],
+            "hedged signing must derive distinct salts for distinct secret keys even with a stuck RNG"
+        );
+    }
+
+    /// Hedged signing must be domain-separated from `sign_deterministic` even
+    /// when the caller RNG happens to output the same 32 bytes as `nonce`.
+    #[test]
+    fn hedged_signing_is_domain_separated_from_deterministic_signing() {
+        let (sk, _) = keypair(13);
+        let nonce = [0x42u8; 32];
+        let mut hedged = [0u8; Falcon512::SIGNATURE_LEN];
+        let mut det = [0u8; Falcon512::SIGNATURE_LEN];
+
+        Falcon512::sign(&sk, b"same msg", &mut StuckRng(0x42), &mut hedged).expect("hedged");
+        Falcon512::sign_deterministic(&sk, b"same msg", &nonce, &mut det).expect("det");
+
+        assert_ne!(
+            hedged, det,
+            "hedged and deterministic seed domains must not collide"
+        );
+    }
+
+    /// `Falcon512::sign` must hedge the caller RNG output with `sk` and `msg`
+    /// under a distinct domain separator before seeding `SeededRng`, rather
+    /// than forwarding raw caller RNG bytes directly into `sign_with_seed`.
+    #[test]
+    fn hedged_signing_does_not_pass_raw_caller_rng_bytes_to_seeded_rng() {
+        let (sk, pk) = keypair(14);
+        let raw_rnd = [0x55u8; 32];
+        let mut hedged = [0u8; Falcon512::SIGNATURE_LEN];
+        let mut raw = [0u8; Falcon512::SIGNATURE_LEN];
+
+        Falcon512::sign(&sk, b"hedged msg", &mut StuckRng(0x55), &mut hedged).expect("hedged");
+        sign_with_seed(&sk, b"hedged msg", &raw_rnd, &mut raw).expect("raw");
+
+        assert!(bool::from(Falcon512::verify(&pk, b"hedged msg", &hedged)));
+        assert_ne!(
+            hedged, raw,
+            "Falcon512::sign must hedge caller RNG bytes with sk and msg instead of seeding SeededRng directly"
         );
     }
 }
