@@ -34,7 +34,7 @@ hybrid_suite! {
 pub const MIN_FALCON512_SIG_LEN: usize = 411;
 
 hybrid_delta_suite! {
-    /// ED-FN-512: ed25519 + FN-DSA-512. Composite sizes 1409 / 3969 / up to
+    /// ED-FN-512: ed25519 + FN-DSA-512. Composite sizes 929 / 1409 / up to
     /// 731 (variable: `65 + FalconSigLen`, and `fn-dsa` 0.4.0's
     /// `FalconSigLen` is always 666).
     EdFn512,
@@ -46,7 +46,7 @@ hybrid_delta_suite! {
 }
 
 hybrid_delta_suite! {
-    /// SR-FN-512: sr25519 + FN-DSA-512. Composite sizes 1409 / 3969 / up to
+    /// SR-FN-512: sr25519 + FN-DSA-512. Composite sizes 929 / 1409 / up to
     /// 731 (variable: `65 + FalconSigLen`, and `fn-dsa` 0.4.0's
     /// `FalconSigLen` is always 666).
     SrFn512,
