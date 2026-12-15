@@ -6,7 +6,7 @@ use crate::{
 use fips204::ml_dsa_44;
 use fips204::traits::{KeyGen, SerDes, Signer, Verifier};
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// ML-DSA-44 post-quantum component, FIPS 204.
 #[derive(Clone, Copy, Debug)]
@@ -38,7 +38,8 @@ impl PqScheme for MlDsa44 {
         check_len(sk_out, Self::SECRET_KEY_LEN)?;
         check_len(pk_out, Self::PUBLIC_KEY_LEN)?;
         let (pk, sk) = ml_dsa_44::KG::keygen_from_seed(seed);
-        sk_out.copy_from_slice(&sk.into_bytes());
+        let sk_bytes = Zeroizing::new(sk.into_bytes());
+        sk_out.copy_from_slice(&*sk_bytes);
         pk_out.copy_from_slice(&pk.into_bytes());
         Ok(())
     }

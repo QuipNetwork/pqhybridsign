@@ -8,7 +8,7 @@
 use crate::error::{Error, Result};
 use hkdf::Hkdf;
 use sha2::Sha256;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// HKDF salt from specification section 9.
 const SALT: &[u8] = b"hybrid-sig";
@@ -208,12 +208,12 @@ pub fn derive_hard_junction(parent_master: &[u8; 32], chain_code: &[u8; 32]) -> 
     let (mut prk, hk) = Hkdf::<Sha256>::extract(Some(SALT), parent_master);
     prk.as_mut_slice().zeroize();
 
-    let mut info = [0u8; JUNCTION_INFO_LEN];
+    let mut info = Zeroizing::new([0u8; JUNCTION_INFO_LEN]);
     info[..JUNCTION_INFO_PREFIX.len()].copy_from_slice(JUNCTION_INFO_PREFIX);
     info[JUNCTION_INFO_PREFIX.len()..].copy_from_slice(chain_code);
 
     let mut child = [0u8; 32];
-    hk.expand(&info, &mut child)
+    hk.expand(&*info, &mut child)
         .map_err(|_| Error::ComponentFailure)?;
     Ok(child)
 }
