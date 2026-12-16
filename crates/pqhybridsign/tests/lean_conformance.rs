@@ -19,17 +19,26 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use pqhybridsign::{
-    budget::BudgetKey,
-    component::PqStatefulScheme,
+    budget::{spend_stateless_budget, BudgetKey, StatelessBudgetRejected, StatelessBudgetStore},
+    classical::Ed25519,
+    component::{ClassicalScheme, PqStatefulScheme},
     derive::{derive_component_seeds, derive_hard_junction, derive_stateless_vrf_seed},
     encoding_delta::{decode_delta, encode_delta, DeltaSig},
+    encoding_path::{
+        decode_path_selected, encode_path_selected, PathBody, PathProfile, PathSelectedSig,
+        TrustedMaxSignatures,
+    },
+    error::Error,
     message::{m_prime, public_key_commitment},
-    rotation::{RotationKind, RotationPayload},
-    shrincs::{EdSh, SrSh},
-    stateful::KeyIdentity,
+    policy::{ConsumingPolicy, LeafPolicyMachine, OwnerAuthorization, Policy},
+    rotation::{rotation_signature_len, verify_rotation, RotationKind, RotationPayload},
+    shrincs::{action::HYBRID_DOMAIN_SEPARATOR, EdSh, SrSh},
+    stateful::{KeyIdentity, LeafIndexStore},
+    stateful_composite::PublicKey as StatefulPublicKey,
     suite::{DeltaSuite, StatefulSuite, Suite},
     EdFn512, EdMl44, SrFn512, SrMl44,
 };
+use sha2::{Digest, Sha512};
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -57,14 +66,18 @@ fn run_oracle_batch(bin: &Path, commands: &[String]) -> Vec<String> {
         .spawn()
         .expect("spawn pqhs-spec-check");
 
-    {
-        let stdin = child.stdin.as_mut().expect("stdin");
-        for cmd in commands {
-            writeln!(stdin, "{cmd}").expect("write cmd");
-        }
-    }
-
-    let output = child.wait_with_output().expect("wait pqhs-spec-check");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let output = std::thread::scope(|s| {
+        let writer = s.spawn(move || {
+            for cmd in commands {
+                writeln!(stdin, "{cmd}").expect("write cmd");
+            }
+            drop(stdin);
+        });
+        let out = child.wait_with_output().expect("wait pqhs-spec-check");
+        writer.join().expect("stdin writer thread");
+        out
+    });
     assert!(
         output.status.success(),
         "pqhs-spec-check exited with {}: {}",
@@ -88,6 +101,119 @@ fn active_profile_name() -> &'static str {
     } else {
         "shrincs-256s"
     }
+}
+
+struct MemLeafStore {
+    highest: Option<u32>,
+}
+
+impl LeafIndexStore for MemLeafStore {
+    type Error = ();
+
+    fn highest_accepted(&self) -> Option<u32> {
+        self.highest
+    }
+
+    fn record(&mut self, leaf: u32) -> Result<(), Self::Error> {
+        self.highest = Some(leaf);
+        Ok(())
+    }
+}
+
+struct FaultyBudgetStore {
+    consumed: u64,
+    read_ok: bool,
+    write_ok: bool,
+}
+
+impl StatelessBudgetStore for FaultyBudgetStore {
+    type Error = ();
+
+    fn consumed(&self, _key: &BudgetKey) -> Result<Option<u64>, Self::Error> {
+        if !self.read_ok {
+            return Err(());
+        }
+        Ok(if self.consumed == 0 {
+            None
+        } else {
+            Some(self.consumed)
+        })
+    }
+
+    fn record(&mut self, _key: &BudgetKey, count: u64) -> Result<(), Self::Error> {
+        if !self.write_ok {
+            return Err(());
+        }
+        self.consumed = count;
+        Ok(())
+    }
+}
+
+fn run_rust_policy_trace(init_kind: &str, ops: &[&str]) -> String {
+    let mut machine = match init_kind {
+        "mono" => LeafPolicyMachine::new_epoch_monotonic(),
+        "bmp" => LeafPolicyMachine::new_epoch_bitmap(),
+        other => panic!("unknown init_kind: {other}"),
+    };
+    let mut store = MemLeafStore { highest: None };
+    let mut results: Vec<&'static str> = Vec::with_capacity(ops.len());
+    for op in ops {
+        let mut parts = op.split(':');
+        let kind = parts.next().expect("op kind");
+        let ok = match kind {
+            "A" => {
+                let leaf: u32 = parts.next().expect("leaf").parse().expect("u32");
+                match machine.active_policy() {
+                    Policy::MonotonicIndex => {
+                        machine.accept_monotonic_leaf(&mut store, leaf).is_ok()
+                    }
+                    Policy::LeafBitmap => machine.accept_bitmap_leaf(leaf).is_ok(),
+                    Policy::RecoveryRotation => machine.accept_bitmap_leaf(leaf).is_ok(),
+                }
+            }
+            "S" => match parts.next().expect("target") {
+                "mono" => machine
+                    .switch_consuming_policy(ConsumingPolicy::MonotonicIndex)
+                    .is_ok(),
+                "bmp" => machine
+                    .switch_consuming_policy(ConsumingPolicy::LeafBitmap)
+                    .is_ok(),
+                "rec" => machine
+                    .authorize_recovery(OwnerAuthorization::Granted)
+                    .is_ok(),
+                other => panic!("unknown switch target: {other}"),
+            },
+            "R" => machine.arm_recovery(OwnerAuthorization::Granted).is_ok(),
+            other => panic!("unknown op: {other}"),
+        };
+        results.push(if ok { "OK" } else { "ERR" });
+    }
+    format!("OK {}", results.join(","))
+}
+
+fn run_rust_budget_trace(cap: u64, ops: &[(bool, bool)]) -> String {
+    let mut store = FaultyBudgetStore {
+        consumed: 0,
+        read_ok: true,
+        write_ok: true,
+    };
+    let material = [0x42u8; 64];
+    let mut results: Vec<String> = Vec::with_capacity(ops.len());
+    for &(read_ok, write_ok) in ops {
+        store.read_ok = read_ok;
+        store.write_ok = write_ok;
+        match spend_stateless_budget(&mut store, &material, cap) {
+            Ok(_) => results.push(format!("OK:{}", store.consumed)),
+            Err(StatelessBudgetRejected::BudgetExhausted { .. }) => {
+                results.push("ERR:exhausted".to_string());
+            }
+            Err(StatelessBudgetRejected::StoreFailed) => {
+                results.push("ERR:store".to_string());
+            }
+            Err(other) => panic!("unexpected rejection: {other:?}"),
+        }
+    }
+    format!("OK {}", results.join(","))
 }
 
 #[test]
@@ -270,7 +396,128 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
     ));
     expected.push(("DELTA_ENCODE_OOR", "ERR".to_string()));
 
-    // 2e. RotationPayload wire encoding + IF-06 zero next_commitment rejection parity.
+    // 2e. Path-selected wire encoding & QPA-11 LeafCount range rejection parity.
+    let prof = active_profile_name();
+    let path_profile = PathProfile {
+        fixed_stateful_len: <EdSh as StatefulSuite>::Pq::FIXED_STATEFUL_SIG_LEN,
+        stateless_len: <EdSh as StatefulSuite>::Pq::STATELESS_SIG_LEN,
+    };
+    let trusted_max = TrustedMaxSignatures::from_verified_bundle(16);
+    for leaf_count in [1u32, 7] {
+        let body_len = path_profile.stateful_len(leaf_count).expect("stateful_len");
+        let pq_body = vec![0x73u8; body_len];
+        let wire = encode_path_selected(
+            &PathSelectedSig {
+                classical: &classical_sig,
+                body: PathBody::Stateful {
+                    leaf_count,
+                    signature: &pq_body,
+                },
+            },
+            &path_profile,
+        )
+        .expect("encode_path_selected stateful");
+        let dec = decode_path_selected(&wire, trusted_max, &path_profile)
+            .expect("decode_path_selected stateful");
+        assert_eq!(dec.classical, &classical_sig);
+
+        cmds.push(format!(
+            "PATH_ENCODE\t{prof}\t1\t{leaf_count}\t{}\t{}",
+            hex::encode(classical_sig),
+            hex::encode(&pq_body)
+        ));
+        expected.push(("PATH_ENCODE_STATEFUL", format!("OK {}", hex::encode(&wire))));
+
+        cmds.push(format!("PATH_DECODE\t{prof}\t16\t{}", hex::encode(&wire)));
+        expected.push((
+            "PATH_DECODE_STATEFUL",
+            format!(
+                "OK 1 {leaf_count} {} {}",
+                hex::encode(classical_sig),
+                hex::encode(&pq_body)
+            ),
+        ));
+
+        // QPA-11: LeafCount > trusted maxSignatures rejected identically in Rust & Lean.
+        if leaf_count > 1 {
+            let small_max = TrustedMaxSignatures::from_verified_bundle(leaf_count - 1);
+            assert!(matches!(
+                decode_path_selected(&wire, small_max, &path_profile),
+                Err(Error::LeafCountOutOfRange { .. })
+            ));
+            cmds.push(format!(
+                "PATH_DECODE\t{prof}\t{}\t{}",
+                leaf_count - 1,
+                hex::encode(&wire)
+            ));
+            expected.push(("PATH_DECODE_QPA11_OOR", "ERR".to_string()));
+        }
+    }
+    // Zero LeafCount (QPA-11) & unknown selector 0x03 rejected in both Rust & Lean.
+    let mut bad_zero_leaf = Vec::from(classical_sig);
+    bad_zero_leaf.push(0x01);
+    bad_zero_leaf.extend_from_slice(&0u32.to_be_bytes());
+    assert!(matches!(
+        decode_path_selected(&bad_zero_leaf, trusted_max, &path_profile),
+        Err(Error::LeafCountOutOfRange { .. })
+    ));
+    cmds.push(format!(
+        "PATH_DECODE\t{prof}\t16\t{}",
+        hex::encode(&bad_zero_leaf)
+    ));
+    expected.push(("PATH_DECODE_ZERO_LEAF", "ERR".to_string()));
+
+    let mut bad_selector = Vec::from(classical_sig);
+    bad_selector.push(0x03);
+    assert!(matches!(
+        decode_path_selected(&bad_selector, trusted_max, &path_profile),
+        Err(Error::BadPathSelector { .. })
+    ));
+    cmds.push(format!(
+        "PATH_DECODE\t{prof}\t16\t{}",
+        hex::encode(&bad_selector)
+    ));
+    expected.push(("PATH_DECODE_BAD_SELECTOR", "ERR".to_string()));
+
+    // Stateless path-selected roundtrip.
+    let stateless_body = vec![0x61u8; path_profile.stateless_len];
+    let stateless_wire = encode_path_selected(
+        &PathSelectedSig {
+            classical: &classical_sig,
+            body: PathBody::Stateless {
+                signature: &stateless_body,
+            },
+        },
+        &path_profile,
+    )
+    .expect("encode_path_selected stateless");
+    let dec_sl = decode_path_selected(&stateless_wire, trusted_max, &path_profile)
+        .expect("decode_path_selected stateless");
+    assert_eq!(dec_sl.classical, &classical_sig);
+    cmds.push(format!(
+        "PATH_ENCODE\t{prof}\t2\t0\t{}\t{}",
+        hex::encode(classical_sig),
+        hex::encode(&stateless_body)
+    ));
+    expected.push((
+        "PATH_ENCODE_STATELESS",
+        format!("OK {}", hex::encode(&stateless_wire)),
+    ));
+    cmds.push(format!(
+        "PATH_DECODE\t{prof}\t16\t{}",
+        hex::encode(&stateless_wire)
+    ));
+    expected.push((
+        "PATH_DECODE_STATELESS",
+        format!(
+            "OK 2 {} {}",
+            hex::encode(classical_sig),
+            hex::encode(&stateless_body)
+        ),
+    ));
+
+    // 2f. RotationPayload wire encoding parity (including zero next_commitment on raw wire)
+    //     + separate IF-06 installability rejection parity.
     for (kind, kind_byte) in [
         (RotationKind::StatefulGraft, 1u8),
         (RotationKind::FullSwap, 2u8),
@@ -283,6 +530,9 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
         };
         let mut wire = [0u8; 97];
         payload.encode(&mut wire).expect("encode rotation");
+        let decoded = RotationPayload::decode(&wire).expect("decode rotation");
+        assert_eq!(decoded, payload);
+
         cmds.push(format!(
             "ROTATION_ENCODE\t{}\t{}\t{}\t{}",
             kind_byte,
@@ -303,19 +553,77 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
                 hex::encode(payload.next_classical_pk)
             ),
         ));
+
+        cmds.push(format!("ROTATION_INSTALLABLE\t{}", hex::encode(wire)));
+        expected.push(("ROTATION_INSTALLABLE_OK", "OK true".to_string()));
     }
+
+    // All-zero next_commitment: raw wire encode/decode SUCCEED in both Rust and Lean,
+    // while IF-06 installability / verify_rotation REJECTS in both Rust and Lean.
+    let zero_next_payload = RotationPayload {
+        kind: RotationKind::FullSwap,
+        current_commitment: [0x11; 32],
+        next_commitment: [0x00; 32],
+        next_classical_pk: [0x33; 32],
+    };
+    let mut zero_wire = [0u8; 97];
+    zero_next_payload
+        .encode(&mut zero_wire)
+        .expect("raw encode allows zero next_commitment");
+    assert_eq!(
+        RotationPayload::decode(&zero_wire).expect("raw decode allows zero next_commitment"),
+        zero_next_payload
+    );
+    // Rust verify_rotation refuses zero next_commitment (IF-06).
+    let mut ed_pk = [0u8; 32];
+    let mut ed_sk = [0u8; 64];
+    Ed25519::derive(&[0x07u8; 32], &mut ed_sk, &mut ed_pk).expect("ed25519 derive");
+    let mut fake_vk = vec![0x5Au8; EdSh::VERIFY_PUBLIC_KEY_LEN];
+    fake_vk[..32].copy_from_slice(&ed_pk);
+    let current_pk = StatefulPublicKey::<EdSh>::from_bytes(&fake_vk).expect("valid EdSh pk shape");
+    let fake_sig = vec![0u8; rotation_signature_len::<EdSh>()];
+    assert!(
+        verify_rotation::<EdSh>(&current_pk, b"", &zero_next_payload, &fake_sig).is_none(),
+        "verify_rotation must reject all-zero next_commitment (IF-06)"
+    );
     cmds.push(format!(
         "ROTATION_ENCODE\t2\t{}\t{}\t{}",
+        hex::encode(zero_next_payload.current_commitment),
+        hex::encode(zero_next_payload.next_commitment),
+        hex::encode(zero_next_payload.next_classical_pk)
+    ));
+    expected.push((
+        "ROTATION_ENCODE_ZERO_NEXT",
+        format!("OK {}", hex::encode(zero_wire)),
+    ));
+    cmds.push(format!("ROTATION_DECODE\t{}", hex::encode(zero_wire)));
+    expected.push((
+        "ROTATION_DECODE_ZERO_NEXT",
+        format!(
+            "OK 2 {} {} {}",
+            hex::encode(zero_next_payload.current_commitment),
+            hex::encode(zero_next_payload.next_commitment),
+            hex::encode(zero_next_payload.next_classical_pk)
+        ),
+    ));
+    cmds.push(format!("ROTATION_INSTALLABLE\t{}", hex::encode(zero_wire)));
+    expected.push(("ROTATION_INSTALLABLE_ZERO_NEXT", "ERR".to_string()));
+
+    // Kind > 255 must be rejected before UInt8.ofNat truncation (257 != 1).
+    cmds.push(format!(
+        "ROTATION_ENCODE\t257\t{}\t{}\t{}",
         hex::encode([0x11u8; 32]),
-        hex::encode([0x00u8; 32]),
+        hex::encode([0x22u8; 32]),
         hex::encode([0x33u8; 32])
     ));
-    expected.push(("ROTATION_ZERO_NEXT", "ERR".to_string()));
+    expected.push(("ROTATION_KIND_OVERFLOW_U8", "ERR".to_string()));
 
-    // 2f. QUIP HD v1 leaf derivation (`mnemonic::pq_seed`).
+    // 2g. QUIP HD v1, BIP-39 root seed, Substrate Ed25519 HDKD, and hard-junction chain codes.
     #[cfg(feature = "mnemonic")]
     {
-        use pqhybridsign::mnemonic::{pq_seed, HybridSuite};
+        use pqhybridsign::mnemonic::{
+            bip39_root_seed_from_mnemonic, pq_seed, substrate_ed25519_seed, HybridSuite,
+        };
         let bip39_root = [0x42u8; 64];
         for (suite, alg) in [
             (HybridSuite::EdMl44, 0x102u32),
@@ -335,9 +643,78 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
                 expected.push(("QUIP_LEAF", format!("OK {}", hex::encode(*seed))));
             }
         }
+        // Grego W2-002: account >= 2^31 or index >= 2^31 rejected in both Rust & Lean.
+        for (account, index) in [(1u32 << 31, 0u32), (0u32, 1u32 << 31), (u32::MAX, 1)] {
+            assert!(matches!(
+                pq_seed(&bip39_root, HybridSuite::EdMl44, account, index),
+                Err(Error::HdIndexOutOfRange { .. })
+            ));
+            cmds.push(format!(
+                "QUIP_LEAF\t{}\t{}\t{}\t{}",
+                hex::encode(bip39_root),
+                0x102u32,
+                account,
+                index
+            ));
+            expected.push(("QUIP_LEAF_HIGH_BIT_ERR", "ERR".to_string()));
+        }
+
+        // BIP-39 root seed parity (PBKDF2-HMAC-SHA512 2048 rounds).
+        let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let entropy = [0u8; 16]; // exact entropy for the canonical 12-word abandon..about mnemonic
+        for passphrase in ["", "TREZOR"] {
+            let root_seed =
+                bip39_root_seed_from_mnemonic(mnemonic, passphrase).expect("bip39_root_seed");
+            cmds.push(format!(
+                "BIP39_SEED\t{}\t{}",
+                hex::encode(mnemonic.as_bytes()),
+                hex::encode(passphrase.as_bytes())
+            ));
+            expected.push(("BIP39_SEED", format!("OK {}", hex::encode(*root_seed))));
+        }
+
+        // Substrate Ed25519 hard derivation parity (exercises PBKDF2, chain_codes u64 LE,
+        // SCALE short string, SCALE >32-byte BLAKE2b-256, and Ed25519HDKD BLAKE2b-256).
+        for path in [
+            "",
+            "//0",
+            "//18446744073709551615",
+            "//Alice//stash",
+            "//this-junction-string-is-definitely-longer-than-thirty-two-bytes",
+        ] {
+            let derived = substrate_ed25519_seed(mnemonic, "", path).expect("substrate_ed25519");
+            cmds.push(format!(
+                "SUBSTRATE_ED25519\t{}\t{}\t{}",
+                hex::encode(entropy),
+                hex::encode(b""),
+                hex::encode(path.as_bytes())
+            ));
+            expected.push(("SUBSTRATE_ED25519", format!("OK {}", hex::encode(*derived))));
+        }
+
+        // Grego W2-003 invalid paths rejected identically in Rust & Lean.
+        for bad_path in [
+            "/soft",
+            "//18446744073709551616",
+            "//0x1234",
+            "//+1",
+            "//",
+            "//Alice/soft",
+            "///password",
+        ] {
+            assert!(
+                matches!(
+                    substrate_ed25519_seed(mnemonic, "", bad_path),
+                    Err(Error::InvalidDerivationPath)
+                ),
+                "Rust must reject bad path `{bad_path}`"
+            );
+            cmds.push(format!("CHAIN_CODES\t{}", hex::encode(bad_path.as_bytes())));
+            expected.push(("CHAIN_CODES_ERR", "ERR".to_string()));
+        }
     }
 
-    // 2g. Hybrid VRF `bound_input` & `binding_message` (`vrf` feature).
+    // 2h. Hybrid VRF `bound_input` & `binding_message` (`vrf` feature).
     #[cfg(feature = "vrf")]
     {
         use pqhybridsign::vrf::{binding_message, bound_input, VRF_DOMAIN};
@@ -361,17 +738,222 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
             hex::encode(pre_out)
         ));
         expected.push(("BINDING_MSG", format!("OK {}", hex::encode(b_msg))));
+
+        cmds.push("DOMAIN_CONSTANT\tvrfDomain".to_string());
+        expected.push(("DOMAIN_VRF", format!("OK {}", hex::encode(VRF_DOMAIN))));
     }
 
-    // 2h. Compiled suite wire-size table parity across all 6 suites & active profile.
-    let prof = active_profile_name();
-    let check_sizes: [(u8, usize, usize, usize, usize); 6] = [
+    // 2i. IF-04 / F-04 Nonce & Hedged Seed Derivation differential parity (all 6 domains).
+    {
+        let sk = [0x13u8; 64];
+        let extra = [0x27u8; 32];
+        let label = b"pqhybridsign/sr-ml44/v1\0";
+        let msg = b"nonce-seed-conformance-message";
+
+        let sha3 = |dom: &[u8], sk: &[u8], extra: &[u8], msg: &[u8]| -> [u8; 32] {
+            let mut h = Sha512::new();
+            h.update(dom);
+            h.update((sk.len() as u64).to_be_bytes());
+            h.update(sk);
+            h.update((extra.len() as u64).to_be_bytes());
+            h.update(extra);
+            h.update((msg.len() as u64).to_be_bytes());
+            h.update(msg);
+            let digest = h.finalize();
+            let mut out = [0u8; 32];
+            out.copy_from_slice(&digest[..32]);
+            out
+        };
+        let sha4 = |dom: &[u8], sk: &[u8], extra: &[u8], lbl: &[u8], msg: &[u8]| -> [u8; 32] {
+            let mut h = Sha512::new();
+            h.update(dom);
+            h.update((sk.len() as u64).to_be_bytes());
+            h.update(sk);
+            h.update((extra.len() as u64).to_be_bytes());
+            h.update(extra);
+            h.update((lbl.len() as u64).to_be_bytes());
+            h.update(lbl);
+            h.update((msg.len() as u64).to_be_bytes());
+            h.update(msg);
+            let digest = h.finalize();
+            let mut out = [0u8; 32];
+            out.copy_from_slice(&digest[..32]);
+            out
+        };
+        let sha_vrf_det = |dom: &[u8], sk: &[u8], lbl: &[u8], msg: &[u8]| -> [u8; 32] {
+            let mut h = Sha512::new();
+            h.update(dom);
+            h.update((sk.len() as u64).to_be_bytes());
+            h.update(sk);
+            h.update((lbl.len() as u64).to_be_bytes());
+            h.update(lbl);
+            h.update((msg.len() as u64).to_be_bytes());
+            h.update(msg);
+            let digest = h.finalize();
+            let mut out = [0u8; 32];
+            out.copy_from_slice(&digest[..32]);
+            out
+        };
+
+        let cases: [(&str, [u8; 32]); 6] = [
+            (
+                "sr25519-det",
+                sha3(b"pqhybridsign/nonce-seed/sr25519/v1\0", &sk, &extra, msg),
+            ),
+            (
+                "sr25519-hedged",
+                sha4(
+                    b"pqhybridsign/hedged-seed/sr25519/v1\0",
+                    &sk,
+                    &extra,
+                    label,
+                    msg,
+                ),
+            ),
+            (
+                "sr25519-vrf-det",
+                sha_vrf_det(b"pqhybridsign/nonce-seed/sr25519-vrf/v1\0", &sk, label, msg),
+            ),
+            (
+                "sr25519-vrf-hedged",
+                sha4(
+                    b"pqhybridsign/hedged-seed/sr25519-vrf/v1\0",
+                    &sk,
+                    &extra,
+                    label,
+                    msg,
+                ),
+            ),
+            (
+                "falcon-det",
+                sha3(b"pqhybridsign/nonce-seed/fn-dsa-512/v1\0", &sk, &extra, msg),
+            ),
+            (
+                "falcon-hedged",
+                sha3(
+                    b"pqhybridsign/hedged-seed/fn-dsa-512/v1\0",
+                    &sk,
+                    &extra,
+                    msg,
+                ),
+            ),
+        ];
+        for (kind, digest) in cases {
+            cmds.push(format!(
+                "NONCE_SEED\t{kind}\t{}\t{}\t{}\t{}",
+                hex::encode(sk),
+                hex::encode(extra),
+                hex::encode(label),
+                hex::encode(msg)
+            ));
+            expected.push(("NONCE_SEED", format!("OK {}", hex::encode(digest))));
+        }
+    }
+
+    // 2j. LeafPolicyMachine trace parity (Rust vs Lean).
+    {
+        let mono_ops = [
+            "A:0", "S:bmp", "S:mono", "A:1", "A:1", "S:bmp", "A:5", "A:3", "S:rec", "A:6", "R",
+        ];
+        let rust_mono = run_rust_policy_trace("mono", &mono_ops);
+        cmds.push(format!("POLICY_TRACE\tmono\t{}", mono_ops.join(",")));
+        expected.push(("POLICY_TRACE_MONO", rust_mono));
+
+        let bmp_ops = [
+            "A:0", "A:4097", "A:10", "A:2", "A:10", "S:mono", "A:4096", "S:rec", "A:3", "R",
+        ];
+        let rust_bmp = run_rust_policy_trace("bmp", &bmp_ops);
+        cmds.push(format!("POLICY_TRACE\tbmp\t{}", bmp_ops.join(",")));
+        expected.push(("POLICY_TRACE_BMP", rust_bmp));
+    }
+
+    // 2k. StatelessBudgetStore trace parity (Rust vs Lean).
+    {
+        let ops = [
+            (true, true),
+            (false, true),
+            (true, false),
+            (true, true),
+            (true, true),
+        ];
+        let rust_budget = run_rust_budget_trace(2, &ops);
+        let ops_str = ops
+            .iter()
+            .map(|&(r, w)| format!("S:{}:{}", u8::from(r), u8::from(w)))
+            .collect::<Vec<_>>()
+            .join(",");
+        cmds.push(format!("BUDGET_TRACE\t2\t{ops_str}"));
+        expected.push(("BUDGET_TRACE", rust_budget));
+    }
+
+    // 2l. Domain constant parity against Rust source constants.
+    {
+        let shrincs_ds_digest: [u8; 32] =
+            sha3::Keccak256::digest(b"pqhybridsign/shrincs/domain-separator/v1").into();
+        assert_eq!(shrincs_ds_digest, HYBRID_DOMAIN_SEPARATOR);
+
+        let domain_checks: [(&str, &[u8]); 10] = [
+            (
+                "keyCommitmentDomain",
+                b"pqhybridsign/composite-public-key/v2\0",
+            ),
+            (
+                "ed25519VrfHkdfSalt",
+                b"pqhybridsign/ecvrf-ed25519/make-bytes/v1\0",
+            ),
+            ("cryptoKeyVrfDomain", b"CryptoKeyVRF"),
+            ("bip39MnemonicSaltPrefix", b"mnemonic"),
+            (
+                "shrincsDomainSeparatorPreimage",
+                b"pqhybridsign/shrincs/domain-separator/v1",
+            ),
+            (
+                "shrincsActionTypePreimage",
+                b"pqhybridsign/shrincs/action-type/v1",
+            ),
+            ("vrfBindingDomain", b"pqhybridsign/hybrid-vrf/v1\0"),
+            ("vrfInputDomain", b"pqhybridsign/hybrid-vrf-input/v2\0"),
+            (
+                "keyIdentityDomain",
+                b"pqhybridsign/leaf-journal/key-identity/v1",
+            ),
+            ("substrateEd25519Hdkd", b"Ed25519HDKD"),
+        ];
+        for (name, bytes) in domain_checks {
+            cmds.push(format!("DOMAIN_CONSTANT\t{name}"));
+            expected.push(("DOMAIN_CONSTANT", format!("OK {}", hex::encode(bytes))));
+        }
+    }
+
+    // 2m. Compiled suite wire-size table parity across all 6 suites & active profile
+    //     (EXACT 5-field match including VRF proof max length — never prefix matching!).
+    #[cfg(feature = "vrf")]
+    let vrf_lens: [usize; 6] = [
+        pqhybridsign::vrf::proof_len::<EdMl44>(),
+        pqhybridsign::vrf::max_proof_len_delta::<EdFn512>(),
+        pqhybridsign::vrf::proof_len::<SrMl44>(),
+        pqhybridsign::vrf::max_proof_len_delta::<SrFn512>(),
+        pqhybridsign::vrf::proof_len_stateless::<EdSh>(),
+        pqhybridsign::vrf::proof_len_stateless::<SrSh>(),
+    ];
+    #[cfg(not(feature = "vrf"))]
+    let vrf_lens: [usize; 6] = [
+        32 + 48 + (EdMl44::SIGNATURE_LEN - 64),
+        32 + 48 + (EdFn512::MAX_SIGNATURE_LEN - 64),
+        32 + 64 + (SrMl44::SIGNATURE_LEN - 64),
+        32 + 64 + (SrFn512::MAX_SIGNATURE_LEN - 64),
+        32 + 48 + <EdSh as StatefulSuite>::Pq::STATELESS_SIG_LEN,
+        32 + 64 + <SrSh as StatefulSuite>::Pq::STATELESS_SIG_LEN,
+    ];
+
+    let check_sizes: [(u8, usize, usize, usize, usize, usize); 6] = [
         (
             1,
             EdMl44::PUBLIC_KEY_LEN,
             EdMl44::SECRET_KEY_LEN,
             EdMl44::SIGNATURE_LEN,
             EdMl44::SIGNATURE_LEN,
+            vrf_lens[0],
         ),
         (
             2,
@@ -379,6 +961,7 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
             EdFn512::SECRET_KEY_LEN,
             64 + 1 + 600,
             EdFn512::MAX_SIGNATURE_LEN,
+            vrf_lens[1],
         ),
         (
             3,
@@ -386,6 +969,7 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
             SrMl44::SECRET_KEY_LEN,
             SrMl44::SIGNATURE_LEN,
             SrMl44::SIGNATURE_LEN,
+            vrf_lens[2],
         ),
         (
             4,
@@ -393,6 +977,7 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
             SrFn512::SECRET_KEY_LEN,
             64 + 1 + 600,
             SrFn512::MAX_SIGNATURE_LEN,
+            vrf_lens[3],
         ),
         (
             5,
@@ -406,6 +991,7 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
                     + 32 * (<EdSh as StatefulSuite>::Pq::LEAF_CAPACITY_LIMIT as usize),
                 64 + 1 + <EdSh as StatefulSuite>::Pq::STATELESS_SIG_LEN,
             ),
+            vrf_lens[4],
         ),
         (
             6,
@@ -419,15 +1005,19 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
                     + 32 * (<SrSh as StatefulSuite>::Pq::LEAF_CAPACITY_LIMIT as usize),
                 64 + 1 + <SrSh as StatefulSuite>::Pq::STATELESS_SIG_LEN,
             ),
+            vrf_lens[5],
         ),
     ];
-    for (code, pk_len, sk_len, min_sig, max_sig) in check_sizes {
+    for (code, pk_len, sk_len, min_sig, max_sig, vrf_max) in check_sizes {
         cmds.push(format!("SUITE_SIZES\t{prof}\t{code}"));
         expected.push((
             "SUITE_SIZES",
-            format!("OK {pk_len} {sk_len} {min_sig} {max_sig}"),
+            format!("OK {pk_len} {sk_len} {min_sig} {max_sig} {vrf_max}"),
         ));
     }
+    // Code > 255 must fail before UInt8.ofNat truncation (257 != 1).
+    cmds.push(format!("SUITE_SIZES\t{prof}\t257"));
+    expected.push(("SUITE_SIZES_OVERFLOW_U8", "ERR".to_string()));
 
     let actual = run_oracle_batch(&bin, &cmds);
     assert_eq!(actual.len(), expected.len(), "response count mismatch");
@@ -437,11 +1027,6 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
             assert!(
                 act.starts_with("ERR "),
                 "case #{i} ({tag}): expected ERR from Lean oracle, got `{act}`"
-            );
-        } else if *tag == "SUITE_SIZES" {
-            assert!(
-                act.starts_with(exp),
-                "case #{i} ({tag}): Lean sizes `{act}` did not match Rust prefix `{exp}`"
             );
         } else {
             assert_eq!(

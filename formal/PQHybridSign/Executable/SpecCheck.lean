@@ -19,11 +19,13 @@ import PQHybridSign.Audit.Requirements
 Pure Lean 4 executable that validates the real compiled Rust implementation
 against the formal specification:
 - `--self-test`: runs built-in cryptographic KATs (SHA-256, SHA-512, HMAC-SHA256,
-  HMAC-SHA512, HKDF-SHA256), checks all domain / ABI tables, and validates encoding,
-  rotation, policy, and budget invariants.
+  HMAC-SHA512, HKDF-SHA256, BLAKE2b-256), checks all domain / ABI tables, and
+  validates delta & path-selected encoding, rotation, `LeafPolicyMachine`, and
+  stateless budget invariants.
 - `--stdin`: reads tab-separated differential commands (hex-encoded byte inputs),
   computes the exact Lean 4 reference output, and prints `OK <hex-or-value>` or
-  `ERR <reason>` on stdout for `crates/pqhybridsign/tests/lean_conformance.rs`.
+  `ERR <reason>` on stdout for `crates/pqhybridsign/tests/lean_conformance.rs`
+  and `crates/pqhybridsign-abi/tests/lean_conformance.rs`.
 
 Supported `--stdin` commands:
 - `PK_COMMIT <label_hex> <pk_hex>`
@@ -34,13 +36,25 @@ Supported `--stdin` commands:
 - `DERIVE_JUNC <parent_hex> <chain_code_hex>`
 - `DERIVE_VRF_SEED <root_hex> <label_hex>`
 - `QUIP_LEAF <root_hex> <alg_u32> <account_u32> <index_u32>`
+- `BIP39_SEED <mnemonic_hex> <passphrase_hex>`
+- `CHAIN_CODES <path_hex>`
+- `SUBSTRATE_ED25519 <entropy_hex> <password_hex> <path_hex>`
 - `KEY_IDENTITY <label_hex> <pq_vk_hex>`
 - `BUDGET_KEY <material_hex>`
 - `DELTA_ENCODE <classical_hex> <pq_hex> <min_len>`
 - `DELTA_DECODE <wire_hex> <min_len>`
+- `PATH_ENCODE <profile> <selector_u8> <leaf_count_u32> <classical_hex> <pq_hex>`
+- `PATH_DECODE <profile> <max_sigs_u32> <wire_hex>`
 - `ROTATION_ENCODE <kind_u8> <curr_hex> <next_hex> <next_pk_hex>`
 - `ROTATION_DECODE <wire_hex>`
+- `ROTATION_INSTALLABLE <wire_hex>`
+- `NONCE_SEED <kind> <sk_hex> <extra_hex> <label_hex> <msg_hex>`
+- `POLICY_TRACE <initial_kind> <ops_csv>`
+- `BUDGET_TRACE <cap> <ops_csv>`
+- `DOMAIN_CONSTANT <name>`
 - `SUITE_SIZES <profile> <suite_code>`
+- `SUITE_FROM_NAME <name>`
+- `ABI_ERROR_CODES`
 -/
 
 open PQHybridSign
@@ -48,6 +62,7 @@ open PQHybridSign.Domain
 open PQHybridSign.Crypto
 open PQHybridSign.Message
 open PQHybridSign.Encoding
+open PQHybridSign.Component
 open PQHybridSign.Derive
 open PQHybridSign.Stateful
 open PQHybridSign.Vrf
@@ -72,6 +87,16 @@ private def parseHex (s : String) : Option Bytes :=
       | _, _ => none
     go cs []
 
+private def parseUInt8Exact (s : String) : Option UInt8 :=
+  match s.toNat? with
+  | some n => if n ≤ 255 then some (UInt8.ofNat n) else none
+  | none => none
+
+private def parseUInt32Exact (s : String) : Option UInt32 :=
+  match s.toNat? with
+  | some n => if n ≤ 0xFFFFFFFF then some (UInt32.ofNat n) else none
+  | none => none
+
 private def parseProfile (s : String) : Option ShrincsProfile :=
   match s with
   | "shrincs-256s"      => some .p256s
@@ -80,8 +105,108 @@ private def parseProfile (s : String) : Option ShrincsProfile :=
   | "shrincs-128s-q20"  => some .p128sQ20
   | _ => none
 
+private def profileToPathProfile (p : ShrincsProfile) : PathProfile :=
+  shrincsPathProfile p
+
 private def stripLineEnd (s : String) : String :=
   String.ofList (s.toList.reverse.dropWhile (fun c => c == '\n' || c == '\r')).reverse
+
+private def abiErrorName : AbiErrorCode → String
+  | .badLength                => "BadLength"
+  | .contextTooLong           => "ContextTooLong"
+  | .outputBufferTooSmall     => "OutputBufferTooSmall"
+  | .badPathSelector          => "BadPathSelector"
+  | .leafCountOutOfRange      => "LeafCountOutOfRange"
+  | .trailingBytes            => "TrailingBytes"
+  | .componentFailure         => "ComponentFailure"
+  | .badRotationKind          => "BadRotationKind"
+  | .deltaLengthOutOfRange    => "DeltaLengthOutOfRange"
+  | .leavesExhausted          => "LeavesExhausted"
+  | .grindAbort               => "GrindAbort"
+  | .journalFailed            => "JournalFailed"
+  | .signingFailed            => "SigningFailed"
+  | .invalidSuite             => "InvalidSuite"
+  | .wrongEntryPointForSuite  => "WrongEntryPointForSuite"
+  | .countersDiverged         => "CountersDiverged"
+  | .journalKeyMismatch       => "JournalKeyMismatch"
+  | .statelessBudgetExhausted => "StatelessBudgetExhausted"
+  | .budgetStoreFailed        => "BudgetStoreFailed"
+  | .invalidMnemonic          => "InvalidMnemonic"
+  | .invalidProof             => "InvalidProof"
+  | .hdIndexOutOfRange        => "HdIndexOutOfRange"
+  | .invalidDerivationPath    => "InvalidDerivationPath"
+  | .entropyFailure           => "EntropyFailure"
+
+private def runPolicyTrace (initKind : String) (opsCsv : String) : String :=
+  let initState? : Option PolicyState :=
+    match initKind with
+    | "mono" => some (.monotonic 0 false)
+    | "bmp"  => some (.bitmap [] false)
+    | _      => none
+  match initState? with
+  | none => "ERR bad-init-policy"
+  | some st0 =>
+    let ops := if opsCsv.isEmpty then [] else opsCsv.splitOn ","
+    let rec go (st : PolicyState) (rest : List String) (acc : List String) : String :=
+      match rest with
+      | [] => "OK " ++ String.intercalate "," acc.reverse
+      | op :: more =>
+        let parts := op.splitOn ":"
+        match parts with
+        | ["A", leafS] =>
+          match leafS.toNat? with
+          | none => "ERR bad-op"
+          | some leaf =>
+            match acceptStatefulLeaf st leaf with
+            | .ok st' => go st' more ("OK" :: acc)
+            | .error _ => go st more ("ERR" :: acc)
+        | ["S", tgt] =>
+          let pk? : Option PolicyKind :=
+            match tgt with
+            | "mono" => some .monotonicIndex
+            | "bmp"  => some .leafBitmap
+            | "rec"  => some .recoveryRotation
+            | _      => none
+          match pk? with
+          | none => "ERR bad-op"
+          | some pk =>
+            match switchPolicy st pk with
+            | .ok st' => go st' more ("OK" :: acc)
+            | .error _ => go st more ("ERR" :: acc)
+        | ["R"] =>
+          match armRecovery st with
+          | .ok st' => go st' more ("OK" :: acc)
+          | .error _ => go st more ("ERR" :: acc)
+        | _ => "ERR bad-op"
+    go st0 ops []
+
+private def runBudgetTrace (cap : Nat) (opsCsv : String) : String :=
+  let ops := if opsCsv.isEmpty then [] else opsCsv.splitOn ","
+  let rec go (consumed : Nat) (rest : List String) (acc : List String) : String :=
+    match rest with
+    | [] => "OK " ++ String.intercalate "," acc.reverse
+    | op :: more =>
+      match op.splitOn ":" with
+      | ["S", rS, wS] =>
+        let rOk? := if rS == "1" then some true else if rS == "0" then some false else none
+        let wOk? := if wS == "1" then some true else if wS == "0" then some false else none
+        match rOk?, wOk? with
+        | some rOk, some wOk =>
+          match spendStatelessBudget consumed cap rOk wOk with
+          | .ok next => go next more (s!"OK:{next}" :: acc)
+          | .error (.budgetExhausted _ _) => go consumed more ("ERR:exhausted" :: acc)
+          | .error .storeFailed => go consumed more ("ERR:store" :: acc)
+        | _, _ => "ERR bad-op"
+      | _ => "ERR bad-op"
+  go 0 ops []
+
+private def substrateEd25519Derive (entropy password : Bytes) (path : String) : Except CoreError Bytes := do
+  let codes ← deriveChainCodes path
+  let fullSeed := pbkdf2HmacSha512 entropy (bip39MnemonicSaltPrefix ++ password) 2048 64
+  let seed0 := fullSeed.take 32
+  let prefixBytes := [UInt8.ofNat (substrateEd25519Hdkd.length <<< 2)] ++ substrateEd25519Hdkd
+  let finalSeed := codes.foldl (fun seed cc => blake2b256 (prefixBytes ++ seed ++ cc)) seed0
+  pure finalSeed
 
 private def handleCommand (line : String) : String :=
   let clean := stripLineEnd line
@@ -123,10 +248,42 @@ private def handleCommand (line : String) : String :=
     | some root, some l => "OK " ++ toHex (deriveStatelessVrfSeed root l)
     | _, _ => "ERR bad-hex"
   | ["QUIP_LEAF", rootH, algS, acctS, idxS] =>
-    match parseHex rootH, algS.toNat?, acctS.toNat?, idxS.toNat? with
+    match parseHex rootH, parseUInt32Exact algS, parseUInt32Exact acctS, parseUInt32Exact idxS with
     | some root, some alg, some acct, some idx =>
-      "OK " ++ toHex (quipLeaf root (UInt32.ofNat alg) (UInt32.ofNat acct) (UInt32.ofNat idx))
+      match checkHdLevels acct idx with
+      | .error e => "ERR " ++ reprStr e
+      | .ok () => "OK " ++ toHex (quipLeaf root alg acct idx)
     | _, _, _, _ => "ERR bad-args"
+  | ["BIP39_SEED", mnemH, passH] =>
+    match parseHex mnemH, parseHex passH with
+    | some mnemBytes, some passBytes =>
+      match String.fromUTF8? (ByteArray.mk mnemBytes.toArray),
+            String.fromUTF8? (ByteArray.mk passBytes.toArray) with
+      | some mnem, some pass => "OK " ++ toHex (bip39RootSeed mnem pass)
+      | _, _ => "ERR bad-utf8"
+    | _, _ => "ERR bad-hex"
+  | ["CHAIN_CODES", pathH] =>
+    match parseHex pathH with
+    | none => "ERR bad-hex"
+    | some pathBytes =>
+      match String.fromUTF8? (ByteArray.mk pathBytes.toArray) with
+      | none => "ERR bad-utf8"
+      | some pathStr =>
+        match deriveChainCodes pathStr with
+        | .error e => "ERR " ++ reprStr e
+        | .ok codes =>
+          if codes.isEmpty then "OK"
+          else "OK " ++ String.intercalate " " (codes.map toHex)
+  | ["SUBSTRATE_ED25519", entH, passH, pathH] =>
+    match parseHex entH, parseHex passH, parseHex pathH with
+    | some ent, some pass, some pathBytes =>
+      match String.fromUTF8? (ByteArray.mk pathBytes.toArray) with
+      | none => "ERR bad-utf8"
+      | some pathStr =>
+        match substrateEd25519Derive ent pass pathStr with
+        | .error e => "ERR " ++ reprStr e
+        | .ok seed => "OK " ++ toHex seed
+    | _, _, _ => "ERR bad-hex"
   | ["KEY_IDENTITY", labelH, vkH] =>
     match parseHex labelH, parseHex vkH with
     | some l, some vk => "OK " ++ toHex (deriveKeyIdentity l vk)
@@ -149,20 +306,45 @@ private def handleCommand (line : String) : String :=
       | .ok sig => "OK " ++ toHex sig.classical ++ " " ++ toHex sig.pq
       | .error e => "ERR " ++ reprStr e
     | _, _ => "ERR bad-args"
+  | ["PATH_ENCODE", profS, selS, leafS, cH, pH] =>
+    match parseProfile profS, parseUInt8Exact selS, parseUInt32Exact leafS, parseHex cH, parseHex pH with
+    | some prof, some sel, some leafCount, some c, some p =>
+      let pp := profileToPathProfile prof
+      if sel == selectorStateful then
+        match encodePathSelected { classical := c, body := .stateful leafCount p } pp with
+        | .ok wire => "OK " ++ toHex wire
+        | .error e => "ERR " ++ reprStr e
+      else if sel == selectorStateless then
+        match encodePathSelected { classical := c, body := .stateless p } pp with
+        | .ok wire => "OK " ++ toHex wire
+        | .error e => "ERR " ++ reprStr e
+      else
+        "ERR bad-path-selector"
+    | _, _, _, _, _ => "ERR bad-args"
+  | ["PATH_DECODE", profS, maxS, wH] =>
+    match parseProfile profS, parseUInt32Exact maxS, parseHex wH with
+    | some prof, some maxSigs, some w =>
+      let pp := profileToPathProfile prof
+      match decodePathSelected w maxSigs pp with
+      | .error e => "ERR " ++ reprStr e
+      | .ok sig =>
+        match sig.body with
+        | .stateful lc body =>
+          "OK 1 " ++ toString lc.toNat ++ " " ++ toHex sig.classical ++ " " ++ toHex body
+        | .stateless body =>
+          "OK 2 " ++ toHex sig.classical ++ " " ++ toHex body
+    | _, _, _ => "ERR bad-args"
   | ["ROTATION_ENCODE", kS, currH, nextH, pkH] =>
-    match kS.toNat?, parseHex currH, parseHex nextH, parseHex pkH with
+    match parseUInt8Exact kS, parseHex currH, parseHex nextH, parseHex pkH with
     | some k, some curr, some nxt, some pk =>
-      match RotationKind.fromByte (UInt8.ofNat k) with
+      match RotationKind.fromByte k with
       | .error e => "ERR " ++ reprStr e
       | .ok kind =>
         let payload : RotationPayload :=
           { kind := kind, currentCommitment := curr, nextCommitment := nxt, nextClassicalPk := pk }
-        if !payload.isInstallable then
-          "ERR zero-next-commitment"
-        else
-          match encodeRotationPayload payload with
-          | .ok wire => "OK " ++ toHex wire
-          | .error e => "ERR " ++ reprStr e
+        match encodeRotationPayload payload with
+        | .ok wire => "OK " ++ toHex wire
+        | .error e => "ERR " ++ reprStr e
     | _, _, _, _ => "ERR bad-args"
   | ["ROTATION_DECODE", wH] =>
     match parseHex wH with
@@ -170,15 +352,44 @@ private def handleCommand (line : String) : String :=
       match decodeRotationPayload w with
       | .error e => "ERR " ++ reprStr e
       | .ok p =>
-        if !p.isInstallable then "ERR zero-next-commitment"
-        else "OK " ++ toString p.kind.toByte.toNat ++ " " ++
-             toHex p.currentCommitment ++ " " ++ toHex p.nextCommitment ++ " " ++
-             toHex p.nextClassicalPk
+        "OK " ++ toString p.kind.toByte.toNat ++ " " ++
+        toHex p.currentCommitment ++ " " ++ toHex p.nextCommitment ++ " " ++
+        toHex p.nextClassicalPk
     | none => "ERR bad-hex"
+  | ["ROTATION_INSTALLABLE", wH] =>
+    match parseHex wH with
+    | some w =>
+      match decodeRotationPayload w with
+      | .error e => "ERR " ++ reprStr e
+      | .ok p =>
+        if p.isInstallable then "OK true" else "ERR zero-next-commitment"
+    | none => "ERR bad-hex"
+  | ["NONCE_SEED", kind, skH, extraH, labelH, msgH] =>
+    match parseHex skH, parseHex extraH, parseHex labelH, parseHex msgH with
+    | some sk, some extra, some lbl, some msg =>
+      match kind with
+      | "sr25519-det" => "OK " ++ toHex (deriveComponentSeed sr25519NonceSeedDomain sk extra msg)
+      | "sr25519-hedged" => "OK " ++ toHex (deriveHedgedSeedWithLabel sr25519HedgedSeedDomain sk extra lbl msg)
+      | "sr25519-vrf-det" => "OK " ++ toHex ((sha512 (deriveVrfDetSeedPreimage sk lbl msg)).take 32)
+      | "sr25519-vrf-hedged" => "OK " ++ toHex ((sha512 (deriveVrfHedgedSeedPreimage sk extra lbl msg)).take 32)
+      | "falcon-det" => "OK " ++ toHex (deriveComponentSeed falconNonceSeedDomain sk extra msg)
+      | "falcon-hedged" => "OK " ++ toHex (deriveComponentSeed falconHedgedSeedDomain sk extra msg)
+      | _ => "ERR unknown-nonce-seed-kind"
+    | _, _, _, _ => "ERR bad-hex"
+  | ["POLICY_TRACE", initKind, opsCsv] =>
+    runPolicyTrace initKind opsCsv
+  | ["BUDGET_TRACE", capS, opsCsv] =>
+    match capS.toNat? with
+    | some cap => runBudgetTrace cap opsCsv
+    | none => "ERR bad-args"
+  | ["DOMAIN_CONSTANT", name] =>
+    match namedDomainConstants.find? (fun p => p.1 == name) with
+    | some (_, bytes) => "OK " ++ toHex bytes
+    | none => "ERR unknown-domain"
   | ["SUITE_SIZES", profS, codeS] =>
-    match parseProfile profS, codeS.toNat? with
+    match parseProfile profS, parseUInt8Exact codeS with
     | some prof, some code =>
-      match suiteFromCode (UInt8.ofNat code) with
+      match suiteFromCode code with
       | .error e => "ERR " ++ reprStr e
       | .ok sid =>
         let sz := suiteWireSizes prof sid
@@ -186,49 +397,128 @@ private def handleCommand (line : String) : String :=
         toString sz.minSigLen ++ " " ++ toString sz.maxSigLen ++ " " ++
         toString sz.vrfProofMaxLen
     | _, _ => "ERR bad-args"
+  | ["SUITE_FROM_NAME", name] =>
+    match suiteFromName name with
+    | .ok sid => "OK " ++ toString sid.abiCode.toNat
+    | .error e => "ERR " ++ reprStr e
+  | ["ABI_ERROR_CODES"] =>
+    let pairs := allAbiErrorCodes.map (fun e => abiErrorName e ++ "=" ++ toString e.toUInt8.toNat)
+    "OK " ++ String.intercalate " " pairs
   | _ => "ERR unknown-command"
 
 private def runSelfTest : IO UInt32 := do
+  -- 1. Cryptographic primitive KATs (SHA-256, SHA-512, HMAC-SHA256, HMAC-SHA512, HKDF-SHA256 TC1-3, BLAKE2b-256)
   if !verifyCryptoKats then
     IO.eprintln "FAIL: verifyCryptoKats returned false"
     return 1
-  -- Verify delta roundtrip on concrete 666-byte Falcon signature
+
+  -- 2. Delta encoding roundtrip & out-of-range check
   let cSig := List.replicate 64 (0xAA : UInt8)
-  let pSig := List.replicate 666 (0x55 : UInt8)
-  match encodeDelta { classical := cSig, pq := pSig } 600 with
+  for pqLen in [600, 666] do
+    let pSig := List.replicate pqLen (0x55 : UInt8)
+    match encodeDelta { classical := cSig, pq := pSig } 600 with
+    | .error e =>
+      IO.eprintln s!"FAIL: encodeDelta ({pqLen}) failed: {reprStr e}"
+      return 1
+    | .ok wire =>
+      if wire.length ≠ 64 + 1 + pqLen then
+        IO.eprintln s!"FAIL: unexpected delta wire length {wire.length}"
+        return 1
+      match decodeDelta wire 600 with
+      | .ok sig =>
+        if sig.classical ≠ cSig || sig.pq ≠ pSig then
+          IO.eprintln "FAIL: decodeDelta mismatch"
+          return 1
+      | .error e =>
+        IO.eprintln s!"FAIL: decodeDelta failed: {reprStr e}"
+        return 1
+
+  -- 3. Path-selected encoding roundtrip (stateful & stateless) + QPA-11 out-of-range LeafCount
+  let pp := profileToPathProfile .p256s
+  let statefulBody := List.replicate (pp.statefulLen 3) (0x33 : UInt8)
+  match encodePathSelected { classical := cSig, body := .stateful 3 statefulBody } pp with
   | .error e =>
-    IO.eprintln s!"FAIL: encodeDelta failed: {reprStr e}"
+    IO.eprintln s!"FAIL: encodePathSelected stateful failed: {reprStr e}"
     return 1
   | .ok wire =>
-    if wire.length ≠ 731 then
-      IO.eprintln s!"FAIL: expected wire length 731, got {wire.length}"
-      return 1
-    match decodeDelta wire 600 with
+    match decodePathSelected wire 16 pp with
     | .ok sig =>
-      if sig.classical ≠ cSig || sig.pq ≠ pSig then
-        IO.eprintln "FAIL: decodeDelta mismatch"
+      if sig.classical ≠ cSig || sig.body ≠ .stateful 3 statefulBody then
+        IO.eprintln "FAIL: decodePathSelected stateful mismatch"
         return 1
     | .error e =>
-      IO.eprintln s!"FAIL: decodeDelta failed: {reprStr e}"
+      IO.eprintln s!"FAIL: decodePathSelected stateful failed: {reprStr e}"
       return 1
-  -- Verify IF-06 zero next_commitment rejection
+    -- QPA-11: LeafCount 3 > maxSignatures 2 must fail with leafCountOutOfRange
+    match decodePathSelected wire 2 pp with
+    | .error (.leafCountOutOfRange 3 2) => pure ()
+    | other =>
+      IO.eprintln s!"FAIL: expected leafCountOutOfRange 3 2, got {reprStr other}"
+      return 1
+
+  let statelessBody := List.replicate pp.statelessLen (0x44 : UInt8)
+  match encodePathSelected { classical := cSig, body := .stateless statelessBody } pp with
+  | .error e =>
+    IO.eprintln s!"FAIL: encodePathSelected stateless failed: {reprStr e}"
+    return 1
+  | .ok wire =>
+    match decodePathSelected wire 16 pp with
+    | .ok sig =>
+      if sig.classical ≠ cSig || sig.body ≠ .stateless statelessBody then
+        IO.eprintln "FAIL: decodePathSelected stateless mismatch"
+        return 1
+    | .error e =>
+      IO.eprintln s!"FAIL: decodePathSelected stateless failed: {reprStr e}"
+      return 1
+
+  -- 4. RotationPayload wire roundtrip (including zero nextCommitment) & IF-06 installability check
   let badRot : RotationPayload := {
     kind := .fullSwap
     currentCommitment := List.replicate 32 1
     nextCommitment := zeroCommitment
     nextClassicalPk := List.replicate 32 2
   }
+  match encodeRotationPayload badRot with
+  | .error e =>
+    IO.eprintln s!"FAIL: encodeRotationPayload must succeed on raw wire: {reprStr e}"
+    return 1
+  | .ok wire =>
+    match decodeRotationPayload wire with
+    | .ok decoded =>
+      if decoded ≠ badRot then
+        IO.eprintln "FAIL: decodeRotationPayload mismatch"
+        return 1
+    | .error e =>
+      IO.eprintln s!"FAIL: decodeRotationPayload failed: {reprStr e}"
+      return 1
   if badRot.isInstallable then
     IO.eprintln "FAIL: zero nextCommitment must not be installable"
     return 1
-  -- Verify all 6 suites round-trip code <-> name
+
+  -- 5. LeafPolicyMachine invariants (zero/out-of-range, replay rejection, epoch freeze)
+  let polOut := runPolicyTrace "mono" "A:0,A:4097,A:1,A:1,S:bmp,A:5,S:rec,A:6,R"
+  if polOut != "OK ERR,ERR,OK,ERR,ERR,OK,OK,ERR,OK" then
+    IO.eprintln s!"FAIL: policy self-test trace mismatch: {polOut}"
+    return 1
+
+  -- 6. Stateless budget invariants (normal spend, exhaustion, fail-closed on read/write error)
+  let budOut := runBudgetTrace 2 "S:1:1,S:0:1,S:1:0,S:1:1,S:1:1"
+  if budOut != "OK OK:1,ERR:store,ERR:store,OK:2,ERR:exhausted" then
+    IO.eprintln s!"FAIL: budget self-test trace mismatch: {budOut}"
+    return 1
+
+  -- 7. Suite & ABI error code table checks
   for sid in [SuiteId.edMl44, .edFn512, .srMl44, .srFn512, .edSh, .srSh] do
     let codeOk := match suiteFromCode sid.abiCode with | .ok s => s == sid | .error _ => false
     let nameOk := match suiteFromName sid.abiName with | .ok s => s == sid | .error _ => false
     if !codeOk || !nameOk then
       IO.eprintln s!"FAIL: suite roundtrip failed for {sid.abiName}"
       return 1
-  IO.println s!"pqhs-spec-check: PASS (crypto KATs OK, {PQHybridSign.Audit.auditRequirements.length} audit requirements, {PQHybridSign.Zeroize.mandatorySecretSites.length} zeroization sites)"
+  if allAbiErrorCodes.any (fun e => e.toUInt8 == 4) then
+    IO.eprintln "FAIL: retired ABI error code 4 was reused"
+    return 1
+
+  IO.println s!"pqhs-spec-check: PASS (crypto KATs OK, encoding/rotation/policy/budget/ABI OK, {PQHybridSign.Audit.auditRequirements.length} audit requirements, {PQHybridSign.Zeroize.mandatorySecretSites.length} zeroization sites)"
   return 0
 
 private partial def stdinLoop (stdin : IO.FS.Stream) : IO UInt32 := do
