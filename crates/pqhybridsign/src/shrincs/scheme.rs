@@ -325,6 +325,9 @@ impl PqStatefulScheme for ShrincsScheme {
 
     fn sign_stateless(sk: &Self::SecretKey, msg: &[u8], sig_out: &mut [u8]) -> Result<usize> {
         let action_ctx = action::to_action_context(msg, [0u8; 32], [0u8; 32]);
+        if !action::valid_action_context(&action_ctx) {
+            return Err(Error::ComponentFailure);
+        }
         let keys = sk.keys()?;
         let commitment = *keys.public_key_commitment().as_bytes();
         let message = ShrincsVerifier::new().stateless_action_message_hash(commitment, &action_ctx);
@@ -392,6 +395,9 @@ impl PqStatefulScheme for ShrincsScheme {
             [0u8; 32],
             [0u8; 32],
         );
+        if !action::valid_action_context(&action_ctx) {
+            return Err(Error::ComponentFailure);
+        }
         let keys = sk.keys()?;
         let commitment = *keys.public_key_commitment().as_bytes();
         let message = ShrincsVerifier::new().stateless_action_message_hash(commitment, &action_ctx);

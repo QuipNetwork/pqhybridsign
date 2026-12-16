@@ -714,7 +714,7 @@ impl<S: StatefulSuite> SecretKey<S> {
         &self,
         msg: &[u8],
         ctx: &[u8],
-    ) -> core::result::Result<Vec<u8>, StatefulSignError> {
+    ) -> core::result::Result<Zeroizing<Vec<u8>>, StatefulSignError> {
         let public = self
             .validated_public_key()
             .map_err(|_| StatefulSignError::SigningFailed)?;
@@ -841,13 +841,14 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
             return Err(StatefulSignError::SigningFailed);
         }
 
-        // The spend goes here, after validation and before the component
-        // signer runs. Validation first, because a unit of this budget never
-        // comes back while the stateless material survives, so an input the
-        // component was always going to reject must not cost one. The
-        // component signer second, because a stateless signature released
-        // before its spend is durable is a signature a restart can reissue --
-        // the same reason `sign_stateful` commits its leaf before it builds.
+        // Compute the classical half before charging the permanent FORS-C
+        // stateless budget so a classical signing error never wastes a unit.
+        let classical_sig = classical_sign(sk, &m_prime, ctx)?;
+
+        // The spend goes here, after validation and before the stateless PQ
+        // component signer runs. A stateless signature released before its
+        // spend is durable could be reissued after a crash, so the charge
+        // still precedes `Pq::sign_stateless`.
         let material = <S::Pq as PqStatefulScheme>::stateless_key_material(&sk.pq_verify_key)
             .map_err(|_| StatefulSignError::SigningFailed)?;
         spend_stateless_budget(
@@ -866,7 +867,6 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
             .map_err(|_| StatefulSignError::GrindAbort)?;
         sig_out.truncate(written);
 
-        let classical_sig = classical_sign(sk, &m_prime, ctx)?;
         encode_signature::<S>(
             &classical_sig,
             PathBody::Stateless {
@@ -970,15 +970,18 @@ fn decode_for_verify<'a, S: StatefulSuite>(
 }
 
 /// `M'` over `msg` and `ctx`, committing to the complete verify-form `pk`.
-fn transcript<S: StatefulSuite>(pk: &PublicKey<S>, msg: &[u8], ctx: &[u8]) -> Result<Vec<u8>> {
+/// Returned in `Zeroizing` so heap transcript copies are wiped on drop.
+fn transcript<S: StatefulSuite>(
+    pk: &PublicKey<S>,
+    msg: &[u8],
+    ctx: &[u8],
+) -> Result<Zeroizing<Vec<u8>>> {
     // Framing calls no trait method, so a test can observe it only here.
     #[cfg(test)]
     tests::bump(&tests::TRANSCRIPT_CALLS);
-    // The stateless path signs its classical half after the budget is spent,
-    // so a frame the classical component cannot take must be refused here.
     m_prime_len_for::<S::Classical>(S::LABEL, ctx, msg.len())?;
     let commitment = public_key_commitment(S::LABEL, pk.as_ref());
-    m_prime(S::LABEL, &commitment, ctx, msg)
+    m_prime(S::LABEL, &commitment, ctx, msg).map(Zeroizing::new)
 }
 
 /// Build `M'` over `msg` and `ctx`, run the component precheck, then verify

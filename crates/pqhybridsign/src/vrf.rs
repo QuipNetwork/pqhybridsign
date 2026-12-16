@@ -736,7 +736,9 @@ where
             slots.pre_output,
             slots.delta,
             slots.binding,
-            |message, binding| <S::Pq as PqScheme>::sign_deterministic(sk_pq, message, &[], binding),
+            |message, binding| {
+                <S::Pq as PqScheme>::sign_deterministic(sk_pq, message, &[], binding)
+            },
         )
     })
 }
@@ -1185,6 +1187,9 @@ mod stateless {
             classical,
         );
         let message = binding_message(VRF_DOMAIN, input, pre_output);
+        if !<S::Pq as PqStatefulScheme>::precheck(&message) {
+            return false;
+        }
         let binding_ok =
             <S::Pq as PqStatefulScheme>::verify_stateless(&pk[c_pk..], &message, binding);
         bool::from(classical_ok & binding_ok)

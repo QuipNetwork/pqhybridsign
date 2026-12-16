@@ -298,7 +298,8 @@ pub fn sign_rotation_classical_half<S: StatefulSuite>(
     sig_out: &mut [u8],
 ) -> Result<usize> {
     let public = sk.validated_public_key()?;
-    let m_prime_rotation = m_prime_rotation::<S>(public.as_ref(), payload, ctx)?;
+    let m_prime_rotation =
+        zeroize::Zeroizing::new(m_prime_rotation::<S>(public.as_ref(), payload, ctx)?);
     write_classical_half::<S>(sk, ctx, &m_prime_rotation, sig_out)
 }
 
@@ -432,7 +433,8 @@ where
         {
             return Err(Error::ComponentFailure);
         }
-        let m_prime_rotation = m_prime_rotation::<S>(public.as_ref(), payload, ctx)?;
+        let m_prime_rotation =
+            zeroize::Zeroizing::new(m_prime_rotation::<S>(public.as_ref(), payload, ctx)?);
 
         // Everything that can fail without costing a unit of budget has now
         // run. `sign_rotation_after_charge` will not call the closure below
@@ -542,7 +544,8 @@ where
         return None;
     }
 
-    let m_prime_rotation = m_prime_rotation::<S>(current_pk.as_ref(), payload, ctx).ok()?;
+    let m_prime_rotation =
+        zeroize::Zeroizing::new(m_prime_rotation::<S>(current_pk.as_ref(), payload, ctx).ok()?);
     let (classical_sig, stateless_sig) = sig.split_at(encoding_path::CLASSICAL_SIG_LEN);
 
     // `S::ROTATE_LABEL`, matching `write_classical_half`: the classical
