@@ -32,9 +32,9 @@ pub struct Sr25519;
 const NONCE_SEED_DOMAIN: &[u8] = b"pqhybridsign/nonce-seed/sr25519/v1\0";
 
 /// Domain separator for wrapper-level hedged signing seed derivation.
-/// Mixes the secret key, caller randomness, and message via `SecretSha512`
-/// before seeding the ChaCha20 RNG handed to schnorrkel, so a stuck or
-/// rolled-back caller RNG never feeds raw predictable bytes directly.
+/// Mixes the secret key, caller randomness, signing label, and message via
+/// `SecretSha512` before seeding the ChaCha20 RNG handed to schnorrkel, so a
+/// stuck or rolled-back caller RNG never feeds raw predictable bytes directly.
 const HEDGED_SEED_DOMAIN: &[u8] = b"pqhybridsign/hedged-seed/sr25519/v1\0";
 
 impl ClassicalScheme for Sr25519 {
@@ -87,7 +87,7 @@ impl ClassicalScheme for Sr25519 {
         let mut rnd = Zeroizing::new([0u8; 32]);
         rng.try_fill_bytes(&mut *rnd)
             .map_err(|_| Error::EntropyFailure)?;
-        let seed = nonce_seed_in(HEDGED_SEED_DOMAIN, sk, &*rnd, msg);
+        let seed = hedged_seed_in(HEDGED_SEED_DOMAIN, sk, &rnd, label, msg);
         sign_with_rng(sk, msg, label, &mut SeededRng::new(*seed), sig_out)
     }
 
@@ -154,8 +154,45 @@ fn check_len(buf: &[u8], want: usize) -> Result<()> {
 /// 4 bytes on a 32-bit target and 8 on a 64-bit one, and a nonce seed
 /// that depended on the pointer width of the machine that computed it
 /// would not survive being written down.
+///
+/// The 3-field `(sk, nonce, msg)` layout is frozen by published deterministic
+/// KAT vectors (`the_nonce_seed_layout_is_pinned` and `tests/vectors/h*.json`).
+/// At the composite layer `M'` already commits `S::LABEL`, and at the component
+/// layer Schnorrkel's `signing_context(label)` binds `label` into the Merlin
+/// witness transcript.
 fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> Zeroizing<[u8; 32]> {
     nonce_seed_in(NONCE_SEED_DOMAIN, sk, nonce, msg)
+}
+
+/// Wrapper-level 4-field hedged seed derivation shared by signing
+/// (`HEDGED_SEED_DOMAIN`) and VRF evaluation (`VRF_HEDGED_SEED_DOMAIN`):
+/// `SHA-512(domain || u64_be(len(sk)) || sk || u64_be(len(rnd)) || rnd
+/// || u64_be(len(label)) || label || u64_be(len(msg)) || msg)[..32]`.
+///
+/// Binding `label` into the outer `SeededRng` seed gives defense-in-depth
+/// separation across labels even for direct callers of [`ClassicalScheme::sign`].
+fn hedged_seed_in(
+    domain: &[u8],
+    sk: &[u8],
+    rnd: &[u8; 32],
+    label: &[u8],
+    msg: &[u8],
+) -> Zeroizing<[u8; 32]> {
+    let mut hasher = SecretSha512::new();
+    hasher.update(domain);
+    hasher.update(&(sk.len() as u64).to_be_bytes());
+    hasher.update(sk);
+    hasher.update(&(rnd.len() as u64).to_be_bytes());
+    hasher.update(rnd);
+    hasher.update(&(label.len() as u64).to_be_bytes());
+    hasher.update(label);
+    hasher.update(&(msg.len() as u64).to_be_bytes());
+    hasher.update(msg);
+    let mut digest = Zeroizing::new([0u8; 64]);
+    hasher.finalize_into(&mut digest);
+    let mut seed = Zeroizing::new([0u8; 32]);
+    seed.copy_from_slice(&digest[..32]);
+    seed
 }
 
 /// [`nonce_seed`] with the domain separator as a parameter, so the VRF path
@@ -219,7 +256,8 @@ fn sign_with_rng(
 #[cfg(feature = "vrf")]
 mod vrf_impl {
     use super::{
-        check_len, nonce_seed_in, parse_public_key, SeededRng, Sr25519, {Error, Result},
+        check_len, hedged_seed_in, nonce_seed_in, parse_public_key, SeededRng, Sr25519,
+        {Error, Result},
     };
     use crate::component::{check_transcript_len, ClassicalScheme};
     use crate::vrf::{ClassicalVrf, PRE_OUTPUT_LEN};
@@ -250,21 +288,7 @@ mod vrf_impl {
         label: &[u8],
         input: &[u8],
     ) -> Zeroizing<[u8; 32]> {
-        let mut hasher = crate::secret_sha512::SecretSha512::new();
-        hasher.update(VRF_HEDGED_SEED_DOMAIN);
-        hasher.update(&(sk.len() as u64).to_be_bytes());
-        hasher.update(sk);
-        hasher.update(&(rnd.len() as u64).to_be_bytes());
-        hasher.update(rnd);
-        hasher.update(&(label.len() as u64).to_be_bytes());
-        hasher.update(label);
-        hasher.update(&(input.len() as u64).to_be_bytes());
-        hasher.update(input);
-        let mut digest = Zeroizing::new([0u8; 64]);
-        hasher.finalize_into(&mut digest);
-        let mut seed = Zeroizing::new([0u8; 32]);
-        seed.copy_from_slice(&digest[..32]);
-        seed
+        hedged_seed_in(VRF_HEDGED_SEED_DOMAIN, sk, rnd, label, input)
     }
 
     /// The extra-transcript label schnorrkel's own `vrf_sign` and `vrf_verify`
@@ -398,13 +422,12 @@ mod vrf_impl {
         check_len(pre_output_out, PRE_OUTPUT_LEN)?;
         check_len(proof_out, Sr25519::PROOF_LEN)?;
 
-        // `to_keypair` consumes the `SecretKey`, and `Keypair` is the one
-        // schnorrkel type with a `Drop` that wipes, so the expanded secret
-        // leaves no unwiped copy behind. `Zeroizing` still guards the
-        // pre-expansion value for the window before the move.
-        let secret =
-            Zeroizing::new(SecretKey::from_bytes(sk).map_err(|_| Error::ComponentFailure)?);
-        let keypair = (*secret).clone().to_keypair();
+        // `to_keypair` consumes the `SecretKey` directly without an extra
+        // clone, and `Keypair` implements `Drop` to wipe the secret key when
+        // it leaves scope.
+        let keypair = SecretKey::from_bytes(sk)
+            .map_err(|_| Error::ComponentFailure)?
+            .to_keypair();
         let ctx = signing_context(label);
         let inout = keypair.vrf_create_hash(ctx.bytes(input));
 
@@ -560,6 +583,13 @@ mod tests {
         assert_ne!(
             s1, s_det,
             "hedged domain must stay distinct from deterministic domain"
+        );
+        // Binding `label` in the outer hedged seed separates distinct labels
+        // even when caller RNG output and message are identical.
+        assert_ne!(
+            hedged_seed_in(HEDGED_SEED_DOMAIN, &sk, &[0u8; 32], SR_ML44, b"msg-a"),
+            hedged_seed_in(HEDGED_SEED_DOMAIN, &sk, &[0u8; 32], ED_ML44, b"msg-a"),
+            "hedged signing seed must bind label"
         );
     }
 
