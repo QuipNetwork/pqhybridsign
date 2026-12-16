@@ -56,13 +56,14 @@
 //! # Randomness does not move the output
 //!
 //! [`sign`] takes an RNG and [`sign_deterministic`] does not, and both reach
-//! the same pre-output. The randomness reaches only the Schnorr nonce inside
-//! the classical proof, and on the ed25519 component not even that: RFC 9381
-//! derives the nonce from the secret key and the input, so the whole ed25519
-//! proof is already reproducible and [`sign`] ignores its RNG there, exactly
-//! as [`ClassicalScheme::sign`] does for an ordinary ed25519 signature. A
-//! prover who re-runs [`sign`] a million times gets at most a million distinct
-//! proofs that all carry one pre-output and therefore one output.
+//! the same pre-output. On [`sign`] and [`sign_delta`], `rng` hedges both the
+//! classical proof (for sr25519; the ed25519 ECVRF is deterministic per
+//! RFC 9381) and the post-quantum binding signature, defending embedded and
+//! hardware targets against differential fault analysis on ML-DSA-44 and
+//! FN-DSA-512. [`sign_deterministic`] and [`sign_delta_deterministic`] use
+//! deterministic signing for both halves so a proof is reproducible byte for
+//! byte. A prover who re-runs [`sign`] a million times gets at most a million
+//! distinct proofs that all carry one pre-output and therefore one output.
 //! `randomness_cannot_move_the_output` and
 //! `a_second_valid_binding_gives_the_same_output` hold both halves of that,
 //! for both components.
@@ -76,10 +77,10 @@
 //!
 //! | Suite | Entry points | Classical VRF | Binding |
 //! |---|---|---|---|
-//! | EdMl44 | [`sign`], [`verify`], [`make_bytes`] | ECVRF-EDWARDS25519-SHA512-TAI | ML-DSA-44, deterministic |
-//! | EdFn512 | [`sign_delta`], [`verify_delta`], [`make_bytes_delta`] | ECVRF-EDWARDS25519-SHA512-TAI | FN-DSA-512, deterministic |
-//! | SrMl44 | [`sign`], [`verify`], [`make_bytes`] | schnorrkel, Ristretto | ML-DSA-44, deterministic |
-//! | SrFn512 | [`sign_delta`], [`verify_delta`], [`make_bytes_delta`] | schnorrkel, Ristretto | FN-DSA-512, deterministic |
+//! | EdMl44 | [`sign`], [`verify`], [`make_bytes`] | ECVRF-EDWARDS25519-SHA512-TAI | ML-DSA-44 (hedged in [`sign`], deterministic in [`sign_deterministic`]) |
+//! | EdFn512 | [`sign_delta`], [`verify_delta`], [`make_bytes_delta`] | ECVRF-EDWARDS25519-SHA512-TAI | FN-DSA-512 (hedged in [`sign_delta`], deterministic in [`sign_delta_deterministic`]) |
+//! | SrMl44 | [`sign`], [`verify`], [`make_bytes`] | schnorrkel, Ristretto | ML-DSA-44 (hedged in [`sign`], deterministic in [`sign_deterministic`]) |
+//! | SrFn512 | [`sign_delta`], [`verify_delta`], [`make_bytes_delta`] | schnorrkel, Ristretto | FN-DSA-512 (hedged in [`sign_delta`], deterministic in [`sign_delta_deterministic`]) |
 //! | EdSh | [`sign_stateless`], [`verify_stateless`], [`make_bytes_stateless`] | ECVRF-EDWARDS25519-SHA512-TAI | SHRINCS, stateless path |
 //! | SrSh | [`sign_stateless`], [`verify_stateless`], [`make_bytes_stateless`] | schnorrkel, Ristretto | SHRINCS, stateless path |
 //!
@@ -461,7 +462,8 @@ where
     header_len::<S::Classical>() + <S::Pq as PqScheme>::SIGNATURE_LEN
 }
 
-/// Evaluate the hybrid VRF, drawing the classical proof's nonce from `rng`.
+/// Evaluate the hybrid VRF with hedged classical and post-quantum signing,
+/// drawing randomness from `rng`.
 ///
 /// Returns the number of bytes written into `proof_out`, which is
 /// [`proof_len`] for this suite. A larger buffer is accepted and only that
@@ -506,17 +508,18 @@ where
             classical,
         )?;
         let message = binding_message(VRF_DOMAIN, input, pre_output);
-        // The binding is signed deterministically so a re-evaluation reproduces
-        // the whole proof byte for byte. This is not what makes the construction
-        // non-grindable; the exclusion of `binding` from `make_bytes` is. The
-        // nonce is empty because the deterministic seed each component derives is
-        // already keyed to its own secret key and to this message.
-        <S::Pq as PqScheme>::sign_deterministic(sk_pq, &message, &[], binding)?;
+        // Hedge the post-quantum binding with the caller's RNG to defend
+        // against differential fault analysis. VRF uniqueness does not depend
+        // on binding determinism; `make_bytes` derives output strictly from
+        // `pre_output`. Callers that need byte-for-byte reproducible proofs
+        // use `sign_deterministic`.
+        <S::Pq as PqScheme>::sign(sk_pq, &message, rng, binding)?;
         Ok(header_len::<S::Classical>() + binding_len)
     })
 }
 
-/// Evaluate the hybrid VRF with a reproducible classical proof.
+/// Evaluate the hybrid VRF with a reproducible proof (deterministic classical
+/// proof and deterministic post-quantum binding).
 ///
 /// # Errors
 ///
@@ -687,12 +690,19 @@ where
             slots.pre_output,
             slots.classical,
         )?;
-        delta_bind::<S>(sk_pq, input, slots.pre_output, slots.delta, slots.binding)
+        delta_bind::<S>(
+            input,
+            slots.pre_output,
+            slots.delta,
+            slots.binding,
+            |message, binding| <S::Pq as PqScheme>::sign(sk_pq, message, rng, binding),
+        )
     })
 }
 
 /// Evaluate the hybrid VRF under a delta-length suite with a reproducible
-/// classical proof.
+/// proof (deterministic classical proof and deterministic post-quantum
+/// binding).
 ///
 /// # Errors
 ///
@@ -721,7 +731,13 @@ where
             slots.pre_output,
             slots.classical,
         )?;
-        delta_bind::<S>(sk_pq, input, slots.pre_output, slots.delta, slots.binding)
+        delta_bind::<S>(
+            input,
+            slots.pre_output,
+            slots.delta,
+            slots.binding,
+            |message, binding| <S::Pq as PqScheme>::sign_deterministic(sk_pq, message, &[], binding),
+        )
     })
 }
 
@@ -758,21 +774,20 @@ where
     })
 }
 
-/// Sign the binding and fill the `DeltaLen` field. Shared tail of the two
-/// delta-length evaluation entry points, which differ only in how the
-/// classical proof was produced.
+/// Sign the binding with `sign_binding` and fill the `DeltaLen` field.
+/// Shared tail of [`sign_delta`] (hedged) and [`sign_delta_deterministic`].
 fn delta_bind<S: DeltaSuite>(
-    sk_pq: &[u8],
     input: &[u8],
     pre_output: &[u8],
     delta_slot: &mut [u8],
     binding: &mut [u8],
+    sign_binding: impl FnOnce(&[u8], &mut [u8]) -> Result<()>,
 ) -> Result<usize>
 where
     S::Classical: ClassicalVrf,
 {
     let message = binding_message(VRF_DOMAIN, input, pre_output);
-    <S::Pq as PqScheme>::sign_deterministic(sk_pq, &message, &[], binding)?;
+    sign_binding(&message, binding)?;
     delta_slot[0] = encoding_delta::encode_delta_byte(binding.len(), S::MIN_PQ_SIG_LEN)?;
     Ok(header_len::<S::Classical>() + encoding_delta::DELTA_LEN + binding.len())
 }
@@ -1990,9 +2005,10 @@ mod tests {
     }
 
     /// The uniqueness property from the prover's side, for EdMl44. The ed25519
-    /// ECVRF has no witness to hedge at all -- RFC 9381 derives its nonce
-    /// from the secret key and the input -- so unlike SrMl44 the *whole* proof
-    /// has to repeat, not merely the pre-output.
+    /// ECVRF has no witness to hedge -- RFC 9381 derives its nonce from the
+    /// secret key and the input -- so the classical header repeats, while the
+    /// hedged ML-DSA-44 binding varies across calls and the derived VRF output
+    /// stays identical.
     #[test]
     fn randomness_cannot_move_the_output_on_ed25519() {
         let (sk, pk) = ed_ml44_keypair(21);
@@ -2004,10 +2020,88 @@ mod tests {
         assert!(verify::<EdMl44>(&pk, INPUT, &first));
         assert!(verify::<EdMl44>(&pk, INPUT, &second));
         assert_eq!(
-            first, second,
-            "the ed25519 ECVRF reads no randomness, so two hedged runs coincide"
+            first[..ED_HEADER],
+            second[..ED_HEADER],
+            "the ed25519 ECVRF header is deterministic per RFC 9381"
+        );
+        assert_ne!(
+            first[ED_HEADER..],
+            second[ED_HEADER..],
+            "hedged vrf::sign must produce a hedged ML-DSA-44 binding"
         );
         assert_eq!(ed_ml44_output(&pk, &first), ed_ml44_output(&pk, &second));
+
+        // Deterministic evaluation still reproduces the whole proof byte for byte.
+        let mut det_a = [0u8; ED_ML44_PROOF_LEN];
+        let mut det_b = [0u8; ED_ML44_PROOF_LEN];
+        sign_deterministic::<EdMl44>(&fixed_key::<EdMl44>(&sk), INPUT, &mut det_a).expect("det a");
+        sign_deterministic::<EdMl44>(&fixed_key::<EdMl44>(&sk), INPUT, &mut det_b).expect("det b");
+        assert_eq!(det_a, det_b);
+    }
+
+    /// Hedged `sign` and `sign_delta` must hedge the post-quantum binding as
+    /// well as the classical proof, while leaving the derived VRF output
+    /// unchanged.
+    #[test]
+    fn hedged_vrf_sign_hedges_the_pq_binding_for_sr_ml44_and_delta_suites() {
+        // SrMl44
+        let (sk, pk) = sr_ml44_keypair(29);
+        let mut a = [0u8; SR_ML44_PROOF_LEN];
+        let mut b = [0u8; SR_ML44_PROOF_LEN];
+        sign::<SrMl44>(&fixed_key::<SrMl44>(&sk), INPUT, &mut OsRng, &mut a).expect("sr_ml44 a");
+        sign::<SrMl44>(&fixed_key::<SrMl44>(&sk), INPUT, &mut OsRng, &mut b).expect("sr_ml44 b");
+        assert!(verify::<SrMl44>(&pk, INPUT, &a));
+        assert!(verify::<SrMl44>(&pk, INPUT, &b));
+        assert_eq!(a[..PRE_OUTPUT_LEN], b[..PRE_OUTPUT_LEN]);
+        assert_ne!(
+            a[SR_HEADER..],
+            b[SR_HEADER..],
+            "hedged SrMl44 VRF must hedge the ML-DSA-44 binding"
+        );
+
+        // EdFn512
+        let mut sk = [0u8; <EdFn512 as DeltaSuite>::SECRET_KEY_LEN];
+        let mut pk = [0u8; <EdFn512 as DeltaSuite>::PUBLIC_KEY_LEN];
+        composite_delta::keypair_from_seed::<EdFn512>(&[30u8; 32], &mut sk, &mut pk)
+            .expect("keygen");
+        let mut da =
+            [0u8; ED_HEADER + 1 + <<EdFn512 as DeltaSuite>::Pq as PqScheme>::SIGNATURE_LEN];
+        let mut db =
+            [0u8; ED_HEADER + 1 + <<EdFn512 as DeltaSuite>::Pq as PqScheme>::SIGNATURE_LEN];
+        let na = sign_delta::<EdFn512>(&delta_key::<EdFn512>(&sk), INPUT, &mut OsRng, &mut da)
+            .expect("ed_fn512 a");
+        let nb = sign_delta::<EdFn512>(&delta_key::<EdFn512>(&sk), INPUT, &mut OsRng, &mut db)
+            .expect("ed_fn512 b");
+        assert!(verify_delta::<EdFn512>(&pk, INPUT, &da[..na]));
+        assert!(verify_delta::<EdFn512>(&pk, INPUT, &db[..nb]));
+        assert_eq!(da[..ED_HEADER], db[..ED_HEADER]);
+        assert_ne!(
+            da[ED_HEADER + 1..na],
+            db[ED_HEADER + 1..nb],
+            "hedged EdFn512 VRF must hedge the FN-DSA-512 binding"
+        );
+
+        // SrFn512
+        let mut sk = [0u8; <SrFn512 as DeltaSuite>::SECRET_KEY_LEN];
+        let mut pk = [0u8; <SrFn512 as DeltaSuite>::PUBLIC_KEY_LEN];
+        composite_delta::keypair_from_seed::<SrFn512>(&[31u8; 32], &mut sk, &mut pk)
+            .expect("keygen");
+        let mut sa =
+            [0u8; SR_HEADER + 1 + <<SrFn512 as DeltaSuite>::Pq as PqScheme>::SIGNATURE_LEN];
+        let mut sb =
+            [0u8; SR_HEADER + 1 + <<SrFn512 as DeltaSuite>::Pq as PqScheme>::SIGNATURE_LEN];
+        let na = sign_delta::<SrFn512>(&delta_key::<SrFn512>(&sk), INPUT, &mut OsRng, &mut sa)
+            .expect("sr_fn512 a");
+        let nb = sign_delta::<SrFn512>(&delta_key::<SrFn512>(&sk), INPUT, &mut OsRng, &mut sb)
+            .expect("sr_fn512 b");
+        assert!(verify_delta::<SrFn512>(&pk, INPUT, &sa[..na]));
+        assert!(verify_delta::<SrFn512>(&pk, INPUT, &sb[..nb]));
+        assert_eq!(sa[..PRE_OUTPUT_LEN], sb[..PRE_OUTPUT_LEN]);
+        assert_ne!(
+            sa[SR_HEADER + 1..na],
+            sb[SR_HEADER + 1..nb],
+            "hedged SrFn512 VRF must hedge the FN-DSA-512 binding"
+        );
     }
 
     /// The uniqueness property from the attacker's side, for EdMl44. The grind is

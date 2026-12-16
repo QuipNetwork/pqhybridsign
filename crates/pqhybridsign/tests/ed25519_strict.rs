@@ -16,11 +16,27 @@
         unreachable_pub
     )
 )]
+//! Strict RFC 8032 ed25519 verification tests, checked independently of
+//! `ed25519-zebra`.
+//!
+//! This crate's ed25519 component both signs and verifies per strict
+//! RFC 8032:
+//!
+//! * `mod own_outputs`: this crate's own signing procedure produces canonical,
+//!   non-small-order points and satisfies the cofactorless verification
+//!   equation `[s]B = R + [k]A`.
+//! * Negative verification tests: `Ed25519::verify`, `Ed25519::public_key_is_valid`,
+//!   and `composite::verify` must reject small-order public keys and commitments,
+//!   non-canonical `A`/`R` encodings (`y >= p` or `x = 0` with sign bit set), and
+//!   mixed-order signatures that satisfy only the cofactored ZIP-215 equation.
 
 #[path = "support/mod.rs"]
 mod support;
 
+use curve25519_dalek::constants::EIGHT_TORSION;
 use curve25519_dalek::edwards::CompressedEdwardsY;
+use curve25519_dalek::scalar::Scalar;
+use curve25519_dalek::traits::Identity;
 use pqhybridsign::classical::Ed25519;
 use pqhybridsign::EdMl44;
 use pqhybridsign::{
@@ -158,6 +174,8 @@ fn parse_vector(v: &NegativeVector) -> ([u8; 32], Vec<u8>, [u8; 64]) {
     (pk, msg, sig)
 }
 
+/// `Ed25519::verify` must reject every pinned ZIP-215-only vector (small-order
+/// public key / commitment that satisfies only the cofactored equation).
 #[test]
 fn pinned_weak_key_vectors_are_rejected() {
     let vectors: Vec<NegativeVector> =
@@ -214,13 +232,42 @@ fn malformed_keys_and_signatures_are_rejected() {
     }
 }
 
+/// `Ed25519::verify` and `Ed25519::public_key_is_valid` must reject every
+/// small-order public key (all 8 torsion elements) and non-canonical `A` and
+/// `R` encodings (RFC 8032 section 5.1.3).
 #[test]
-fn other_zip215_key_encodings_remain_admissible() {
-    use curve25519_dalek::constants::{ED25519_BASEPOINT_POINT, EIGHT_TORSION};
-    let mixed = ED25519_BASEPOINT_POINT + EIGHT_TORSION[1];
-    assert!(!mixed.is_torsion_free());
-    assert!(Ed25519::public_key_is_valid(&mixed.compress().to_bytes()));
-    let mut checked = 0;
+fn non_canonical_public_key_and_commitment_encodings_are_rejected() {
+    for torsion in EIGHT_TORSION {
+        let pk = torsion.compress().to_bytes();
+        let mut sig = [0u8; 64];
+        sig[..32].copy_from_slice(CompressedEdwardsY::identity().as_bytes());
+        assert!(!Ed25519::public_key_is_valid(&pk));
+        assert!(
+            !bool::from(Ed25519::verify(&pk, b"torsion", LABEL, &sig)),
+            "small-order public key must be rejected"
+        );
+    }
+
+    // Non-canonical y = p + 1 = 2^255 - 18 reduces to y = 1 (identity) in ZIP-215.
+    let mut non_canonical_identity = [0xffu8; 32];
+    non_canonical_identity[0] = 0xee;
+    non_canonical_identity[31] = 0x7f;
+
+    let mut sig = [0u8; 64];
+    sig[..32].copy_from_slice(&non_canonical_identity);
+    assert!(!Ed25519::public_key_is_valid(&non_canonical_identity));
+    assert!(
+        !bool::from(Ed25519::verify(
+            &non_canonical_identity,
+            b"non-canonical",
+            LABEL,
+            &sig
+        )),
+        "non-canonical y >= p encoding must be rejected"
+    );
+
+    // Non-canonical aliases of non-small-order keys (y >= p) must also fail strict admission.
+    let mut checked_non_canonical_alias = 0;
     for y in 2..19 {
         let mut canonical = [0u8; 32];
         canonical[0] = y;
@@ -231,55 +278,93 @@ fn other_zip215_key_encodings_remain_admissible() {
             continue;
         }
         for sign in [0, 0x80] {
-            canonical[31] = sign;
             let mut alias = [0xff; 32];
             alias[0] = 0xed + y;
             alias[31] = 0x7f | sign;
-            assert_eq!(
-                CompressedEdwardsY(alias).decompress(),
-                CompressedEdwardsY(canonical).decompress()
-            );
-            assert!(Ed25519::public_key_is_valid(&alias));
-            checked += 1;
+            assert!(!Ed25519::public_key_is_valid(&alias));
+            checked_non_canonical_alias += 1;
         }
     }
-    assert!(checked > 0);
+    assert!(checked_non_canonical_alias > 0);
+
+    // Non-canonical sign bit for x = 0, y = -1 (order-2 point).
+    let mut x_zero_neg_sign = [0xffu8; 32];
+    x_zero_neg_sign[0] = 0xec;
+    assert!(!Ed25519::public_key_is_valid(&x_zero_neg_sign));
+    assert!(
+        !bool::from(Ed25519::verify(&x_zero_neg_sign, b"msg", LABEL, &sig)),
+        "non-canonical x=0 with sign bit set must be rejected"
+    );
+
+    // Non-canonical R (y >= p) with a valid prime-order public key and s = 0.
+    let (_, valid_pk) = keypair(9);
+    assert!(
+        !bool::from(Ed25519::verify(&valid_pk, b"msg", LABEL, &sig)),
+        "non-canonical R encoding must be rejected"
+    );
 }
 
+/// `Ed25519::verify` must reject a signature that satisfies the cofactored
+/// equation `[8][s]B == [8]R + [8][k]A` with a non-small-order mixed-order `A`
+/// and non-small-order `R`, where the cofactorless equation `[s]B == R + [k]A`
+/// fails.
 #[test]
-fn cofactored_verification_and_small_order_r_remain_supported() {
-    use curve25519_dalek::constants::{ED25519_BASEPOINT_POINT, EIGHT_TORSION};
-    use curve25519_dalek::scalar::Scalar;
+fn cofactored_only_mixed_order_signature_is_rejected() {
     use sha2::{Digest, Sha512};
-    let msg = b"admission restricts the public key, not R";
-    for point in [
-        ED25519_BASEPOINT_POINT,
-        ED25519_BASEPOINT_POINT + EIGHT_TORSION[1],
-    ] {
-        let pk = point.compress().to_bytes();
-        // Keep non-canonical R encodings and the scalar bound pinned too.
-        for r in weak_public_keys() {
-            // Secret 1 and nonce 0 give s = k. R and any torsion in A vanish
-            // under the cofactor.
+
+    let (sk, pk) = keypair(42);
+    let a_prime = CompressedEdwardsY(pk).decompress().expect("valid pk");
+    let torsion = EIGHT_TORSION[1];
+    assert!(torsion.is_small_order());
+    let a_mixed = a_prime + torsion;
+    assert!(!a_mixed.is_small_order());
+    let a_mixed_bytes = a_mixed.compress().to_bytes();
+
+    let h_sk = Sha512::digest(&sk[..32]);
+    let mut scalar_bytes = [0u8; 32];
+    scalar_bytes.copy_from_slice(&h_sk[..32]);
+    let a_scalar =
+        Scalar::from_bytes_mod_order(curve25519_dalek::scalar::clamp_integer(scalar_bytes));
+
+    let r = Scalar::from(12345u64);
+    let r_point = curve25519_dalek::constants::ED25519_BASEPOINT_POINT * r;
+    assert!(!r_point.is_small_order());
+    let r_bytes = r_point.compress().to_bytes();
+
+    let mut tested = false;
+    for counter in 0u8..=255 {
+        let msg = [b'm', counter];
+        let mut h = Sha512::new();
+        h.update(r_bytes);
+        h.update(a_mixed_bytes);
+        h.update(msg);
+        let k = Scalar::from_hash(h);
+        if (torsion * k) != curve25519_dalek::edwards::EdwardsPoint::identity() {
+            let s = r + k * a_scalar;
             let mut sig = [0u8; 64];
-            sig[..32].copy_from_slice(&r);
-            let challenge = Scalar::from_hash(
-                Sha512::new()
-                    .chain_update(&sig[..32])
-                    .chain_update(pk)
-                    .chain_update(msg),
+            sig[..32].copy_from_slice(&r_bytes);
+            sig[32..].copy_from_slice(s.as_bytes());
+
+            let outcome = strict::check(&a_mixed_bytes, &msg, &sig);
+            assert!(outcome.canonical, "A_mixed and R must be canonical");
+            assert!(!outcome.small_order, "neither A_mixed nor R is small-order");
+            assert!(
+                outcome.cofactored_holds,
+                "cofactored ZIP-215 equation must hold for this test vector"
             );
-            sig[32..].copy_from_slice(&challenge.to_bytes());
-            assert!(ed25519_zebra::VerificationKey::try_from(pk)
-                .unwrap()
-                .verify(&sig.into(), msg)
-                .is_ok());
-            assert!(bool::from(Ed25519::verify(&pk, msg, LABEL, &sig)));
-            assert!(!bool::from(Ed25519::verify(&pk, b"changed", LABEL, &sig)));
-            sig[32..].fill(0xff);
-            assert!(!bool::from(Ed25519::verify(&pk, msg, LABEL, &sig)));
+            assert!(
+                !outcome.cofactorless_holds,
+                "cofactorless RFC 8032 equation must fail for this test vector"
+            );
+            assert!(
+                !bool::from(Ed25519::verify(&a_mixed_bytes, &msg, LABEL, &sig)),
+                "Ed25519::verify must reject cofactored-only mixed-order signature"
+            );
+            tested = true;
+            break;
         }
     }
+    assert!(tested, "must find a message with k * torsion != identity");
 }
 
 /// The composite verifiers reach the classical key check. The primitive
@@ -303,9 +388,6 @@ fn composite_verifiers_reject_a_weak_classical_key_even_with_valid_pq_signatures
     sig[..64].fill(0);
     sig[0] = 1;
     pk[..32].copy_from_slice(&weak[1]);
-    // Control: `M'` commits to the whole key, so the PQ half is re-signed for
-    // the weak key and verifies on its own. Only the classical key check can
-    // reject the composite.
     let commitment = pqhybridsign::message::public_key_commitment(EdMl44::LABEL, &pk);
     let m = pqhybridsign::message::m_prime(EdMl44::LABEL, &commitment, b"ctx", b"message").unwrap();
     <<EdMl44 as Suite>::Pq as PqScheme>::sign_deterministic(&sk[64..], &m, b"", &mut sig[64..])
@@ -334,8 +416,6 @@ fn composite_verifiers_reject_a_weak_classical_key_even_with_valid_pq_signatures
         &pk, b"changed", b"ctx", &sig
     ));
     pk[..32].copy_from_slice(&weak[weak.len() - 1]);
-    // Control: the PQ half is re-signed for the weak key and verifies on its
-    // own.
     let commitment = pqhybridsign::message::public_key_commitment(EdFn512::LABEL, &pk);
     let m =
         pqhybridsign::message::m_prime(EdFn512::LABEL, &commitment, b"ctx", b"message").unwrap();

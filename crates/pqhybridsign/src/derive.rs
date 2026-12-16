@@ -176,12 +176,12 @@ pub fn derive_hard_junction(
 ) -> Result<Zeroizing<[u8; 32]>> {
     let hk = keyed(parent_root);
 
-    let mut info = [0u8; JUNCTION_INFO_LEN];
+    let mut info = Zeroizing::new([0u8; JUNCTION_INFO_LEN]);
     info[..JUNCTION_INFO_PREFIX.len()].copy_from_slice(JUNCTION_INFO_PREFIX);
     info[JUNCTION_INFO_PREFIX.len()..].copy_from_slice(chain_code);
 
     let mut child = Zeroizing::new([0u8; 32]);
-    hk.expand(&info, &mut child[..])
+    hk.expand(&*info, &mut child[..])
         .map_err(|_| Error::ComponentFailure)?;
     Ok(child)
 }

@@ -816,17 +816,10 @@ mod tests {
     #[test]
     fn the_output_does_not_move_with_the_nonce() {
         // The property the construction rests on: a prover cannot re-roll for a
-        // better value. Asserting only that the outputs match would also pass if
-        // nothing were ever hedged, so the sr25519 suites additionally assert
-        // that the proof bytes DID differ -- that is what makes the stable
-        // output meaningful rather than trivial.
-        //
-        // EdMl44/EdFn512 are ed25519: RFC 9381 derives the ECVRF nonce from the key and
-        // input, so their proofs are deterministic and must NOT be asserted to
-        // differ.
-        const HEDGED: [Suite; 2] = [Suite::SrMl44, Suite::SrFn512];
-        const DETERMINISTIC: [Suite; 2] = [Suite::EdMl44, Suite::EdFn512];
-
+        // better value. Every stateless suite hedges its post-quantum binding
+        // signature with the caller's RNG (and sr25519 suites also hedge their
+        // classical DLEQ proof), so asserting that the proof bytes DID differ
+        // makes the stable output check meaningful rather than trivial.
         for suite in STATELESS {
             let (sk, pk) = keypair(suite);
             let mut a = vec![0u8; vrf_proof_len(suite).unwrap()];
@@ -840,20 +833,11 @@ mod tests {
             vrf_make_bytes(suite, &pk, INPUT, &b[..nb], OUT_CTX, &mut out_b).unwrap();
             assert_eq!(out_a, out_b, "{suite:?} output moved with the nonce");
 
-            if HEDGED.contains(&suite) {
-                assert_ne!(
-                    a[..na],
-                    b[..nb],
-                    "{suite:?} hedges its nonce, so two proofs must differ"
-                );
-            }
-            if DETERMINISTIC.contains(&suite) {
-                assert_eq!(
-                    a[..na],
-                    b[..nb],
-                    "{suite:?} ignores the rng, so two proofs must be identical"
-                );
-            }
+            assert_ne!(
+                a[..na],
+                b[..nb],
+                "{suite:?} hedges its binding signature, so two proofs must differ"
+            );
         }
     }
 

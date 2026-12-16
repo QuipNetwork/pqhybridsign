@@ -141,30 +141,38 @@ fn a_failed_signature_leaves_a_zeroed_buffer() {
 
 #[test]
 fn hedged_vrf_generation_returns_an_entropy_failure() {
-    // One suite per proving path: SR-FN-512 has a delta-length proof and
-    // SR-ML-44 a fixed-length one, and each path calls the classical VRF
-    // itself.
-    for suite in [Suite::SrFn512, Suite::SrMl44] {
+    // Cover all four stateless suites: Sr* reads entropy for both classical
+    // and post-quantum halves (2 reads), while Ed* is deterministic per RFC
+    // 9381 on the classical half and reads entropy for the hedged post-quantum
+    // binding (1 read).
+    for (suite, reads_needed) in [
+        (Suite::SrFn512, 2),
+        (Suite::SrMl44, 2),
+        (Suite::EdFn512, 1),
+        (Suite::EdMl44, 1),
+    ] {
         let secret = secret_key(suite);
         let mut proof = vec![0; abi::vrf_proof_len(suite).unwrap()];
         // A proof from an earlier call, so the zero check below shows that
-        // the failed call cleared the buffer.
+        // each failed call cleared the buffer.
         abi::vrf_prove(
             suite,
             &secret,
             b"input",
-            &mut TestEntropy::new(1),
+            &mut TestEntropy::new(reads_needed),
             &mut proof,
         )
         .unwrap();
-        let mut rng = TestEntropy::new(0);
-        assert_eq!(
-            abi::vrf_prove(suite, &secret, b"input", &mut rng, &mut proof),
-            Err(AbiError::EntropyFailure),
-            "{suite:?}"
-        );
-        assert_eq!(rng.attempts, 1, "{suite:?}");
-        assert!(proof.iter().all(|byte| *byte == 0), "{suite:?}");
+        for allowed in 0..reads_needed {
+            let mut rng = TestEntropy::new(allowed);
+            assert_eq!(
+                abi::vrf_prove(suite, &secret, b"input", &mut rng, &mut proof),
+                Err(AbiError::EntropyFailure),
+                "{suite:?} with {allowed} allowed reads"
+            );
+            assert_eq!(rng.attempts, allowed + 1, "{suite:?}");
+            assert!(proof.iter().all(|byte| *byte == 0), "{suite:?}");
+        }
     }
 }
 

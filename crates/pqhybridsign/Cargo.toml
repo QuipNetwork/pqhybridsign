@@ -52,14 +52,18 @@ hmac = { version = "0.12", default-features = false, optional = true }
 # caller-supplied RNG to the proof instead of panicking on a `no_std` target
 # without `getrandom`. schnorrkel re-exports no path to it.
 merlin = { version = "3.0", default-features = false, optional = true }
-# Point decoding for Ed25519 key admission, the identity check for sr25519
-# key admission, and the curve arithmetic for the optional RFC 9381 ECVRF.
-# ed25519-zebra and schnorrkel already depend on the 4.1 line, so only one
-# copy is built.
+# Point decoding for strict RFC 8032 Ed25519 verification and key admission,
+# the identity check for sr25519 key admission, and the curve arithmetic for
+# the optional RFC 9381 ECVRF. ed25519-zebra and schnorrkel already depend on
+# the 4.1 line with these exact features (`zeroize`, `digest`,
+# `precomputed-tables`), so naming it directly adds no crate and no feature to
+# the dependency graph.
 # `default-features = false` keeps `alloc` out of the no-allocator build, and
 # `zeroize` wipes the VRF's secret scalar and nonce.
 curve25519-dalek = { version = "4.1", default-features = false, features = [
     "zeroize",
+    "digest",
+    "precomputed-tables",
 ] }
 
 [dev-dependencies]
