@@ -687,6 +687,37 @@ c-residue:
   script:
     - crates/pqhybridsign-cffi/tests/c/residue.sh
 
+# Builds the Lean 4 formalization under formal/, verifies zero sorry/custom
+# axioms and exact core axioms on masterConformanceWitness, runs
+# pqhs-spec-check --self-test, and enforces PQHS_REQUIRE_LEAN_CONFORMANCE=1
+# differential conformance across all four SHRINCS profiles and pqhybridsign-abi.
+# Lean 4 v4.37.0 is fetched directly from the official GitHub release and
+# pinned by SHA-256 so this job stays independent of the Rust CI toolchain image.
+formal:
+  extends: [.everywhere, .toolchain]
+  stage: test
+  timeout: 20m
+  variables:
+    LEAN_VERSION: "4.37.0"
+    LEAN_TARBALL_URL: "https://github.com/leanprover/lean4/releases/download/v4.37.0/lean-4.37.0-linux.tar.zst"
+    LEAN_TARBALL_SHA256: "7b808df6098591a7f3ce1d473e7a6d55043683fc9fb35242db744ce871f25a43"
+  script:
+    - |
+      set -euo pipefail
+      apt-get update -qq
+      apt-get install -y --no-install-recommends zstd
+      curl -fsSL "${LEAN_TARBALL_URL}" -o /tmp/lean.tar.zst
+      echo "${LEAN_TARBALL_SHA256}  /tmp/lean.tar.zst" | sha256sum -c -
+      mkdir -p /tmp/lean-toolchain
+      tar --zstd -xf /tmp/lean.tar.zst -C /tmp/lean-toolchain
+      LAKE_PATH="$(find /tmp/lean-toolchain -maxdepth 3 -type f -name lake | head -n 1)"
+      LEAN_PATH_BIN="$(find /tmp/lean-toolchain -maxdepth 3 -type f -name lean | head -n 1)"
+      if [[ -z "${LAKE_PATH}" || -z "${LEAN_PATH_BIN}" ]]; then
+        echo "error: failed to locate lake/lean binaries in extracted Lean archive" >&2
+        exit 1
+      fi
+      LAKE_BIN="${LAKE_PATH}" LEAN_BIN="${LEAN_PATH_BIN}" bash scripts/check-formal.sh
+
 python:
   extends: [.everywhere, .toolchain]
   stage: test
@@ -786,6 +817,7 @@ release:validate:
     - job: smoke-128s-q18
     - job: c-abi
     - job: c-residue
+    - job: formal
     - job: python
   dependencies: []
   timeout: 20m

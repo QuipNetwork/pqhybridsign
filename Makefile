@@ -83,3 +83,11 @@ check-clib:
 .PHONY: check-residue
 check-residue:
 	bash crates/pqhybridsign-cffi/tests/c/residue.sh
+
+# Builds the Lean 4 formalization, audits proof axioms (propext,
+# Classical.choice, Quot.sound only; zero sorry/custom axioms), runs
+# pqhs-spec-check --self-test, and enforces Rust <-> Lean 4 differential
+# conformance across all four SHRINCS profiles and pqhybridsign-abi.
+.PHONY: check-formal
+check-formal:
+	bash scripts/check-formal.sh
