@@ -3,7 +3,15 @@
 //! byte-for-byte against the executable Lean 4 formal specification oracle
 //! (`formal/.lake/build/bin/pqhs-spec-check`).
 
-#![cfg(feature = "alloc")]
+#![cfg(all(
+    feature = "alloc",
+    any(
+        feature = "profile-256s",
+        feature = "profile-256s-sha2",
+        feature = "profile-128s-q18",
+        feature = "profile-128s-q20"
+    )
+))]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::io::Write;
