@@ -1088,9 +1088,11 @@ int pqhs_derive_hard_junction_path(const uint8_t *parent,
  * Hedged (randomized) signing for `suite`. Writes the signature into
  * `sig_out` and the number of bytes written into `*sig_written`.
  *
- * After any nonzero return, all of `sig_out` holds zeros, including bytes
- * past the signature length. A `sig_out` pointer that is itself rejected cannot
- * be cleared.
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `sig_out` holds zeros, including bytes past the signature length. A
+ * pre-aliasing rejection (unknown suite, null out-parameter, null input
+ * buffer, invalid length, or aliased buffers) leaves `sig_out` untouched so
+ * an aliased input cannot be overwritten.
  *
  * # Errors
  *
@@ -1137,9 +1139,11 @@ int pqhs_sign(uint8_t suite,
  * `pqhybridsign::composite::sign_deterministic`'s documentation for
  * which do.
  *
- * After any nonzero return, all of `sig_out` holds zeros, including bytes
- * past the signature length. A `sig_out` pointer that is itself rejected cannot
- * be cleared.
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `sig_out` holds zeros, including bytes past the signature length. A
+ * pre-aliasing rejection (unknown suite, null out-parameter, null input
+ * buffer, invalid length, or aliased buffers) leaves `sig_out` untouched so
+ * an aliased input cannot be overwritten.
  *
  * # Errors
  *
@@ -1173,19 +1177,21 @@ int pqhs_sign_deterministic(uint8_t suite,
  * function in this workspace uses, so a caller cannot learn which
  * component or encoding rejected from a timing or error-code side channel.
  *
- * `*valid_out` is set to `false` before anything else happens, so it is
- * `false` on every path that returns a code other than `PQHS_OK` as well
- * (an unknown suite, a null buffer). Ignoring the return code is the most
- * common mistake a C caller makes, and the only safe reading of
- * `*valid_out` after a call that did not verify anything is `false`. The
- * one case that cannot fail closed is a null `valid_out` itself, which is
- * rejected before any other check.
+ * `*valid_out` is set to `false` ahead of verification unless `valid_out` is
+ * null or overlaps an input buffer, so it is `false` on every non-aliased
+ * path that returns a code other than `PQHS_OK` as well (an unknown suite, a
+ * null buffer). Ignoring the return code is the most common mistake a C
+ * caller makes, and the only safe reading of `*valid_out` after a call that
+ * did not verify anything is `false`. A null `valid_out` is rejected before
+ * any other check, and an aliased `valid_out` is rejected with
+ * `PQHS_ERR_ALIASED_BUFFERS` without mutating the aliased input byte.
  *
  * # Errors
  *
  * `PQHS_ERR_INVALID_SUITE` if `suite` is not `1..=6`.
  * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
  * null, or if `valid_out` is null.
+ * `PQHS_ERR_ALIASED_BUFFERS` if `valid_out` overlaps any input buffer.
  *
  * # Safety
  *
@@ -1417,9 +1423,10 @@ int pqhs_key_identity_from_secret_key(uint8_t suite,
  * Copy `sk` into `sk_out`'s buffer afterwards if that is the shape the
  * integration wants.
  *
- * After any nonzero return, all of `sig_out` holds zeros, including bytes
- * past the signature length. A `sig_out` pointer that is itself rejected
- * cannot be cleared. That holds whether or not the failed call spent a
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `sig_out` holds zeros, including bytes past the signature length. A
+ * pre-aliasing rejection leaves `sig_out` untouched so an aliased input
+ * cannot be overwritten. That holds whether or not the failed call spent a
  * leaf, so `sig_out` says nothing about the key.
  *
  * # Performance
@@ -1447,7 +1454,7 @@ int pqhs_key_identity_from_secret_key(uint8_t suite,
  * or any of its four callbacks is null, if `sig_written` is null, or if any
  * buffer pointer paired with a nonzero length is null.
  * `PQHS_ERR_ALIASED_BUFFERS` if any output (`sk_out`, `sig_out`, or
- * `sig_written`) overlaps another output or any input buffer.
+ * `sig_written`) overlaps another output, `journal`, or any input buffer.
  *
  * # Safety
  *
@@ -1486,9 +1493,10 @@ int pqhs_sign_stateful(uint8_t suite,
  * [`pqhs_sign_stateful`] commits its leaf in. See [`PqhsStatelessBudget`]
  * for the durability contract the callbacks must honour.
  *
- * After any nonzero return, all of `sig_out` holds zeros, including bytes
- * past the signature length. A `sig_out` pointer that is itself rejected
- * cannot be cleared.
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `sig_out` holds zeros, including bytes past the signature length. A
+ * pre-aliasing rejection leaves `sig_out` untouched so an aliased input
+ * cannot be overwritten.
  *
  * # Errors
  *
@@ -1502,7 +1510,8 @@ int pqhs_sign_stateful(uint8_t suite,
  * spent; nothing was recorded and no signature was built.
  * `PQHS_ERR_BUDGET_STORE_FAILED` if `record` reported the write did not
  * become durable; nothing was recorded either. `PQHS_ERR_ALIASED_BUFFERS`
- * if `sig_out` or `sig_written` overlaps any input or the other output.
+ * if `sig_out` or `sig_written` overlaps `budget`, any input, or the other
+ * output.
  *
  * # Safety
  *
@@ -1554,6 +1563,7 @@ int pqhs_sign_stateless(uint8_t suite,
  * `PQHS_ERR_INVALID_SUITE` if `suite` is not `1..=6`.
  * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
  * null, or if `valid_out` is null.
+ * `PQHS_ERR_ALIASED_BUFFERS` if `valid_out` overlaps any input buffer.
  *
  * # Safety
  *
@@ -1642,6 +1652,7 @@ int pqhs_verify_stateless(uint8_t suite,
  * `PQHS_ERR_INVALID_SUITE` if `suite` is not `1..=6`.
  * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
  * null, or if `valid_out` is null.
+ * `PQHS_ERR_ALIASED_BUFFERS` if `valid_out` overlaps any input buffer.
  *
  * # Safety
  *
@@ -1761,7 +1772,7 @@ void pqhs_stateful_key_free(PqhsStatefulKey *key);
  * `PQHS_ERR_COMPONENT_FAILURE` if the key does not export.
  * `PQHS_ERR_NULL_POINTER` if `key` or `written` is null, or if `sk_out`
  * is null while `sk_out_len` is nonzero. `PQHS_ERR_ALIASED_BUFFERS` if
- * `sk_out` overlaps `written`.
+ * `sk_out` or `written` overlaps `key` or the other output.
  *
  * # Safety
  *
@@ -1791,7 +1802,7 @@ int pqhs_stateful_key_export(const PqhsStatefulKey *key,
  *
  * `PQHS_ERR_BAD_LENGTH` if `out_len` is not [`PQHS_KEY_IDENTITY_LEN`].
  * `PQHS_ERR_NULL_POINTER` if `key` is null, or if `out` is null while
- * `out_len` is nonzero.
+ * `out_len` is nonzero. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps `key`.
  *
  * # Safety
  *
@@ -1819,9 +1830,10 @@ int pqhs_stateful_key_identity(const PqhsStatefulKey *key, uint8_t *out, size_t 
  * signer, including a failed one.** Export and persist it either way.
  * See [`PqhsStatefulKey`].
  *
- * After any nonzero return, all of `sig_out` holds zeros, including bytes
- * past the signature length. A `sig_out` pointer that is itself rejected
- * cannot be cleared. That holds whether or not the failed call spent a
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `sig_out` holds zeros, including bytes past the signature length. A
+ * pre-aliasing rejection leaves `sig_out` untouched so an aliased input
+ * cannot be overwritten. That holds whether or not the failed call spent a
  * leaf, so `sig_out` says nothing about the key.
  *
  * # Errors
@@ -1833,8 +1845,8 @@ int pqhs_stateful_key_identity(const PqhsStatefulKey *key, uint8_t *out, size_t 
  * commit; nothing was spent. `PQHS_ERR_NULL_POINTER` if `key` is null,
  * if `journal` is null or any of its four callbacks is null, if
  * `written` is null, or if any buffer pointer paired with a nonzero
- * length is null. `PQHS_ERR_ALIASED_BUFFERS` if `sig_out` or `written`
- * overlaps any input or the other output.
+ * length is null. `PQHS_ERR_ALIASED_BUFFERS` if `key`, `sig_out`, or
+ * `written` overlaps `journal`, any input, or another output.
  *
  * # Safety
  *
@@ -1870,9 +1882,10 @@ int pqhs_stateful_key_sign(PqhsStatefulKey *key,
  * The stateless path does not advance the key, so there is nothing new
  * to export afterwards.
  *
- * After any nonzero return, all of `sig_out` holds zeros, including bytes
- * past the signature length. A `sig_out` pointer that is itself rejected
- * cannot be cleared.
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `sig_out` holds zeros, including bytes past the signature length. A
+ * pre-aliasing rejection leaves `sig_out` untouched so an aliased input
+ * cannot be overwritten.
  *
  * # Errors
  *
@@ -1883,7 +1896,8 @@ int pqhs_stateful_key_sign(PqhsStatefulKey *key,
  * spent; nothing was recorded and no signature was built.
  * `PQHS_ERR_BUDGET_STORE_FAILED` if `record` reported the write did not
  * become durable; nothing was recorded either. `PQHS_ERR_ALIASED_BUFFERS`
- * if `sig_out` or `written` overlaps any input or the other output.
+ * if `sig_out` or `written` overlaps `key`, `budget`, any input, or the other
+ * output.
  *
  * # Safety
  *
@@ -1937,9 +1951,10 @@ int pqhs_vrf_proof_len(uint8_t suite, size_t *out);
  * [`crate::pqhs_sign`] refuses them: a call that looks free and is not is
  * the worst failure mode this crate could offer.
  *
- * After any nonzero return, all of `proof_out` holds zeros, including bytes
- * past the proof length. A `proof_out` pointer that is itself rejected cannot
- * be cleared.
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `proof_out` holds zeros, including bytes past the proof length. A
+ * pre-aliasing rejection leaves `proof_out` untouched so an aliased input
+ * cannot be overwritten.
  *
  * # Errors
  *
@@ -1981,9 +1996,10 @@ int pqhs_vrf_prove(uint8_t suite,
  * ED-ML-44 through SR-FN-512 only, on the same terms as [`pqhs_vrf_prove`]: ED-SH and SR-SH
  * spend a few-time budget unit and prove through [`pqhs_vrf_prove_stateless`].
  *
- * After any nonzero return, all of `proof_out` holds zeros, including bytes
- * past the proof length. A `proof_out` pointer that is itself rejected cannot
- * be cleared.
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `proof_out` holds zeros, including bytes past the proof length. A
+ * pre-aliasing rejection leaves `proof_out` untouched so an aliased input
+ * cannot be overwritten.
  *
  * # Errors
  *
@@ -2012,10 +2028,11 @@ int pqhs_vrf_prove_deterministic(uint8_t suite,
  * `proof` simply fails to verify, on the same terms as
  * [`crate::pqhs_verify`].
  *
- * `*valid_out` is set to `false` before anything else happens, so it is
- * `false` on every path that returns a code other than `PQHS_OK` too. The
- * one case that cannot fail closed is a null `valid_out` itself, which is
- * rejected before any other check.
+ * `*valid_out` is set to `false` ahead of verification unless `valid_out` is
+ * null or overlaps an input buffer, so it is `false` on every non-aliased
+ * path that returns a code other than `PQHS_OK` too. A null `valid_out` is
+ * rejected before any other check, and an aliased `valid_out` is rejected
+ * with `PQHS_ERR_ALIASED_BUFFERS` without mutating the aliased input byte.
  *
  * `proof_len` is the exact byte count [`crate::pqhs_vrf_prove`] or
  * [`crate::pqhs_vrf_prove_stateless`] wrote through `*proof_written`, not
@@ -2032,6 +2049,7 @@ int pqhs_vrf_prove_deterministic(uint8_t suite,
  * `PQHS_ERR_INVALID_SUITE` if `suite` is not `1..=6`.
  * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
  * null, or if `valid_out` is null.
+ * `PQHS_ERR_ALIASED_BUFFERS` if `valid_out` overlaps any input buffer.
  *
  * # Safety
  *
@@ -2081,9 +2099,9 @@ int pqhs_vrf_verify(uint8_t suite,
  * length is null. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps any input
  * buffer.
  *
- * After any nonzero return, all `out_len` bytes of `out` hold zeros. A
- * caller may use the derived bytes as a secret, so an error must not leave
- * an earlier value in the buffer.
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * `out_len` bytes of `out` hold zeros. A pre-aliasing rejection leaves `out`
+ * untouched so an aliased input cannot be overwritten.
  *
  * # Safety
  *
@@ -2179,9 +2197,10 @@ void pqhs_vrf_key_free(PqhsVrfKey *key);
  * [`PqhsStatelessBudget`] for the durability contract the callbacks must
  * honour.
  *
- * After any nonzero return, all of `proof_out` holds zeros, including bytes
- * past the proof length. A `proof_out` pointer that is itself rejected cannot
- * be cleared.
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `proof_out` holds zeros, including bytes past the proof length. A
+ * pre-aliasing rejection leaves `proof_out` untouched so an aliased input
+ * cannot be overwritten.
  *
  * # Errors
  *
@@ -2197,7 +2216,7 @@ void pqhs_vrf_key_free(PqhsVrfKey *key);
  * if `key` is null, if a pointer paired with a nonzero length is null, if
  * `proof_written` is null, if `budget` is null, or if either of `budget`'s
  * callbacks is null. `PQHS_ERR_ALIASED_BUFFERS` if `proof_out` or
- * `proof_written` overlaps `input` or the other output.
+ * `proof_written` overlaps `key`, `budget`, `input`, or the other output.
  *
  * # Safety
  *

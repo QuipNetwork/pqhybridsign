@@ -7,6 +7,7 @@
 //! with ordinary Rust slices and cannot forget the null check or the panic
 //! guard.
 
+use std::cell::Cell;
 use std::os::raw::c_int;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -199,21 +200,70 @@ pub(crate) fn guard(body: impl FnOnce() -> c_int + std::panic::UnwindSafe) -> c_
     catch_unwind(AssertUnwindSafe(body)).unwrap_or(PQHS_ERR_PANIC)
 }
 
+/// Initialize `*valid_out = false` on a verify entry point unless `valid_out`
+/// is null or overlaps any non-null input range.
+///
+/// Called ahead of `suite_from_code` so non-aliased errors (unknown suite,
+/// wrong entry point, null buffer, bad length) still fail closed with
+/// `*valid_out = false`, while an aliased `valid_out` never mutates an input
+/// byte before [`check_no_aliasing`] rejects the call with
+/// [`PQHS_ERR_ALIASED_BUFFERS`].
+///
+/// # Safety
+///
+/// The caller must guarantee that if `valid_out` is non-null and does not
+/// alias any input, it is valid for a write of one `bool`.
+pub(crate) unsafe fn init_verify_out(
+    inputs: &[(*const u8, usize)],
+    valid_out: *mut bool,
+) -> Result<(), c_int> {
+    if valid_out.is_null() {
+        return Err(PQHS_ERR_NULL_POINTER);
+    }
+    let out_const = valid_out.cast::<u8>().cast_const();
+    let out_len = size_of::<bool>();
+    let aliases_input = inputs.iter().any(|&(in_ptr, in_len)| {
+        !in_ptr.is_null() && ranges_overlap(out_const, out_len, in_ptr, in_len)
+    });
+    if !aliases_input {
+        // SAFETY: forwarded to the caller of `init_verify_out`. `valid_out` is
+        // non-null and does not overlap any non-null input range.
+        unsafe { write_out(valid_out, false) }?;
+    }
+    Ok(())
+}
+
+/// Token proving that [`guard_output`]'s output buffer passed
+/// [`check_no_aliasing`].
+///
+/// [`guard_output`] zeroes `out` on a nonzero return or caught panic **only**
+/// after `body` calls [`OutputArm::arm`]. Any early rejection before
+/// `check_no_aliasing` succeeds (unknown suite, null out-parameter, null input
+/// buffer, length above `isize::MAX`, or `PQHS_ERR_ALIASED_BUFFERS`) leaves
+/// `out` untouched so an aliased input (such as a secret key or `.rodata`
+/// buffer) is never overwritten.
+pub(crate) struct OutputArm<'a> {
+    armed: &'a Cell<bool>,
+}
+
+impl OutputArm<'_> {
+    /// Arm the output-zeroing guard. Call only after [`check_no_aliasing`]
+    /// returns `Ok(())`.
+    pub(crate) fn arm(&self) {
+        self.armed.set(true);
+    }
+}
+
 /// As [`guard`], for an entry point that writes a signature or a proof into
-/// the caller's buffer `out`: after any nonzero return, `out` holds zeros.
+/// the caller's buffer `out`: after any nonzero return (or caught panic) once
+/// `body` has armed the guard via [`OutputArm::arm`], `out` holds zeros.
 ///
-/// Every signing and proving entry point routes through this, so the rule
-/// is kept here and not at each `return`. The clear runs after the panic
-/// guard, so it covers an argument rejected before the buffer was looked
-/// at, an error from the library, and a caught panic alike. A caller that
+/// Every signing and proving entry point routes through this and arms the
+/// guard immediately after [`check_no_aliasing`] succeeds. A caller that
 /// reuses one buffer therefore never finds an earlier signature, or part of
-/// a new one, behind an error code.
-///
-/// The two cases that are not cleared are a buffer this crate cannot borrow
-/// (a null `out` with a nonzero length, or a length above `isize::MAX`) and
-/// [`PQHS_ERR_ALIASED_BUFFERS`] (where `out` overlaps an input or another
-/// output buffer, nothing was written, and clearing `out` could overwrite
-/// caller-owned input memory such as a secret key).
+/// a new one, behind a post-validation error code, while pre-overlap errors
+/// (`PQHS_ERR_INVALID_SUITE`, `PQHS_ERR_NULL_POINTER`, `PQHS_ERR_BAD_LENGTH`
+/// on pointer bounds, and `PQHS_ERR_ALIASED_BUFFERS`) never touch `out`.
 ///
 /// # Safety
 ///
@@ -223,11 +273,14 @@ pub(crate) fn guard(body: impl FnOnce() -> c_int + std::panic::UnwindSafe) -> c_
 pub(crate) unsafe fn guard_output(
     out: *mut u8,
     out_len: usize,
-    body: impl FnOnce() -> c_int + std::panic::UnwindSafe,
+    body: impl FnOnce(OutputArm<'_>) -> c_int + std::panic::UnwindSafe,
 ) -> c_int {
-    let code = guard(body);
-    if code != PQHS_OK && code != PQHS_ERR_ALIASED_BUFFERS {
-        // SAFETY: forwarded to the caller of `guard_output`. `body` has
+    let armed = Cell::new(false);
+    let arm = OutputArm { armed: &armed };
+    let code = catch_unwind(AssertUnwindSafe(move || body(arm))).unwrap_or(PQHS_ERR_PANIC);
+    if code != PQHS_OK && armed.get() {
+        // SAFETY: forwarded to the caller of `guard_output`. `body` armed
+        // this guard only after `check_no_aliasing` succeeded, and `body` has
         // returned or unwound, so the slice it borrowed is gone and this is
         // the only reference to the buffer.
         if let Ok(out) = unsafe { borrow_slice_mut(out, out_len) } {
@@ -342,21 +395,45 @@ mod tests {
     }
 
     #[test]
-    fn guard_output_zeroes_the_buffer_on_every_nonzero_return() {
+    fn guard_output_zeroes_the_buffer_on_armed_nonzero_return() {
         let mut out = [0xa5u8; 8];
         // SAFETY: `out` is a live local buffer of the length passed.
-        let rc = unsafe { guard_output(out.as_mut_ptr(), out.len(), || PQHS_ERR_BAD_LENGTH) };
+        let rc = unsafe {
+            guard_output(out.as_mut_ptr(), out.len(), |arm| {
+                arm.arm();
+                PQHS_ERR_BAD_LENGTH
+            })
+        };
         assert_eq!(rc, PQHS_ERR_BAD_LENGTH);
         assert_eq!(out, [0u8; 8]);
     }
 
-    /// The clear sits outside the panic guard. A panic is the one failure
-    /// that can leave a half-written buffer, so it must take the same path.
+    #[test]
+    fn guard_output_leaves_buffer_untouched_before_arming() {
+        let mut out = [0xa5u8; 8];
+        // SAFETY: `out` is a live local buffer of the length passed.
+        let rc = unsafe {
+            guard_output(out.as_mut_ptr(), out.len(), |_arm| {
+                crate::error::PQHS_ERR_INVALID_SUITE
+            })
+        };
+        assert_eq!(rc, crate::error::PQHS_ERR_INVALID_SUITE);
+        assert_eq!(out, [0xa5u8; 8]);
+    }
+
+    /// The clear sits outside the panic guard. A panic after arming is the
+    /// one failure that can leave a half-written buffer, so it must take the
+    /// same path.
     #[test]
     fn guard_output_zeroes_the_buffer_after_a_caught_panic() {
         let mut out = [0xa5u8; 8];
         // SAFETY: as above.
-        let rc = unsafe { guard_output(out.as_mut_ptr(), out.len(), || panic!("boom")) };
+        let rc = unsafe {
+            guard_output(out.as_mut_ptr(), out.len(), |arm| {
+                arm.arm();
+                panic!("boom")
+            })
+        };
         assert_eq!(rc, PQHS_ERR_PANIC);
         assert_eq!(out, [0u8; 8]);
     }
@@ -365,7 +442,12 @@ mod tests {
     fn guard_output_leaves_a_successful_buffer_alone() {
         let mut out = [0xa5u8; 8];
         // SAFETY: as above.
-        let rc = unsafe { guard_output(out.as_mut_ptr(), out.len(), || PQHS_OK) };
+        let rc = unsafe {
+            guard_output(out.as_mut_ptr(), out.len(), |arm| {
+                arm.arm();
+                PQHS_OK
+            })
+        };
         assert_eq!(rc, PQHS_OK);
         assert_eq!(out, [0xa5u8; 8]);
     }
@@ -375,7 +457,12 @@ mod tests {
     #[test]
     fn guard_output_skips_a_buffer_it_cannot_borrow() {
         // SAFETY: a null pointer is never dereferenced by `guard_output`.
-        let rc = unsafe { guard_output(std::ptr::null_mut(), 8, || PQHS_ERR_NULL_POINTER) };
+        let rc = unsafe {
+            guard_output(std::ptr::null_mut(), 8, |arm| {
+                arm.arm();
+                PQHS_ERR_NULL_POINTER
+            })
+        };
         assert_eq!(rc, PQHS_ERR_NULL_POINTER);
     }
 
@@ -417,7 +504,8 @@ mod tests {
     #[test]
     fn guard_output_leaves_buffer_untouched_on_aliased_error() {
         let mut out = [0xa5u8; 8];
-        let rc = unsafe { guard_output(out.as_mut_ptr(), out.len(), || PQHS_ERR_ALIASED_BUFFERS) };
+        let rc =
+            unsafe { guard_output(out.as_mut_ptr(), out.len(), |_arm| PQHS_ERR_ALIASED_BUFFERS) };
         assert_eq!(rc, PQHS_ERR_ALIASED_BUFFERS);
         assert_eq!(out, [0xa5u8; 8]);
     }

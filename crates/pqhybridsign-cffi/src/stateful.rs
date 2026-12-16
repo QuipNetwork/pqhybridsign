@@ -18,7 +18,8 @@ use pqhybridsign_abi::{
 
 use crate::error::{PQHS_ERR_BAD_LENGTH, PQHS_ERR_NULL_POINTER, PQHS_OK};
 use crate::ffi::{
-    borrow_slice, borrow_slice_mut, check_no_aliasing, guard, guard_output, write_out,
+    borrow_slice, borrow_slice_mut, check_no_aliasing, guard, guard_output, init_verify_out,
+    write_out, OutputArm,
 };
 use crate::suite::suite_from_code;
 
@@ -526,9 +527,10 @@ fn write_identity(
 /// Copy `sk` into `sk_out`'s buffer afterwards if that is the shape the
 /// integration wants.
 ///
-/// After any nonzero return, all of `sig_out` holds zeros, including bytes
-/// past the signature length. A `sig_out` pointer that is itself rejected
-/// cannot be cleared. That holds whether or not the failed call spent a
+/// After any nonzero return once pointer and aliasing validation succeeds, all
+/// of `sig_out` holds zeros, including bytes past the signature length. A
+/// pre-aliasing rejection leaves `sig_out` untouched so an aliased input
+/// cannot be overwritten. That holds whether or not the failed call spent a
 /// leaf, so `sig_out` says nothing about the key.
 ///
 /// # Performance
@@ -556,7 +558,7 @@ fn write_identity(
 /// or any of its four callbacks is null, if `sig_written` is null, or if any
 /// buffer pointer paired with a nonzero length is null.
 /// `PQHS_ERR_ALIASED_BUFFERS` if any output (`sk_out`, `sig_out`, or
-/// `sig_written`) overlaps another output or any input buffer.
+/// `sig_written`) overlaps another output, `journal`, or any input buffer.
 ///
 /// # Safety
 ///
@@ -585,7 +587,7 @@ pub unsafe extern "C" fn pqhs_sign_stateful(
     sig_out_len: usize,
     sig_written: *mut usize,
 ) -> c_int {
-    let call = move || {
+    let call = move |arm: OutputArm<'_>| {
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -601,8 +603,28 @@ pub unsafe extern "C" fn pqhs_sign_stateful(
         if sig_written.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
-        // SAFETY: `journal` is non-null, checked above; the caller
-        // guarantees it is valid for reads for the duration of this call.
+        // Validate null-pointer and length invariants first, then refuse any
+        // overlap between outputs (`sk_out`, `sig_out`, `sig_written`) and
+        // other outputs, `journal`, or inputs before dereferencing `journal`
+        // or building any Rust slices.
+        if let Err(e) = check_no_aliasing(
+            &[
+                (sk, sk_len),
+                (journal.cast::<u8>(), size_of::<PqhsLeafJournal>()),
+                (msg, msg_len),
+                (ctx, ctx_len),
+            ],
+            &[
+                (sk_out, sk_out_len),
+                (sig_out, sig_out_len),
+                (sig_written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
+        }
+        arm.arm();
+        // SAFETY: `journal` is non-null and verified non-aliased above; the
+        // caller guarantees it is valid for reads for the duration of this call.
         let journal_ref = unsafe { &*journal };
         // All four, not just the two the signing flow calls on the success
         // path: a journal with no `bound_key` reports "never bound" for every
@@ -615,19 +637,6 @@ pub unsafe extern "C" fn pqhs_sign_stateful(
             || journal_ref.bind_key.is_none()
         {
             return PQHS_ERR_NULL_POINTER;
-        }
-        // Validate null-pointer and length invariants first, then refuse any
-        // overlap between outputs (`sk_out`, `sig_out`, `sig_written`) and
-        // other outputs or inputs before building any Rust slices.
-        if let Err(e) = check_no_aliasing(
-            &[(sk, sk_len), (msg, msg_len), (ctx, ctx_len)],
-            &[
-                (sk_out, sk_out_len),
-                (sig_out, sig_out_len),
-                (sig_written.cast::<u8>(), size_of::<usize>()),
-            ],
-        ) {
-            return e;
         }
         let sk = match unsafe { borrow_slice(sk, sk_len) } {
             Ok(s) => s,
@@ -681,9 +690,10 @@ pub unsafe extern "C" fn pqhs_sign_stateful(
 /// [`pqhs_sign_stateful`] commits its leaf in. See [`PqhsStatelessBudget`]
 /// for the durability contract the callbacks must honour.
 ///
-/// After any nonzero return, all of `sig_out` holds zeros, including bytes
-/// past the signature length. A `sig_out` pointer that is itself rejected
-/// cannot be cleared.
+/// After any nonzero return once pointer and aliasing validation succeeds, all
+/// of `sig_out` holds zeros, including bytes past the signature length. A
+/// pre-aliasing rejection leaves `sig_out` untouched so an aliased input
+/// cannot be overwritten.
 ///
 /// # Errors
 ///
@@ -697,7 +707,8 @@ pub unsafe extern "C" fn pqhs_sign_stateful(
 /// spent; nothing was recorded and no signature was built.
 /// `PQHS_ERR_BUDGET_STORE_FAILED` if `record` reported the write did not
 /// become durable; nothing was recorded either. `PQHS_ERR_ALIASED_BUFFERS`
-/// if `sig_out` or `sig_written` overlaps any input or the other output.
+/// if `sig_out` or `sig_written` overlaps `budget`, any input, or the other
+/// output.
 ///
 /// # Safety
 ///
@@ -724,7 +735,7 @@ pub unsafe extern "C" fn pqhs_sign_stateless(
     sig_out_len: usize,
     sig_written: *mut usize,
 ) -> c_int {
-    let call = move || {
+    let call = move |arm: OutputArm<'_>| {
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -737,8 +748,23 @@ pub unsafe extern "C" fn pqhs_sign_stateless(
         if budget.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
-        // SAFETY: `budget` is non-null, checked above; the caller
-        // guarantees it is valid for reads for the duration of this call.
+        if let Err(e) = check_no_aliasing(
+            &[
+                (sk, sk_len),
+                (budget.cast::<u8>(), size_of::<PqhsStatelessBudget>()),
+                (msg, msg_len),
+                (ctx, ctx_len),
+            ],
+            &[
+                (sig_out, sig_out_len),
+                (sig_written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
+        }
+        arm.arm();
+        // SAFETY: `budget` is non-null and verified non-aliased above; the
+        // caller guarantees it is valid for reads for the duration of this call.
         let budget_ref = unsafe { &*budget };
         // Both callbacks are checked here rather than at the point of use.
         // A missing `record` would otherwise surface as
@@ -747,15 +773,6 @@ pub unsafe extern "C" fn pqhs_sign_stateless(
         // for a missing `consumed`, which would surface as a read failure.
         if budget_ref.consumed.is_none() || budget_ref.record.is_none() {
             return PQHS_ERR_NULL_POINTER;
-        }
-        if let Err(e) = check_no_aliasing(
-            &[(sk, sk_len), (msg, msg_len), (ctx, ctx_len)],
-            &[
-                (sig_out, sig_out_len),
-                (sig_written.cast::<u8>(), size_of::<usize>()),
-            ],
-        ) {
-            return e;
         }
         let sk = match unsafe { borrow_slice(sk, sk_len) } {
             Ok(s) => s,
@@ -812,6 +829,7 @@ pub unsafe extern "C" fn pqhs_sign_stateless(
 /// `PQHS_ERR_INVALID_SUITE` if `suite` is not `1..=6`.
 /// `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
 /// null, or if `valid_out` is null.
+/// `PQHS_ERR_ALIASED_BUFFERS` if `valid_out` overlaps any input buffer.
 ///
 /// # Safety
 ///
@@ -835,16 +853,17 @@ pub unsafe extern "C" fn pqhs_verify_stateful(
     valid_out: *mut bool,
 ) -> c_int {
     guard(move || {
-        if valid_out.is_null() {
-            return PQHS_ERR_NULL_POINTER;
-        }
-        if let Err(e) = unsafe { write_out(valid_out, false) } {
+        let inputs = [(pk, pk_len), (msg, msg_len), (ctx, ctx_len), (sig, sig_len)];
+        if let Err(e) = unsafe { init_verify_out(&inputs, valid_out) } {
             return e;
         }
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
         };
+        if let Err(e) = check_no_aliasing(&inputs, &[(valid_out.cast::<u8>(), size_of::<bool>())]) {
+            return e;
+        }
         let pk = match unsafe { borrow_slice(pk, pk_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -901,16 +920,17 @@ pub unsafe extern "C" fn pqhs_verify_stateless(
     valid_out: *mut bool,
 ) -> c_int {
     guard(move || {
-        if valid_out.is_null() {
-            return PQHS_ERR_NULL_POINTER;
-        }
-        if let Err(e) = unsafe { write_out(valid_out, false) } {
+        let inputs = [(pk, pk_len), (msg, msg_len), (ctx, ctx_len), (sig, sig_len)];
+        if let Err(e) = unsafe { init_verify_out(&inputs, valid_out) } {
             return e;
         }
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
         };
+        if let Err(e) = check_no_aliasing(&inputs, &[(valid_out.cast::<u8>(), size_of::<bool>())]) {
+            return e;
+        }
         let pk = match unsafe { borrow_slice(pk, pk_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -974,6 +994,7 @@ pub unsafe extern "C" fn pqhs_verify_stateless(
 /// `PQHS_ERR_INVALID_SUITE` if `suite` is not `1..=6`.
 /// `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
 /// null, or if `valid_out` is null.
+/// `PQHS_ERR_ALIASED_BUFFERS` if `valid_out` overlaps any input buffer.
 ///
 /// # Safety
 ///
@@ -1000,17 +1021,24 @@ pub unsafe extern "C" fn pqhs_verify_with_stored_public_key_stateful(
 ) -> c_int {
     guard(move || {
         // See `pqhs_verify` for why `valid_out` is checked and set to
-        // `false` ahead of every other check, including the suite code.
-        if valid_out.is_null() {
-            return PQHS_ERR_NULL_POINTER;
-        }
-        if let Err(e) = unsafe { write_out(valid_out, false) } {
+        // `false` ahead of every other check unless it aliases an input.
+        let inputs = [
+            (stored_public_key, stored_public_key_len),
+            (pq_verify_key, pq_verify_key_len),
+            (msg, msg_len),
+            (ctx, ctx_len),
+            (sig, sig_len),
+        ];
+        if let Err(e) = unsafe { init_verify_out(&inputs, valid_out) } {
             return e;
         }
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
         };
+        if let Err(e) = check_no_aliasing(&inputs, &[(valid_out.cast::<u8>(), size_of::<bool>())]) {
+            return e;
+        }
         let stored_public_key =
             match unsafe { borrow_slice(stored_public_key, stored_public_key_len) } {
                 Ok(s) => s,
@@ -1082,16 +1110,23 @@ pub unsafe extern "C" fn pqhs_verify_with_stored_public_key_stateless(
     valid_out: *mut bool,
 ) -> c_int {
     guard(move || {
-        if valid_out.is_null() {
-            return PQHS_ERR_NULL_POINTER;
-        }
-        if let Err(e) = unsafe { write_out(valid_out, false) } {
+        let inputs = [
+            (stored_public_key, stored_public_key_len),
+            (pq_verify_key, pq_verify_key_len),
+            (msg, msg_len),
+            (ctx, ctx_len),
+            (sig, sig_len),
+        ];
+        if let Err(e) = unsafe { init_verify_out(&inputs, valid_out) } {
             return e;
         }
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
         };
+        if let Err(e) = check_no_aliasing(&inputs, &[(valid_out.cast::<u8>(), size_of::<bool>())]) {
+            return e;
+        }
         let stored_public_key =
             match unsafe { borrow_slice(stored_public_key, stored_public_key_len) } {
                 Ok(s) => s,
@@ -1277,7 +1312,7 @@ pub unsafe extern "C" fn pqhs_stateful_key_free(key: *mut PqhsStatefulKey) {
 /// `PQHS_ERR_COMPONENT_FAILURE` if the key does not export.
 /// `PQHS_ERR_NULL_POINTER` if `key` or `written` is null, or if `sk_out`
 /// is null while `sk_out_len` is nonzero. `PQHS_ERR_ALIASED_BUFFERS` if
-/// `sk_out` overlaps `written`.
+/// `sk_out` or `written` overlaps `key` or the other output.
 ///
 /// # Safety
 ///
@@ -1304,7 +1339,7 @@ pub unsafe extern "C" fn pqhs_stateful_key_export(
             return PQHS_ERR_NULL_POINTER;
         }
         if let Err(e) = check_no_aliasing(
-            &[],
+            &[(key.cast::<u8>(), size_of::<PqhsStatefulKey>())],
             &[
                 (sk_out, sk_out_len),
                 (written.cast::<u8>(), size_of::<usize>()),
@@ -1340,7 +1375,7 @@ pub unsafe extern "C" fn pqhs_stateful_key_export(
 ///
 /// `PQHS_ERR_BAD_LENGTH` if `out_len` is not [`PQHS_KEY_IDENTITY_LEN`].
 /// `PQHS_ERR_NULL_POINTER` if `key` is null, or if `out` is null while
-/// `out_len` is nonzero.
+/// `out_len` is nonzero. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps `key`.
 ///
 /// # Safety
 ///
@@ -1359,6 +1394,12 @@ pub unsafe extern "C" fn pqhs_stateful_key_identity(
     guard(move || {
         if key.is_null() {
             return PQHS_ERR_NULL_POINTER;
+        }
+        if let Err(e) = check_no_aliasing(
+            &[(key.cast::<u8>(), size_of::<PqhsStatefulKey>())],
+            &[(out, out_len)],
+        ) {
+            return e;
         }
         let out = match unsafe { borrow_slice_mut(out, out_len) } {
             Ok(s) => s,
@@ -1385,9 +1426,10 @@ pub unsafe extern "C" fn pqhs_stateful_key_identity(
 /// signer, including a failed one.** Export and persist it either way.
 /// See [`PqhsStatefulKey`].
 ///
-/// After any nonzero return, all of `sig_out` holds zeros, including bytes
-/// past the signature length. A `sig_out` pointer that is itself rejected
-/// cannot be cleared. That holds whether or not the failed call spent a
+/// After any nonzero return once pointer and aliasing validation succeeds, all
+/// of `sig_out` holds zeros, including bytes past the signature length. A
+/// pre-aliasing rejection leaves `sig_out` untouched so an aliased input
+/// cannot be overwritten. That holds whether or not the failed call spent a
 /// leaf, so `sig_out` says nothing about the key.
 ///
 /// # Errors
@@ -1399,8 +1441,8 @@ pub unsafe extern "C" fn pqhs_stateful_key_identity(
 /// commit; nothing was spent. `PQHS_ERR_NULL_POINTER` if `key` is null,
 /// if `journal` is null or any of its four callbacks is null, if
 /// `written` is null, or if any buffer pointer paired with a nonzero
-/// length is null. `PQHS_ERR_ALIASED_BUFFERS` if `sig_out` or `written`
-/// overlaps any input or the other output.
+/// length is null. `PQHS_ERR_ALIASED_BUFFERS` if `key`, `sig_out`, or
+/// `written` overlaps `journal`, any input, or another output.
 ///
 /// # Safety
 ///
@@ -1427,7 +1469,7 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign(
     sig_out_len: usize,
     written: *mut usize,
 ) -> c_int {
-    let call = move || {
+    let call = move |arm: OutputArm<'_>| {
         if key.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
@@ -1442,8 +1484,23 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign(
         if written.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
-        // SAFETY: `journal` is non-null, checked above; the caller
-        // guarantees it is valid for reads for the duration of this call.
+        if let Err(e) = check_no_aliasing(
+            &[
+                (journal.cast::<u8>(), size_of::<PqhsLeafJournal>()),
+                (msg, msg_len),
+                (ctx, ctx_len),
+            ],
+            &[
+                (key.cast::<u8>(), size_of::<PqhsStatefulKey>()),
+                (sig_out, sig_out_len),
+                (written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
+        }
+        arm.arm();
+        // SAFETY: `journal` is non-null and verified non-aliased above; the
+        // caller guarantees it is valid for reads for the duration of this call.
         let journal_ref = unsafe { &*journal };
         // All four, not just the two the signing flow calls on the success
         // path: a journal with no `bound_key` reports "never bound" for every
@@ -1456,15 +1513,6 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign(
             || journal_ref.bind_key.is_none()
         {
             return PQHS_ERR_NULL_POINTER;
-        }
-        if let Err(e) = check_no_aliasing(
-            &[(msg, msg_len), (ctx, ctx_len)],
-            &[
-                (sig_out, sig_out_len),
-                (written.cast::<u8>(), size_of::<usize>()),
-            ],
-        ) {
-            return e;
         }
         let msg = match unsafe { borrow_slice(msg, msg_len) } {
             Ok(s) => s,
@@ -1510,9 +1558,10 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign(
 /// The stateless path does not advance the key, so there is nothing new
 /// to export afterwards.
 ///
-/// After any nonzero return, all of `sig_out` holds zeros, including bytes
-/// past the signature length. A `sig_out` pointer that is itself rejected
-/// cannot be cleared.
+/// After any nonzero return once pointer and aliasing validation succeeds, all
+/// of `sig_out` holds zeros, including bytes past the signature length. A
+/// pre-aliasing rejection leaves `sig_out` untouched so an aliased input
+/// cannot be overwritten.
 ///
 /// # Errors
 ///
@@ -1523,7 +1572,8 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign(
 /// spent; nothing was recorded and no signature was built.
 /// `PQHS_ERR_BUDGET_STORE_FAILED` if `record` reported the write did not
 /// become durable; nothing was recorded either. `PQHS_ERR_ALIASED_BUFFERS`
-/// if `sig_out` or `written` overlaps any input or the other output.
+/// if `sig_out` or `written` overlaps `key`, `budget`, any input, or the other
+/// output.
 ///
 /// # Safety
 ///
@@ -1550,7 +1600,7 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign_stateless(
     sig_out_len: usize,
     written: *mut usize,
 ) -> c_int {
-    let call = move || {
+    let call = move |arm: OutputArm<'_>| {
         if key.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
@@ -1562,8 +1612,23 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign_stateless(
         if budget.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
-        // SAFETY: `budget` is non-null, checked above; the caller
-        // guarantees it is valid for reads for the duration of this call.
+        if let Err(e) = check_no_aliasing(
+            &[
+                (key.cast::<u8>(), size_of::<PqhsStatefulKey>()),
+                (budget.cast::<u8>(), size_of::<PqhsStatelessBudget>()),
+                (msg, msg_len),
+                (ctx, ctx_len),
+            ],
+            &[
+                (sig_out, sig_out_len),
+                (written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
+        }
+        arm.arm();
+        // SAFETY: `budget` is non-null and verified non-aliased above; the
+        // caller guarantees it is valid for reads for the duration of this call.
         let budget_ref = unsafe { &*budget };
         // Both callbacks are checked here rather than at the point of use.
         // A missing `record` would otherwise surface as
@@ -1572,15 +1637,6 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign_stateless(
         // for a missing `consumed`, which would surface as a read failure.
         if budget_ref.consumed.is_none() || budget_ref.record.is_none() {
             return PQHS_ERR_NULL_POINTER;
-        }
-        if let Err(e) = check_no_aliasing(
-            &[(msg, msg_len), (ctx, ctx_len)],
-            &[
-                (sig_out, sig_out_len),
-                (written.cast::<u8>(), size_of::<usize>()),
-            ],
-        ) {
-            return e;
         }
         let msg = match unsafe { borrow_slice(msg, msg_len) } {
             Ok(s) => s,
@@ -2335,8 +2391,10 @@ mod tests {
             sk_out.iter().all(|&b| b == 0xa5),
             "sk_out must be untouched"
         );
-        assert!(sig.iter().all(|&b| b == 0), "sig_out must hold zeros");
-        sig.fill(0xa5);
+        assert!(
+            sig.iter().all(|&b| b == 0xa5),
+            "pre-aliasing rejection leaves sig_out untouched"
+        );
 
         // The stateless path takes the same check.
         // SAFETY: as above.
@@ -2356,7 +2414,10 @@ mod tests {
             )
         };
         assert_eq!(rc, PQHS_ERR_NULL_POINTER);
-        assert!(sig.iter().all(|&b| b == 0), "sig_out must hold zeros");
+        assert!(
+            sig.iter().all(|&b| b == 0xa5),
+            "pre-aliasing rejection leaves sig_out untouched"
+        );
     }
 
     /// A wrong-length `sk_out` must be caught before the signer runs. When
@@ -3710,7 +3771,8 @@ mod tests {
             )
         };
         assert_eq!(rc, PQHS_ERR_NULL_POINTER);
-        assert!(sig.iter().all(|&b| b == 0), "null written");
+        // Pre-aliasing rejection leaves `sig_out` untouched.
+        assert!(sig.iter().all(|&b| b == 0xa5), "null written");
         assert!(COMMITTED.with(|c| c.borrow().is_empty()));
 
         sig.fill(0xa5);
@@ -3729,8 +3791,147 @@ mod tests {
             )
         };
         assert_eq!(rc, PQHS_ERR_NULL_POINTER);
-        assert!(sig.iter().all(|&b| b == 0), "stateless, null written");
+        // Pre-aliasing rejection leaves `sig_out` untouched.
+        assert!(sig.iter().all(|&b| b == 0xa5), "stateless, null written");
         assert!(SPENT.with(|spent| spent.borrow().is_empty()));
+
+        // Outputs overlapping `PqhsStatefulKey`, `PqhsLeafJournal`, or
+        // `PqhsStatelessBudget` must return `PQHS_ERR_ALIASED_BUFFERS` without
+        // mutating the handle or vtable.
+        let mut journal_mut = test_journal();
+        let rc = unsafe {
+            pqhs_stateful_key_sign(
+                handle,
+                &journal_mut,
+                b"m".as_ptr(),
+                1,
+                std::ptr::null(),
+                0,
+                (&mut journal_mut as *mut PqhsLeafJournal).cast::<u8>(),
+                size_of::<PqhsLeafJournal>(),
+                &mut written,
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_ALIASED_BUFFERS);
+        let rc = unsafe {
+            pqhs_stateful_key_sign(
+                handle,
+                &journal,
+                b"m".as_ptr(),
+                1,
+                std::ptr::null(),
+                0,
+                handle.cast::<u8>(),
+                size_of::<PqhsStatefulKey>(),
+                &mut written,
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_ALIASED_BUFFERS);
+        let rc = unsafe {
+            pqhs_stateful_key_export(
+                handle,
+                handle.cast::<u8>(),
+                size_of::<PqhsStatefulKey>(),
+                &mut written,
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_ALIASED_BUFFERS);
+        let rc = unsafe {
+            pqhs_stateful_key_identity(handle, handle.cast::<u8>(), PQHS_KEY_IDENTITY_LEN)
+        };
+        assert_eq!(rc, PQHS_ERR_ALIASED_BUFFERS);
+        let mut budget_mut = test_budget();
+        let rc = unsafe {
+            pqhs_stateful_key_sign_stateless(
+                handle,
+                &budget_mut,
+                b"m".as_ptr(),
+                1,
+                std::ptr::null(),
+                0,
+                (&mut budget_mut as *mut PqhsStatelessBudget).cast::<u8>(),
+                size_of::<PqhsStatelessBudget>(),
+                &mut written,
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_ALIASED_BUFFERS);
+
+        // Verify entry points reject `valid_out` aliasing any input without
+        // mutating the input byte.
+        let mut pk_buf = [0x31u8; 64];
+        let mut bundle_buf = [0x32u8; 164];
+        let mut msg_buf = [0x33u8; 8];
+        let mut sig_buf = [0x34u8; 16];
+        unsafe {
+            assert_eq!(
+                pqhs_verify_stateful(
+                    5,
+                    pk_buf.as_ptr(),
+                    pk_buf.len(),
+                    msg_buf.as_ptr(),
+                    msg_buf.len(),
+                    std::ptr::null(),
+                    0,
+                    sig_buf.as_ptr(),
+                    sig_buf.len(),
+                    pk_buf.as_mut_ptr().cast::<bool>(),
+                ),
+                PQHS_ERR_ALIASED_BUFFERS
+            );
+            assert_eq!(pk_buf[0], 0x31);
+            assert_eq!(
+                pqhs_verify_stateless(
+                    5,
+                    pk_buf.as_ptr(),
+                    pk_buf.len(),
+                    msg_buf.as_ptr(),
+                    msg_buf.len(),
+                    std::ptr::null(),
+                    0,
+                    sig_buf.as_ptr(),
+                    sig_buf.len(),
+                    msg_buf.as_mut_ptr().cast::<bool>(),
+                ),
+                PQHS_ERR_ALIASED_BUFFERS
+            );
+            assert_eq!(msg_buf[0], 0x33);
+            assert_eq!(
+                pqhs_verify_with_stored_public_key_stateful(
+                    5,
+                    pk_buf.as_ptr(),
+                    pk_buf.len(),
+                    bundle_buf.as_ptr(),
+                    bundle_buf.len(),
+                    msg_buf.as_ptr(),
+                    msg_buf.len(),
+                    std::ptr::null(),
+                    0,
+                    sig_buf.as_ptr(),
+                    sig_buf.len(),
+                    bundle_buf.as_mut_ptr().cast::<bool>(),
+                ),
+                PQHS_ERR_ALIASED_BUFFERS
+            );
+            assert_eq!(bundle_buf[0], 0x32);
+            assert_eq!(
+                pqhs_verify_with_stored_public_key_stateless(
+                    5,
+                    pk_buf.as_ptr(),
+                    pk_buf.len(),
+                    bundle_buf.as_ptr(),
+                    bundle_buf.len(),
+                    msg_buf.as_ptr(),
+                    msg_buf.len(),
+                    std::ptr::null(),
+                    0,
+                    sig_buf.as_ptr(),
+                    sig_buf.len(),
+                    sig_buf.as_mut_ptr().cast::<bool>(),
+                ),
+                PQHS_ERR_ALIASED_BUFFERS
+            );
+            assert_eq!(sig_buf[0], 0x34);
+        }
 
         // SAFETY: `handle` was opened above and has not been freed.
         unsafe { pqhs_stateful_key_free(handle) };

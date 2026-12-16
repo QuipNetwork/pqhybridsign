@@ -529,6 +529,24 @@ static int check_ed_sh_handle(void) {
     rc = pqhs_verify(5, pk, pk_len, third, sizeof(third), ctx, sizeof(ctx), sig, sig_len, &valid);
     failures += expect_rc("ed_sh handle verify third call", rc, PQHS_OK);
     failures += expect_true("ed_sh handle signature after reopen verified", valid);
+
+    /* Output buffers overlapping PqhsStatefulKey, PqhsLeafJournal, or
+     * PqhsStatelessBudget must return PQHS_ERR_ALIASED_BUFFERS without
+     * mutating the handle or vtable. */
+    rc = pqhs_stateful_key_identity(reopened, (uint8_t *)reopened, PQHS_KEY_IDENTITY_LEN);
+    failures += expect_rc("stateful_key_identity aliased with handle", rc,
+                          PQHS_ERR_ALIASED_BUFFERS);
+    rc = pqhs_stateful_key_sign(reopened, &journal, third, sizeof(third), ctx, sizeof(ctx),
+                                (uint8_t *)&journal, sizeof(journal), &sig_len);
+    failures += expect_rc("stateful_key_sign aliased with journal", rc,
+                          PQHS_ERR_ALIASED_BUFFERS);
+    PqhsStatelessBudget handle_budget = make_budget();
+    rc = pqhs_stateful_key_sign_stateless(reopened, &handle_budget, third, sizeof(third), ctx,
+                                          sizeof(ctx), (uint8_t *)&handle_budget,
+                                          sizeof(handle_budget), &sig_len);
+    failures += expect_rc("stateful_key_sign_stateless aliased with budget", rc,
+                          PQHS_ERR_ALIASED_BUFFERS);
+
     pqhs_stateful_key_free(reopened);
 
     /* A null handle is a documented no-op. */
@@ -597,23 +615,25 @@ static int check_stateless_error_cases(void) {
     rc = pqhs_sign(1, sk, sk_len, msg, sizeof(msg), NULL, 0, sig, 1, &sig_len);
     failures += expect_true("short sig_out rejected", rc != PQHS_OK);
 
-    /* A null sig_written, on a call that would otherwise succeed. The call
-     * is refused before it signs: an error code here used to arrive after
-     * the work was done, which invites the caller to sign again. After any
-     * nonzero return sig_out holds zeros, so what an earlier call left in a
-     * reused buffer is gone. */
+    /* A null sig_written, on a call that would otherwise succeed. Because this
+     * fails before pointer/aliasing validation succeeds, sig_out is left
+     * untouched so an aliased input buffer cannot be overwritten. */
     memset(sig, 0xa5, sig_max_len);
     rc = pqhs_sign(1, sk, sk_len, msg, sizeof(msg), NULL, 0, sig, sig_max_len, NULL);
     failures += expect_rc("null sig_written rejected", rc, PQHS_ERR_NULL_POINTER);
-    failures += expect_true("null sig_written left sig_out zeroed", all_zero(sig, sig_max_len));
+    failures += expect_true("null sig_written left sig_out untouched", sig[0] == 0xa5);
 
     rc = pqhs_sign_deterministic(1, sk, sk_len, msg, sizeof(msg), NULL, 0, NULL, 0, sig,
                                   sig_max_len, NULL);
     failures += expect_rc("null sig_written rejected (deterministic)", rc, PQHS_ERR_NULL_POINTER);
 
-    /* The wrong entry point for the suite, in both directions. */
+    /* The wrong entry point for the suite, in both directions. Post-aliasing
+     * errors zero sig_out. */
+    memset(sig, 0xa5, sig_max_len);
     rc = pqhs_sign(5, sk, sk_len, msg, sizeof(msg), NULL, 0, sig, sig_max_len, &sig_len);
     failures += expect_rc("pqhs_sign rejects ED-SH", rc, PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE);
+    failures += expect_true("wrong suite after aliasing left sig_out zeroed",
+                            all_zero(sig, sig_max_len));
     rc = pqhs_keygen_from_seed(5, seed, sizeof(seed), sk, sk_len, pk, pk_len);
     failures += expect_rc("pqhs_keygen_from_seed rejects ED-SH", rc,
                           PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE);
@@ -621,13 +641,16 @@ static int check_stateless_error_cases(void) {
     failures += expect_rc("pqhs_keygen_stateful_from_seed rejects ED-ML-44", rc,
                           PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE);
 
-    /* An unknown suite code. */
+    /* An unknown suite code fails before aliasing validation and leaves
+     * sig_out untouched. */
     memset(sig, 0xa5, sig_max_len);
     rc = pqhs_sign(99, sk, sk_len, msg, sizeof(msg), NULL, 0, sig, sig_max_len, &sig_len);
     failures += expect_rc("unknown suite rejected", rc, PQHS_ERR_INVALID_SUITE);
-    failures += expect_true("unknown suite left sig_out zeroed", all_zero(sig, sig_max_len));
+    failures += expect_true("unknown suite left sig_out untouched", sig[0] == 0xa5);
 
-    /* Aliased sig_out == sk must be rejected without modifying sk. */
+    /* Aliased sig_out == sk must be rejected without modifying sk, including
+     * when a pre-overlap error (invalid suite or NULL sig_written) triggers
+     * first. */
     uint8_t *sk_copy = malloc(sk_len);
     if (!sk_copy) {
         fprintf(stderr, "FAIL: aliased sign allocation\n");
@@ -639,7 +662,39 @@ static int check_stateless_error_cases(void) {
     failures += expect_rc("aliased sig_out/sk rejected", rc, PQHS_ERR_ALIASED_BUFFERS);
     failures += expect_true("aliased sig_out/sk left sk untouched",
                             memcmp(sk, sk_copy, sk_len) == 0);
+    rc = pqhs_sign(99, sk, sk_len, msg, sizeof(msg), NULL, 0, sk, sk_len, &sig_len);
+    failures += expect_rc("invalid suite with aliased sig_out/sk rejected", rc,
+                          PQHS_ERR_INVALID_SUITE);
+    failures += expect_true("invalid suite with aliased sig_out/sk left sk untouched",
+                            memcmp(sk, sk_copy, sk_len) == 0);
+    rc = pqhs_sign(1, sk, sk_len, msg, sizeof(msg), NULL, 0, sk, sk_len, NULL);
+    failures += expect_rc("null sig_written with aliased sig_out/sk rejected", rc,
+                          PQHS_ERR_NULL_POINTER);
+    failures += expect_true("null sig_written with aliased sig_out/sk left sk untouched",
+                            memcmp(sk, sk_copy, sk_len) == 0);
     free(sk_copy);
+
+    /* valid_out aliasing pk, msg, or sig must return PQHS_ERR_ALIASED_BUFFERS
+     * without mutating the input byte. */
+    uint8_t v_pk[32], v_msg[8], v_sig[16];
+    memset(v_pk, 0x42, sizeof(v_pk));
+    memset(v_msg, 0x55, sizeof(v_msg));
+    memset(v_sig, 0x77, sizeof(v_sig));
+    rc = pqhs_verify(1, v_pk, sizeof(v_pk), v_msg, sizeof(v_msg), NULL, 0, v_sig, sizeof(v_sig),
+                     (bool *)v_pk);
+    failures += expect_rc("verify valid_out aliased with pk rejected", rc,
+                          PQHS_ERR_ALIASED_BUFFERS);
+    failures += expect_true("verify valid_out aliased with pk left pk intact", v_pk[0] == 0x42);
+    rc = pqhs_verify(1, v_pk, sizeof(v_pk), v_msg, sizeof(v_msg), NULL, 0, v_sig, sizeof(v_sig),
+                     (bool *)v_msg);
+    failures += expect_rc("verify valid_out aliased with msg rejected", rc,
+                          PQHS_ERR_ALIASED_BUFFERS);
+    failures += expect_true("verify valid_out aliased with msg left msg intact", v_msg[0] == 0x55);
+    rc = pqhs_verify(1, v_pk, sizeof(v_pk), v_msg, sizeof(v_msg), NULL, 0, v_sig, sizeof(v_sig),
+                     (bool *)v_sig);
+    failures += expect_rc("verify valid_out aliased with sig rejected", rc,
+                          PQHS_ERR_ALIASED_BUFFERS);
+    failures += expect_true("verify valid_out aliased with sig left sig intact", v_sig[0] == 0x77);
 
     /* Two NULL pointers with nonzero lengths must return NULL_POINTER (100),
      * never ALIASED_BUFFERS (102). */
