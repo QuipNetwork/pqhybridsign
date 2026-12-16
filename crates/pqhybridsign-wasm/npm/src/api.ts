@@ -666,10 +666,20 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
     },
 
     async deriveHardJunction(parentRoot, chainCode) {
+      checkSeeds({ parentRoot, chainCode });
       return guard((raw) => raw.deriveHardJunction(parentRoot, chainCode));
     },
 
     async deriveHardJunctionPath(parentRoot, chainCodes) {
+      checkSeeds({ parentRoot });
+      if (!Array.isArray(chainCodes)) {
+        throw new TypeError("chainCodes must be an array of Uint8Array");
+      }
+      for (let i = 0; i < chainCodes.length; i++) {
+        if (!(chainCodes[i] instanceof Uint8Array)) {
+          throw new TypeError(`chainCodes[${i}] must be a Uint8Array`);
+        }
+      }
       return guard((raw) => raw.deriveHardJunctionPath(parentRoot, chainCodes));
     },
 
@@ -694,6 +704,10 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
     },
 
     async deriveVrfStatelessKey(suite, root) {
+      if (typeof suite !== "string") {
+        throw new TypeError("suite must be a string");
+      }
+      checkSeeds({ root });
       return guard((raw) => {
         const { key: inner, publicKey } = raw.deriveVrfStatelessKey(suite, root);
 
@@ -752,38 +766,44 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
     },
 
     async keygenFromSeed(suite, seed) {
+      if (typeof suite !== "string") {
+        throw new TypeError("suite must be a string");
+      }
+      checkSeeds({ seed });
       return guard((raw) => {
         const pair = raw.keygenFromSeed(suite, seed);
+        const rawSecret = pair.secretKey;
         try {
-          // Copy both fields out before free(): free() releases the wasm
-          // memory the wasm-bindgen accessors view, and a caller holding
-          // on to either Uint8Array past that point would read freed
-          // memory.
+          // Copy both fields out before free() and wipe the getter-returned
+          // secret buffer so the caller holds the only unzeroized copy.
           return {
             publicKey: pair.publicKey.slice(),
-            secretKey: pair.secretKey.slice(),
+            secretKey: rawSecret.slice(),
           };
         } finally {
+          rawSecret.fill(0);
           pair.free();
         }
       });
     },
 
     async keygenFromComponentSeeds(suite, classicalSeed, pqSeed) {
+      if (typeof suite !== "string") {
+        throw new TypeError("suite must be a string");
+      }
       checkSeeds({ classicalSeed, pqSeed });
       return guard((raw) => {
         const pair = raw.keygenFromComponentSeeds(suite, classicalSeed, pqSeed);
+        const rawSecret = pair.secretKey;
         try {
-          // Copy both fields out before free(), as keygenFromSeed does, and
-          // clear the original secret key so the caller holds the only copy.
-          const secretKey = pair.secretKey;
-          const copy = secretKey.slice();
-          secretKey.fill(0);
+          // Copy both fields out before free() and wipe the getter-returned
+          // secret buffer so the caller holds the only unzeroized copy.
           return {
             publicKey: pair.publicKey.slice(),
-            secretKey: copy,
+            secretKey: rawSecret.slice(),
           };
         } finally {
+          rawSecret.fill(0);
           pair.free();
         }
       });
@@ -798,15 +818,22 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
     },
 
     async keygenStatefulFromSeed(suite, seed, maxStatefulSignatures) {
+      if (typeof suite !== "string") {
+        throw new TypeError("suite must be a string");
+      }
+      checkSeeds({ seed });
       return guard((raw) => {
         const pair = raw.keygenStatefulFromSeed(suite, seed, maxStatefulSignatures);
+        const rawSecret = pair.secretKey;
         try {
-          // Copy both fields out before free(), as keygenFromSeed does.
+          // Copy both fields out before free() and wipe the getter-returned
+          // secret buffer so the caller holds the only unzeroized copy.
           return {
             publicKey: pair.publicKey.slice(),
-            secretKey: pair.secretKey.slice(),
+            secretKey: rawSecret.slice(),
           };
         } finally {
+          rawSecret.fill(0);
           pair.free();
         }
       });
@@ -893,14 +920,16 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
     async signStateful(suite, secretKey, journal, msg, ctx) {
       return guard((raw) => {
         const result = raw.signStateful(suite, secretKey, journal, msg, ctx);
+        const rawNextSecret = result.nextSecretKey;
         try {
-          // Copy both fields out before free(): nextSecretKey especially must
-          // outlive the wasm handle so the caller can persist it.
+          // Copy both fields out before free() and wipe the getter-returned
+          // nextSecretKey buffer so the caller holds the only unzeroized copy.
           return {
             signature: result.signature.slice(),
-            nextSecretKey: result.nextSecretKey.slice(),
+            nextSecretKey: rawNextSecret.slice(),
           };
         } finally {
+          rawNextSecret.fill(0);
           result.free();
         }
       });

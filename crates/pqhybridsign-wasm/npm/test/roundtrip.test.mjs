@@ -467,3 +467,120 @@ test("budget read failures do not record or sign", async () => {
     vrfKey.free();
   }
 });
+
+test("all seed-accepting entry points refuse 32-character strings and non-Uint8Array inputs", async () => {
+  const str32 = "a".repeat(32);
+  const bytes32 = new Uint8Array(32).fill(1);
+  await assert.rejects(() => pqhs.keygenFromSeed("ED-ML-44", str32), TypeError);
+  await assert.rejects(() => pqhs.keygenStatefulFromSeed("ED-SH", str32, 4), TypeError);
+  await assert.rejects(() => pqhs.deriveHardJunction(str32, bytes32), TypeError);
+  await assert.rejects(() => pqhs.deriveHardJunction(bytes32, str32), TypeError);
+  await assert.rejects(() => pqhs.deriveHardJunctionPath(str32, [bytes32]), TypeError);
+  await assert.rejects(() => pqhs.deriveHardJunctionPath(bytes32, str32), TypeError);
+  await assert.rejects(() => pqhs.deriveHardJunctionPath(bytes32, [str32]), TypeError);
+  await assert.rejects(() => pqhs.deriveVrfStatelessKey("ED-SH", str32), TypeError);
+});
+
+test("wrapper invokes secret-key getters once and wipes intermediate Uint8Array copies", async () => {
+  const makePair = (skFill, pkFill) => {
+    const rawSecret = new Uint8Array(16).fill(skFill);
+    const rawPublic = new Uint8Array(8).fill(pkFill);
+    let secretGetterCalls = 0;
+    let freed = false;
+    return {
+      rawSecret,
+      get secretGetterCalls() {
+        return secretGetterCalls;
+      },
+      get freed() {
+        return freed;
+      },
+      pair: {
+        get secretKey() {
+          secretGetterCalls += 1;
+          return rawSecret;
+        },
+        get publicKey() {
+          return rawPublic;
+        },
+        free() {
+          freed = true;
+        },
+      },
+    };
+  };
+
+  const makeSignResult = (skFill, sigFill) => {
+    const rawNextSecret = new Uint8Array(16).fill(skFill);
+    const rawSig = new Uint8Array(12).fill(sigFill);
+    let secretGetterCalls = 0;
+    let freed = false;
+    return {
+      rawNextSecret,
+      get secretGetterCalls() {
+        return secretGetterCalls;
+      },
+      get freed() {
+        return freed;
+      },
+      result: {
+        get nextSecretKey() {
+          secretGetterCalls += 1;
+          return rawNextSecret;
+        },
+        get signature() {
+          return rawSig;
+        },
+        free() {
+          freed = true;
+        },
+      },
+    };
+  };
+
+  const p1 = makePair(0x11, 0x21);
+  const p2 = makePair(0x22, 0x22);
+  const p3 = makePair(0x33, 0x23);
+  const s1 = makeSignResult(0x44, 0x55);
+
+  const mockApi = pqhs.createApi(async () => ({
+    keygenFromSeed: () => p1.pair,
+    keygenFromComponentSeeds: () => p2.pair,
+    keygenStatefulFromSeed: () => p3.pair,
+    signStateful: () => s1.result,
+  }));
+
+  const bytes32 = new Uint8Array(32).fill(9);
+  const out1 = await mockApi.keygenFromSeed("ED-ML-44", bytes32);
+  assert.deepEqual(out1.secretKey, new Uint8Array(16).fill(0x11));
+  assert.equal(p1.secretGetterCalls, 1);
+  assert.ok(p1.rawSecret.every((b) => b === 0), "keygenFromSeed raw secret must be zeroed");
+  assert.equal(p1.freed, true);
+
+  const out2 = await mockApi.keygenFromComponentSeeds("ED-ML-44", bytes32, bytes32);
+  assert.deepEqual(out2.secretKey, new Uint8Array(16).fill(0x22));
+  assert.equal(p2.secretGetterCalls, 1);
+  assert.ok(
+    p2.rawSecret.every((b) => b === 0),
+    "keygenFromComponentSeeds raw secret must be zeroed",
+  );
+  assert.equal(p2.freed, true);
+
+  const out3 = await mockApi.keygenStatefulFromSeed("ED-SH", bytes32, 4);
+  assert.deepEqual(out3.secretKey, new Uint8Array(16).fill(0x33));
+  assert.equal(p3.secretGetterCalls, 1);
+  assert.ok(
+    p3.rawSecret.every((b) => b === 0),
+    "keygenStatefulFromSeed raw secret must be zeroed",
+  );
+  assert.equal(p3.freed, true);
+
+  const out4 = await mockApi.signStateful("ED-SH", bytes32, new MemoryLeafJournal(), MSG, CTX);
+  assert.deepEqual(out4.nextSecretKey, new Uint8Array(16).fill(0x44));
+  assert.equal(s1.secretGetterCalls, 1);
+  assert.ok(
+    s1.rawNextSecret.every((b) => b === 0),
+    "signStateful raw nextSecretKey must be zeroed",
+  );
+  assert.equal(s1.freed, true);
+});
