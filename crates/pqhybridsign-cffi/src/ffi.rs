@@ -10,7 +10,9 @@
 use std::os::raw::c_int;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use crate::error::{PQHS_ERR_BAD_LENGTH, PQHS_ERR_NULL_POINTER, PQHS_ERR_PANIC, PQHS_OK};
+use crate::error::{
+    PQHS_ERR_ALIASED_BUFFERS, PQHS_ERR_BAD_LENGTH, PQHS_ERR_NULL_POINTER, PQHS_ERR_PANIC, PQHS_OK,
+};
 
 /// Borrow `len` bytes from `ptr` as `&[u8]`.
 ///
@@ -75,11 +77,12 @@ pub(crate) unsafe fn borrow_slice_mut<'a>(ptr: *mut u8, len: usize) -> Result<&'
 
 /// Whether `[a, a + a_len)` and `[b, b + b_len)` share any byte.
 ///
-/// Used to reject an aliased `sk`/`sk_out` pair before either slice is
-/// built. Comparing addresses from different allocations is well defined in
-/// Rust (only pointer *arithmetic* across allocations is not), and the ends
-/// saturate so a nonsense length cannot overflow here -- an over-long
-/// length is separately rejected by the borrow helpers above.
+/// Used to reject aliased input/output or output/output buffers before any
+/// Rust slice is built. Comparing addresses from different allocations is well
+/// defined in Rust (only pointer *arithmetic* across allocations is not), and
+/// the ends saturate so a nonsense length cannot overflow here -- an over-long
+/// length is separately rejected by [`check_no_aliasing`] and the borrow
+/// helpers above.
 ///
 /// A zero length occupies no bytes and so overlaps nothing.
 pub(crate) fn ranges_overlap(a: *const u8, a_len: usize, b: *const u8, b_len: usize) -> bool {
@@ -91,6 +94,60 @@ pub(crate) fn ranges_overlap(a: *const u8, a_len: usize, b: *const u8, b_len: us
     let a_end = a_start.saturating_add(a_len);
     let b_end = b_start.saturating_add(b_len);
     a_start < b_end && b_start < a_end
+}
+
+/// Validate every input and output buffer range for null-pointer and length
+/// invariants first, then reject any byte overlap involving an output range.
+///
+/// Checking null pointers across every input and output before testing
+/// `isize::MAX` or [`ranges_overlap`] guarantees that a null pointer paired
+/// with a nonzero length -- including two null pointers or a null pointer
+/// paired with `(size_t)-1` -- always returns [`PQHS_ERR_NULL_POINTER`] rather
+/// than [`PQHS_ERR_ALIASED_BUFFERS`].
+///
+/// Every entry in `outputs` is checked against every other entry in `outputs`
+/// and every entry in `inputs`. Scalar out-parameters (such as `written` or
+/// `sig_written`, passed as `(ptr.cast::<u8>(), size_of::<usize>())`) should
+/// be included in `outputs` so an overlap between a byte buffer and a scalar
+/// out-pointer is rejected as well.
+pub(crate) fn check_no_aliasing(
+    inputs: &[(*const u8, usize)],
+    outputs: &[(*mut u8, usize)],
+) -> Result<(), c_int> {
+    for &(ptr, len) in inputs {
+        if len > 0 && ptr.is_null() {
+            return Err(PQHS_ERR_NULL_POINTER);
+        }
+    }
+    for &(ptr, len) in outputs {
+        if len > 0 && ptr.is_null() {
+            return Err(PQHS_ERR_NULL_POINTER);
+        }
+    }
+    for &(_, len) in inputs {
+        if len > isize::MAX as usize {
+            return Err(PQHS_ERR_BAD_LENGTH);
+        }
+    }
+    for &(_, len) in outputs {
+        if len > isize::MAX as usize {
+            return Err(PQHS_ERR_BAD_LENGTH);
+        }
+    }
+    for (i, &(out_ptr, out_len)) in outputs.iter().enumerate() {
+        let out_const = out_ptr.cast_const();
+        for &(other_ptr, other_len) in &outputs[i + 1..] {
+            if ranges_overlap(out_const, out_len, other_ptr.cast_const(), other_len) {
+                return Err(PQHS_ERR_ALIASED_BUFFERS);
+            }
+        }
+        for &(in_ptr, in_len) in inputs {
+            if ranges_overlap(out_const, out_len, in_ptr, in_len) {
+                return Err(PQHS_ERR_ALIASED_BUFFERS);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Write `value` through `ptr`.
@@ -152,10 +209,11 @@ pub(crate) fn guard(body: impl FnOnce() -> c_int + std::panic::UnwindSafe) -> c_
 /// reuses one buffer therefore never finds an earlier signature, or part of
 /// a new one, behind an error code.
 ///
-/// The one case that cannot be cleared is a buffer this crate cannot
-/// borrow: a null `out` with a nonzero length, or a length above
-/// `isize::MAX`. The call fails on that argument anyway, and there is no
-/// memory to clear.
+/// The two cases that are not cleared are a buffer this crate cannot borrow
+/// (a null `out` with a nonzero length, or a length above `isize::MAX`) and
+/// [`PQHS_ERR_ALIASED_BUFFERS`] (where `out` overlaps an input or another
+/// output buffer, nothing was written, and clearing `out` could overwrite
+/// caller-owned input memory such as a secret key).
 ///
 /// # Safety
 ///
@@ -168,7 +226,7 @@ pub(crate) unsafe fn guard_output(
     body: impl FnOnce() -> c_int + std::panic::UnwindSafe,
 ) -> c_int {
     let code = guard(body);
-    if code != PQHS_OK {
+    if code != PQHS_OK && code != PQHS_ERR_ALIASED_BUFFERS {
         // SAFETY: forwarded to the caller of `guard_output`. `body` has
         // returned or unwound, so the slice it borrowed is gone and this is
         // the only reference to the buffer.
@@ -319,6 +377,49 @@ mod tests {
         // SAFETY: a null pointer is never dereferenced by `guard_output`.
         let rc = unsafe { guard_output(std::ptr::null_mut(), 8, || PQHS_ERR_NULL_POINTER) };
         assert_eq!(rc, PQHS_ERR_NULL_POINTER);
+    }
+
+    #[test]
+    fn check_no_aliasing_reports_null_before_overlap() {
+        let mut buf = [0u8; 16];
+        // Two null pointers with nonzero lengths share address 0 but must
+        // report PQHS_ERR_NULL_POINTER, not PQHS_ERR_ALIASED_BUFFERS.
+        assert_eq!(
+            check_no_aliasing(&[(std::ptr::null(), 8)], &[(std::ptr::null_mut(), 8)]),
+            Err(PQHS_ERR_NULL_POINTER)
+        );
+        // A null pointer with (size_t)-1 paired with a live buffer must still
+        // report PQHS_ERR_NULL_POINTER.
+        assert_eq!(
+            check_no_aliasing(
+                &[(std::ptr::null(), usize::MAX)],
+                &[(buf.as_mut_ptr(), buf.len())]
+            ),
+            Err(PQHS_ERR_NULL_POINTER)
+        );
+        // Overlapping outputs and overlapping input/output are caught.
+        assert_eq!(
+            check_no_aliasing(
+                &[],
+                &[
+                    (buf.as_mut_ptr(), 8),
+                    (unsafe { buf.as_mut_ptr().add(4) }, 8)
+                ]
+            ),
+            Err(PQHS_ERR_ALIASED_BUFFERS)
+        );
+        assert_eq!(
+            check_no_aliasing(&[(buf.as_ptr(), 8)], &[(buf.as_mut_ptr(), 8)]),
+            Err(PQHS_ERR_ALIASED_BUFFERS)
+        );
+    }
+
+    #[test]
+    fn guard_output_leaves_buffer_untouched_on_aliased_error() {
+        let mut out = [0xa5u8; 8];
+        let rc = unsafe { guard_output(out.as_mut_ptr(), out.len(), || PQHS_ERR_ALIASED_BUFFERS) };
+        assert_eq!(rc, PQHS_ERR_ALIASED_BUFFERS);
+        assert_eq!(out, [0xa5u8; 8]);
     }
 
     #[test]

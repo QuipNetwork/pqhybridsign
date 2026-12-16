@@ -6,8 +6,8 @@ use std::os::raw::{c_char, c_int};
 
 use pqhybridsign_abi::{AbiError, BIP39_ROOT_SEED_LEN, CHAIN_CODE_LEN, ROOT_SEED_LEN};
 
-use crate::error::{code_of, PQHS_ERR_ALIASED_BUFFERS, PQHS_ERR_BAD_LENGTH, PQHS_OK};
-use crate::ffi::{borrow_slice, borrow_slice_mut, guard, ranges_overlap};
+use crate::error::{code_of, PQHS_ERR_BAD_LENGTH, PQHS_OK};
+use crate::ffi::{borrow_slice, borrow_slice_mut, check_no_aliasing, guard};
 use crate::suite::suite_from_code;
 
 /// Width in bytes of a hybrid root seed, the `parent` and `out` of
@@ -113,6 +113,7 @@ fn exact_mut<const N: usize>(slice: &mut [u8]) -> Result<&mut [u8; N], c_int> {
 unsafe fn mnemonic_args<'a, const N: usize>(
     mnemonic: *const c_char,
     passphrase: *const c_char,
+    extra_input: Option<&str>,
     out: *mut u8,
     out_len: usize,
 ) -> Result<(&'a str, Option<&'a str>, &'a mut [u8; N]), c_int> {
@@ -120,6 +121,19 @@ unsafe fn mnemonic_args<'a, const N: usize>(
     let mnemonic = unsafe { borrow_required_c_str(mnemonic) }?;
     // SAFETY: forwarded to the caller.
     let passphrase = unsafe { borrow_optional_c_str(passphrase) }?;
+    let mut inputs: [(*const u8, usize); 3] = [(std::ptr::null(), 0); 3];
+    let mut n_inputs = 0usize;
+    inputs[n_inputs] = (mnemonic.as_ptr(), mnemonic.len().saturating_add(1));
+    n_inputs += 1;
+    if let Some(p) = passphrase {
+        inputs[n_inputs] = (p.as_ptr(), p.len().saturating_add(1));
+        n_inputs += 1;
+    }
+    if let Some(e) = extra_input {
+        inputs[n_inputs] = (e.as_ptr(), e.len().saturating_add(1));
+        n_inputs += 1;
+    }
+    check_no_aliasing(&inputs[..n_inputs], &[(out, out_len)])?;
     // SAFETY: forwarded to the caller.
     let out = unsafe { borrow_slice_mut(out, out_len) }?;
     Ok((mnemonic, passphrase, exact_mut::<N>(out)?))
@@ -136,9 +150,7 @@ unsafe fn leaf_args<'a>(
     out: *mut u8,
     out_len: usize,
 ) -> Result<(&'a [u8; BIP39_ROOT_SEED_LEN], &'a mut [u8; ROOT_SEED_LEN]), c_int> {
-    if ranges_overlap(root, root_len, out, out_len) {
-        return Err(PQHS_ERR_ALIASED_BUFFERS);
-    }
+    check_no_aliasing(&[(root, root_len)], &[(out, out_len)])?;
     // SAFETY: forwarded to the caller.
     let root = exact::<BIP39_ROOT_SEED_LEN>(unsafe { borrow_slice(root, root_len) }?)?;
     // SAFETY: forwarded to the caller.
@@ -164,7 +176,8 @@ fn status(result: Result<(), AbiError>) -> c_int {
 /// not valid UTF-8, or `mnemonic` is not a valid English BIP39 mnemonic.
 /// `PQHS_ERR_BAD_LENGTH` if `out_len` is not `PQHS_BIP39_ROOT_SEED_LEN`.
 /// `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or if `out` is null while
-/// `out_len` is nonzero.
+/// `out_len` is nonzero. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps
+/// `mnemonic` or `passphrase`.
 ///
 /// # Safety
 ///
@@ -182,7 +195,9 @@ pub unsafe extern "C" fn pqhs_bip39_root_seed_from_mnemonic(
 ) -> c_int {
     guard(move || {
         // SAFETY: forwarded to the caller.
-        match unsafe { mnemonic_args::<BIP39_ROOT_SEED_LEN>(mnemonic, passphrase, out, out_len) } {
+        match unsafe {
+            mnemonic_args::<BIP39_ROOT_SEED_LEN>(mnemonic, passphrase, None, out, out_len)
+        } {
             Ok((mnemonic, passphrase, out)) => status(
                 pqhybridsign_abi::bip39_root_seed_from_mnemonic(mnemonic, passphrase, out),
             ),
@@ -204,7 +219,7 @@ pub unsafe extern "C" fn pqhs_bip39_root_seed_from_mnemonic(
 /// is `2^31` or more. `PQHS_ERR_BAD_LENGTH` if `root_len` is not
 /// `PQHS_BIP39_ROOT_SEED_LEN` or `out_len` is not `PQHS_ROOT_SEED_LEN`.
 /// `PQHS_ERR_NULL_POINTER` if `root` or `out` is null while its length is
-/// nonzero.
+/// nonzero. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps `root`.
 ///
 /// # Safety
 ///
@@ -284,13 +299,14 @@ unsafe fn substrate_seed(
     out_len: usize,
 ) -> c_int {
     // SAFETY: forwarded to the caller.
-    let path = match unsafe { borrow_optional_c_str(path) } {
-        Ok(p) => p.unwrap_or(""),
+    let path_opt = match unsafe { borrow_optional_c_str(path) } {
+        Ok(p) => p,
         Err(_) => return code_of(AbiError::InvalidDerivationPath),
     };
+    let path_str = path_opt.unwrap_or("");
     // SAFETY: forwarded to the caller.
-    match unsafe { mnemonic_args::<ROOT_SEED_LEN>(mnemonic, password, out, out_len) } {
-        Ok((mnemonic, password, out)) => status(derive(mnemonic, password, path, out)),
+    match unsafe { mnemonic_args::<ROOT_SEED_LEN>(mnemonic, password, path_opt, out, out_len) } {
+        Ok((mnemonic, password, out)) => status(derive(mnemonic, password, path_str, out)),
         Err(e) => e,
     }
 }
@@ -308,7 +324,8 @@ unsafe fn substrate_seed(
 /// non-null `password`) is not valid UTF-8, or `mnemonic` is not a valid
 /// English BIP39 mnemonic. `PQHS_ERR_BAD_LENGTH` if `out_len` is not
 /// `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or
-/// if `out` is null while `out_len` is nonzero.
+/// if `out` is null while `out_len` is nonzero. `PQHS_ERR_ALIASED_BUFFERS`
+/// if `out` overlaps `mnemonic`, `password`, or `path`.
 ///
 /// # Safety
 ///
@@ -400,7 +417,8 @@ pub unsafe extern "C" fn pqhs_substrate_ed25519_seed(
 /// `chain_code_len` is not `PQHS_CHAIN_CODE_LEN`, or if `out_len` is not
 /// `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if the key
 /// derivation function fails. `PQHS_ERR_NULL_POINTER` if a pointer paired
-/// with a nonzero length is null.
+/// with a nonzero length is null. `PQHS_ERR_ALIASED_BUFFERS` if `out`
+/// overlaps `parent` or `chain_code`.
 ///
 /// # Safety
 ///
@@ -419,10 +437,11 @@ pub unsafe extern "C" fn pqhs_derive_hard_junction(
     out_len: usize,
 ) -> c_int {
     guard(move || {
-        if ranges_overlap(parent, parent_len, out, out_len)
-            || ranges_overlap(chain_code, chain_code_len, out, out_len)
-        {
-            return PQHS_ERR_ALIASED_BUFFERS;
+        if let Err(e) = check_no_aliasing(
+            &[(parent, parent_len), (chain_code, chain_code_len)],
+            &[(out, out_len)],
+        ) {
+            return e;
         }
         let parent = match unsafe { borrow_slice(parent, parent_len) } {
             Ok(s) => s,
@@ -481,7 +500,8 @@ pub unsafe extern "C" fn pqhs_derive_hard_junction(
 /// `chain_codes_len` is not a multiple of `PQHS_CHAIN_CODE_LEN`, or if
 /// `out_len` is not `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if
 /// the key derivation function fails. `PQHS_ERR_NULL_POINTER` if a pointer
-/// paired with a nonzero length is null.
+/// paired with a nonzero length is null. `PQHS_ERR_ALIASED_BUFFERS` if `out`
+/// overlaps `parent` or `chain_codes`.
 ///
 /// # Safety
 ///
@@ -500,10 +520,11 @@ pub unsafe extern "C" fn pqhs_derive_hard_junction_path(
     out_len: usize,
 ) -> c_int {
     guard(move || {
-        if ranges_overlap(parent, parent_len, out, out_len)
-            || ranges_overlap(chain_codes, chain_codes_len, out, out_len)
-        {
-            return PQHS_ERR_ALIASED_BUFFERS;
+        if let Err(e) = check_no_aliasing(
+            &[(parent, parent_len), (chain_codes, chain_codes_len)],
+            &[(out, out_len)],
+        ) {
+            return e;
         }
         let parent = match unsafe { borrow_slice(parent, parent_len) } {
             Ok(s) => s,
@@ -541,7 +562,7 @@ pub unsafe extern "C" fn pqhs_derive_hard_junction_path(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::PQHS_ERR_NULL_POINTER;
+    use crate::error::{PQHS_ERR_ALIASED_BUFFERS, PQHS_ERR_NULL_POINTER};
     use std::ffi::CString;
 
     // The standard all-zero-entropy BIP39 test vector.

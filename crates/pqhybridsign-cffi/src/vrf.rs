@@ -9,7 +9,8 @@ use pqhybridsign_abi::{VrfStatelessKey, VRF_OUTPUT_LEN};
 
 use crate::error::{code_of, PQHS_ERR_BAD_LENGTH, PQHS_ERR_NULL_POINTER, PQHS_OK};
 use crate::ffi::{
-    borrow_slice, borrow_slice_mut, guard, guard_infallible, guard_output, write_out,
+    borrow_slice, borrow_slice_mut, check_no_aliasing, guard, guard_infallible, guard_output,
+    write_out,
 };
 use crate::stateful::{FfiBudget, PqhsStatelessBudget};
 use crate::suite::suite_from_code;
@@ -77,6 +78,8 @@ pub unsafe extern "C" fn pqhs_vrf_proof_len(suite: u8, out: *mut usize) -> c_int
 /// failure. That failure is transient and spends nothing, so the same call
 /// is safe to retry. `PQHS_ERR_NULL_POINTER` if a pointer paired with a
 /// nonzero length is null, or if `proof_written` is null.
+/// `PQHS_ERR_ALIASED_BUFFERS` if `proof_out` or `proof_written` overlaps any
+/// input or the other output.
 ///
 /// # Safety
 ///
@@ -107,6 +110,15 @@ pub unsafe extern "C" fn pqhs_vrf_prove(
         // `pqhs_sign` for the same reasoning.
         if proof_written.is_null() {
             return PQHS_ERR_NULL_POINTER;
+        }
+        if let Err(e) = check_no_aliasing(
+            &[(sk, sk_len), (input, input_len)],
+            &[
+                (proof_out, proof_out_len),
+                (proof_written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
         }
         let sk = match unsafe { borrow_slice(sk, sk_len) } {
             Ok(s) => s,
@@ -169,6 +181,15 @@ pub unsafe extern "C" fn pqhs_vrf_prove_deterministic(
         };
         if proof_written.is_null() {
             return PQHS_ERR_NULL_POINTER;
+        }
+        if let Err(e) = check_no_aliasing(
+            &[(sk, sk_len), (input, input_len)],
+            &[
+                (proof_out, proof_out_len),
+                (proof_written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
         }
         let sk = match unsafe { borrow_slice(sk, sk_len) } {
             Ok(s) => s,
@@ -301,7 +322,8 @@ pub unsafe extern "C" fn pqhs_vrf_verify(
 /// public-key length. `PQHS_ERR_INVALID_PROOF` if the proof does not verify
 /// under `pk` and `input`, including a public key or pre-output that does
 /// not decode. `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero
-/// length is null.
+/// length is null. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps any input
+/// buffer.
 ///
 /// After any nonzero return, all `out_len` bytes of `out` hold zeros. A
 /// caller may use the derived bytes as a secret, so an error must not leave
@@ -333,6 +355,17 @@ pub unsafe extern "C" fn pqhs_vrf_make_bytes(
             Ok(s) => s,
             Err(e) => return e,
         };
+        if let Err(e) = check_no_aliasing(
+            &[
+                (pk, pk_len),
+                (input, input_len),
+                (proof, proof_len),
+                (context, context_len),
+            ],
+            &[(out, out_len)],
+        ) {
+            return e;
+        }
         let pk = match unsafe { borrow_slice(pk, pk_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -416,7 +449,8 @@ pub struct PqhsVrfKey {
 /// `PQHS_ERR_COMPONENT_FAILURE` if derivation fails.
 /// `PQHS_ERR_NULL_POINTER` if `out` is null, or if `root` is null while
 /// `root_len` is nonzero. `PQHS_ERR_INVALID_SUITE` if `suite` is not
-/// `1..=6`.
+/// `1..=6`. `PQHS_ERR_ALIASED_BUFFERS` if `pk_out` or `out` overlaps `root`
+/// or the other output.
 ///
 /// # Safety
 ///
@@ -455,6 +489,15 @@ pub unsafe extern "C" fn pqhs_vrf_key_derive(
             pqhybridsign_abi::Suite::EdSh | pqhybridsign_abi::Suite::SrSh
         ) {
             return crate::error::PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE;
+        }
+        if let Err(e) = check_no_aliasing(
+            &[(root, root_len)],
+            &[
+                (pk_out, pk_out_len),
+                (out.cast::<u8>(), size_of::<*mut PqhsVrfKey>()),
+            ],
+        ) {
+            return e;
         }
         let root = match unsafe { borrow_slice(root, root_len) } {
             Ok(s) => s,
@@ -550,7 +593,8 @@ pub unsafe extern "C" fn pqhs_vrf_key_free(key: *mut PqhsVrfKey) {
 /// budget unit, so the same call is safe to retry. `PQHS_ERR_NULL_POINTER`
 /// if `key` is null, if a pointer paired with a nonzero length is null, if
 /// `proof_written` is null, if `budget` is null, or if either of `budget`'s
-/// callbacks is null.
+/// callbacks is null. `PQHS_ERR_ALIASED_BUFFERS` if `proof_out` or
+/// `proof_written` overlaps `input` or the other output.
 ///
 /// # Safety
 ///
@@ -594,6 +638,15 @@ pub unsafe extern "C" fn pqhs_vrf_prove_stateless(
         // for the same reason `pqhs_sign_stateless` checks them up front.
         if budget_ref.consumed.is_none() || budget_ref.record.is_none() {
             return PQHS_ERR_NULL_POINTER;
+        }
+        if let Err(e) = check_no_aliasing(
+            &[(input, input_len)],
+            &[
+                (proof_out, proof_out_len),
+                (proof_written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
         }
         let input = match unsafe { borrow_slice(input, input_len) } {
             Ok(s) => s,
@@ -1645,5 +1698,24 @@ mod tests {
             assert_eq!(rc, PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE, "suite {code}");
             assert!(key_out.is_null(), "suite {code} left *out untouched");
         }
+    }
+
+    #[test]
+    fn vrf_key_derive_rejects_aliased_pk_out_and_root() {
+        let pk_len = pqhybridsign_abi::public_key_len(pqhybridsign_abi::Suite::EdSh);
+        let mut buf = vec![7u8; pk_len];
+        let mut key_out: *mut PqhsVrfKey = std::ptr::null_mut();
+        let rc = unsafe {
+            pqhs_vrf_key_derive(
+                5,
+                buf.as_ptr(),
+                pqhybridsign_abi::ROOT_SEED_LEN,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut key_out,
+            )
+        };
+        assert_eq!(rc, crate::error::PQHS_ERR_ALIASED_BUFFERS);
+        assert!(key_out.is_null());
     }
 }

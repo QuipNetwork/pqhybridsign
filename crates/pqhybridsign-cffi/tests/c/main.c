@@ -627,6 +627,48 @@ static int check_stateless_error_cases(void) {
     failures += expect_rc("unknown suite rejected", rc, PQHS_ERR_INVALID_SUITE);
     failures += expect_true("unknown suite left sig_out zeroed", all_zero(sig, sig_max_len));
 
+    /* Aliased sig_out == sk must be rejected without modifying sk. */
+    uint8_t *sk_copy = malloc(sk_len);
+    if (!sk_copy) {
+        fprintf(stderr, "FAIL: aliased sign allocation\n");
+        failures += 1;
+        goto done;
+    }
+    memcpy(sk_copy, sk, sk_len);
+    rc = pqhs_sign(1, sk, sk_len, msg, sizeof(msg), NULL, 0, sk, sk_len, &sig_len);
+    failures += expect_rc("aliased sig_out/sk rejected", rc, PQHS_ERR_ALIASED_BUFFERS);
+    failures += expect_true("aliased sig_out/sk left sk untouched",
+                            memcmp(sk, sk_copy, sk_len) == 0);
+    free(sk_copy);
+
+    /* Two NULL pointers with nonzero lengths must return NULL_POINTER (100),
+     * never ALIASED_BUFFERS (102). */
+    rc = pqhs_keygen_from_seed(1, NULL, sizeof(seed), NULL, sk_len, pk, pk_len);
+    failures += expect_rc("two NULL buffers in keygen return NULL_POINTER", rc,
+                          PQHS_ERR_NULL_POINTER);
+
+    /* Aliased pk_out == root in pqhs_vrf_key_derive. */
+    size_t ed_sh_pk_len = 0;
+    if (pqhs_public_key_len(5, &ed_sh_pk_len) == PQHS_OK) {
+        uint8_t *vrf_buf = calloc(1, ed_sh_pk_len);
+        PqhsVrfKey *vrf_key = NULL;
+        if (!vrf_buf) {
+            fprintf(stderr, "FAIL: vrf aliasing allocation\n");
+            failures += 1;
+            goto done;
+        }
+        rc = pqhs_vrf_key_derive(5, vrf_buf, PQHS_ROOT_SEED_LEN, vrf_buf, ed_sh_pk_len, &vrf_key);
+        failures += expect_rc("aliased pk_out/root in vrf_key_derive rejected", rc,
+                              PQHS_ERR_ALIASED_BUFFERS);
+        failures += expect_true("aliased vrf_key_derive left handle NULL", vrf_key == NULL);
+        rc = pqhs_vrf_key_derive(5, NULL, PQHS_ROOT_SEED_LEN, NULL, ed_sh_pk_len, &vrf_key);
+        failures += expect_rc("two NULL buffers in vrf_key_derive return NULL_POINTER", rc,
+                              PQHS_ERR_NULL_POINTER);
+        free(vrf_buf);
+    } else {
+        failures += expect_true("ed_sh public_key_len for vrf aliasing check", 0);
+    }
+
 done:
     free(sk);
     free(pk);
@@ -728,6 +770,13 @@ static int check_stateful_error_cases(void) {
                              sk_len / 2, sig, sig_max_len, &sig_len);
     failures += expect_true("partially aliased sk/sk_out rejected", rc != PQHS_OK);
     failures += expect_true("partially aliased sk/sk_out spent no leaf", g_commit_calls == 0);
+
+    /* Overlapping sk_out and sig_out must also be rejected before any leaf is
+     * spent or either mutable slice is created. */
+    rc = pqhs_sign_stateful(5, sk, sk_len, &journal, msg, sizeof(msg), NULL, 0, sig, sk_len, sig,
+                             sig_max_len, &sig_len);
+    failures += expect_rc("aliased sk_out/sig_out rejected", rc, PQHS_ERR_ALIASED_BUFFERS);
+    failures += expect_true("aliased sk_out/sig_out spent no leaf", g_commit_calls == 0);
 
     /* --- The wrong entry point for the suite. --- */
     rc = pqhs_sign_stateful(1, sk, sk_len, &journal, msg, sizeof(msg), NULL, 0, sk_out, sk_len,

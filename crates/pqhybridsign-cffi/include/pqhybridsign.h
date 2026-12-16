@@ -78,16 +78,19 @@
  * signature or proof length, and it holds for every signing and proving
  * function here and for every error code, an argument rejection and
  * PQHS_ERR_PANIC included. pqhs_vrf_make_bytes keeps the same rule for
- * `out`, because a caller may use the derived bytes as a secret. The one exception is an output pointer that is
- * itself unusable -- null with a nonzero length, or a length above
- * PTRDIFF_MAX -- because there is no memory to clear. `sk_out` is not
- * covered by this rule; "What an error code means" above says when it is
- * written.
+ * `out`, because a caller may use the derived bytes as a secret. The two
+ * exceptions are an output pointer that is itself unusable -- null with a
+ * nonzero length, or a length above PTRDIFF_MAX -- and
+ * PQHS_ERR_ALIASED_BUFFERS, where the output buffer overlaps another argument
+ * and nothing was written so clearing it could overwrite caller input memory.
+ * `sk_out` is not covered by this rule; "What an error code means" above says
+ * when it is written.
  *
- * No two pointer arguments to one call may refer to overlapping memory.
- * pqhs_sign_stateful detects and refuses the one overlap a C integrator is
- * most likely to write by accident, `sk_out == sk`; every other pair is the
- * caller's obligation to keep apart.
+ * No output pointer argument (buffer or scalar out-parameter) may overlap
+ * any other output pointer or any input buffer in the same call. Output-
+ * writing entry points detect such overlaps after validating null-pointer
+ * invariants and refuse the call with PQHS_ERR_ALIASED_BUFFERS without
+ * reading or writing either buffer.
  *
  * The opaque handles, PqhsStatefulKey and PqhsVrfKey, are not passed this
  * way and are the one exception: pqhs_stateful_key_open and
@@ -419,9 +422,8 @@
  * This crate's own code, for the same reason as
  * [`PQHS_ERR_NULL_POINTER`]: [`pqhybridsign_abi`] receives Rust slices,
  * which cannot overlap in the first place. Nothing was read, written or
- * spent. Today this is raised only for an `sk`/`sk_out` pair in
- * [`crate::pqhs_sign_stateful`], where passing the same buffer twice is
- * the most natural way to write an in-place key update in C.
+ * spent. Raised by every output-writing entry point when an output buffer
+ * (or scalar out-parameter) overlaps another output or any input buffer.
  */
 #define PQHS_ERR_ALIASED_BUFFERS 102
 
@@ -757,7 +759,8 @@ const char *pqhs_error_message(int code);
  * instead. `PQHS_ERR_BAD_LENGTH` if `seed` is not 32 bytes, or `sk_out`/
  * `pk_out` are not exactly the suite's key lengths.
  * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
- * null.
+ * null. `PQHS_ERR_ALIASED_BUFFERS` if `sk_out` or `pk_out` overlaps `seed`
+ * or the other output buffer.
  *
  * # Safety
  *
@@ -820,7 +823,8 @@ int pqhs_keygen_from_component_seeds(uint8_t suite,
  * not exactly the suite's key lengths. `PQHS_ERR_COMPONENT_FAILURE` if
  * `max_stateful_signatures` is zero or exceeds the component's leaf
  * capacity limit. `PQHS_ERR_NULL_POINTER` if a pointer paired with a
- * nonzero length is null.
+ * nonzero length is null. `PQHS_ERR_ALIASED_BUFFERS` if `sk_out` or
+ * `pk_out` overlaps `seed` or the other output buffer.
  *
  * # Safety
  *
@@ -873,7 +877,8 @@ const char *pqhs_profile_name(void);
  * not valid UTF-8, or `mnemonic` is not a valid English BIP39 mnemonic.
  * `PQHS_ERR_BAD_LENGTH` if `out_len` is not `PQHS_BIP39_ROOT_SEED_LEN`.
  * `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or if `out` is null while
- * `out_len` is nonzero.
+ * `out_len` is nonzero. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps
+ * `mnemonic` or `passphrase`.
  *
  * # Safety
  *
@@ -902,7 +907,7 @@ int pqhs_bip39_root_seed_from_mnemonic(const char *mnemonic,
  * is `2^31` or more. `PQHS_ERR_BAD_LENGTH` if `root_len` is not
  * `PQHS_BIP39_ROOT_SEED_LEN` or `out_len` is not `PQHS_ROOT_SEED_LEN`.
  * `PQHS_ERR_NULL_POINTER` if `root` or `out` is null while its length is
- * nonzero.
+ * nonzero. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps `root`.
  *
  * # Safety
  *
@@ -953,7 +958,8 @@ int pqhs_ed25519_bip44_seed(const uint8_t *root,
  * non-null `password`) is not valid UTF-8, or `mnemonic` is not a valid
  * English BIP39 mnemonic. `PQHS_ERR_BAD_LENGTH` if `out_len` is not
  * `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or
- * if `out` is null while `out_len` is nonzero.
+ * if `out` is null while `out_len` is nonzero. `PQHS_ERR_ALIASED_BUFFERS`
+ * if `out` overlaps `mnemonic`, `password`, or `path`.
  *
  * # Safety
  *
@@ -1015,7 +1021,8 @@ int pqhs_substrate_ed25519_seed(const char *mnemonic,
  * `chain_code_len` is not `PQHS_CHAIN_CODE_LEN`, or if `out_len` is not
  * `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if the key
  * derivation function fails. `PQHS_ERR_NULL_POINTER` if a pointer paired
- * with a nonzero length is null.
+ * with a nonzero length is null. `PQHS_ERR_ALIASED_BUFFERS` if `out`
+ * overlaps `parent` or `chain_code`.
  *
  * # Safety
  *
@@ -1059,7 +1066,8 @@ int pqhs_derive_hard_junction(const uint8_t *parent,
  * `chain_codes_len` is not a multiple of `PQHS_CHAIN_CODE_LEN`, or if
  * `out_len` is not `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if
  * the key derivation function fails. `PQHS_ERR_NULL_POINTER` if a pointer
- * paired with a nonzero length is null.
+ * paired with a nonzero length is null. `PQHS_ERR_ALIASED_BUFFERS` if `out`
+ * overlaps `parent` or `chain_codes`.
  *
  * # Safety
  *
@@ -1098,6 +1106,8 @@ int pqhs_derive_hard_junction_path(const uint8_t *parent,
  * failure. That failure is transient and spends nothing, so the same call
  * is safe to retry. `PQHS_ERR_NULL_POINTER` if a pointer paired with a
  * nonzero length is null, or if `sig_written` is null.
+ * `PQHS_ERR_ALIASED_BUFFERS` if `sig_out` or `sig_written` overlaps any
+ * input or the other output.
  *
  * # Safety
  *
@@ -1330,6 +1340,7 @@ int pqhs_adopt_key(const PqhsLeafJournal *journal, const uint8_t *key, size_t ke
  * and so no identity. `PQHS_ERR_BAD_LENGTH` if `pk` is not the suite's
  * public key length or `out_len` is not [`PQHS_KEY_IDENTITY_LEN`].
  * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is null.
+ * `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps `pk`.
  *
  * # Safety
  *
@@ -1360,6 +1371,7 @@ int pqhs_key_identity(uint8_t suite,
  * `suite` or `out_len` is not [`PQHS_KEY_IDENTITY_LEN`].
  * `PQHS_ERR_COMPONENT_FAILURE` if the blob does not import.
  * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is null.
+ * `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps `sk`.
  *
  * # Safety
  *
@@ -1434,7 +1446,8 @@ int pqhs_key_identity_from_secret_key(uint8_t suite,
  * `PQHS_ERR_NULL_POINTER` if `journal` is null
  * or any of its four callbacks is null, if `sig_written` is null, or if any
  * buffer pointer paired with a nonzero length is null.
- * `PQHS_ERR_ALIASED_BUFFERS` if `sk` and `sk_out` overlap.
+ * `PQHS_ERR_ALIASED_BUFFERS` if any output (`sk_out`, `sig_out`, or
+ * `sig_written`) overlaps another output or any input buffer.
  *
  * # Safety
  *
@@ -1442,13 +1455,11 @@ int pqhs_key_identity_from_secret_key(uint8_t suite,
  * access (reads for `sk`/`journal`/`msg`/`ctx`, writes for
  * `sk_out`/`sig_out`/`sig_written`) for exactly its paired length in
  * bytes, and must not be aliased by another live pointer for the duration
- * of this call. The `sk`/`sk_out` pair is the one overlap this function
- * detects and refuses rather than leaving to the caller; every other pair
- * is still the caller's obligation. A null pointer is only valid when its
- * paired length is `0`; `journal`, if non-null, must point to a valid
- * `PqhsLeafJournal` whose `ctx` is a pointer its own callbacks are
- * prepared to receive, and whose callbacks do not call back into this
- * library (see [`PqhsLeafJournal`]).
+ * of this call. A null pointer is only valid when its paired length is
+ * `0`; `journal`, if non-null, must point to a valid `PqhsLeafJournal`
+ * whose `ctx` is a pointer its own callbacks are prepared to receive, and
+ * whose callbacks do not call back into this library (see
+ * [`PqhsLeafJournal`]).
  */
 int pqhs_sign_stateful(uint8_t suite,
                        const uint8_t *sk,
@@ -1490,7 +1501,8 @@ int pqhs_sign_stateful(uint8_t suite,
  * `PQHS_ERR_STATELESS_BUDGET_EXHAUSTED` if this key's stateless budget is
  * spent; nothing was recorded and no signature was built.
  * `PQHS_ERR_BUDGET_STORE_FAILED` if `record` reported the write did not
- * become durable; nothing was recorded either.
+ * become durable; nothing was recorded either. `PQHS_ERR_ALIASED_BUFFERS`
+ * if `sig_out` or `sig_written` overlaps any input or the other output.
  *
  * # Safety
  *
@@ -1707,7 +1719,7 @@ int pqhs_verify_with_stored_public_key_stateless(uint8_t suite,
  * `PQHS_ERR_COMPONENT_FAILURE` if the blob does not import.
  * `PQHS_ERR_NULL_POINTER` if `out` is null, or if `sk` is null while
  * `sk_len` is nonzero. `PQHS_ERR_INVALID_SUITE` if `suite` is not
- * `1..=6`.
+ * `1..=6`. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps `sk`.
  *
  * # Safety
  *
@@ -1748,7 +1760,8 @@ void pqhs_stateful_key_free(PqhsStatefulKey *key);
  * [`pqhs_secret_key_len`](crate::pqhs_secret_key_len) bytes.
  * `PQHS_ERR_COMPONENT_FAILURE` if the key does not export.
  * `PQHS_ERR_NULL_POINTER` if `key` or `written` is null, or if `sk_out`
- * is null while `sk_out_len` is nonzero.
+ * is null while `sk_out_len` is nonzero. `PQHS_ERR_ALIASED_BUFFERS` if
+ * `sk_out` overlaps `written`.
  *
  * # Safety
  *
@@ -1820,7 +1833,8 @@ int pqhs_stateful_key_identity(const PqhsStatefulKey *key, uint8_t *out, size_t 
  * commit; nothing was spent. `PQHS_ERR_NULL_POINTER` if `key` is null,
  * if `journal` is null or any of its four callbacks is null, if
  * `written` is null, or if any buffer pointer paired with a nonzero
- * length is null.
+ * length is null. `PQHS_ERR_ALIASED_BUFFERS` if `sig_out` or `written`
+ * overlaps any input or the other output.
  *
  * # Safety
  *
@@ -1868,7 +1882,8 @@ int pqhs_stateful_key_sign(PqhsStatefulKey *key,
  * `PQHS_ERR_STATELESS_BUDGET_EXHAUSTED` if this key's stateless budget is
  * spent; nothing was recorded and no signature was built.
  * `PQHS_ERR_BUDGET_STORE_FAILED` if `record` reported the write did not
- * become durable; nothing was recorded either.
+ * become durable; nothing was recorded either. `PQHS_ERR_ALIASED_BUFFERS`
+ * if `sig_out` or `written` overlaps any input or the other output.
  *
  * # Safety
  *
@@ -1937,6 +1952,8 @@ int pqhs_vrf_proof_len(uint8_t suite, size_t *out);
  * failure. That failure is transient and spends nothing, so the same call
  * is safe to retry. `PQHS_ERR_NULL_POINTER` if a pointer paired with a
  * nonzero length is null, or if `proof_written` is null.
+ * `PQHS_ERR_ALIASED_BUFFERS` if `proof_out` or `proof_written` overlaps any
+ * input or the other output.
  *
  * # Safety
  *
@@ -2061,7 +2078,8 @@ int pqhs_vrf_verify(uint8_t suite,
  * public-key length. `PQHS_ERR_INVALID_PROOF` if the proof does not verify
  * under `pk` and `input`, including a public key or pre-output that does
  * not decode. `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero
- * length is null.
+ * length is null. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps any input
+ * buffer.
  *
  * After any nonzero return, all `out_len` bytes of `out` hold zeros. A
  * caller may use the derived bytes as a secret, so an error must not leave
@@ -2115,7 +2133,8 @@ int pqhs_vrf_make_bytes(uint8_t suite,
  * `PQHS_ERR_COMPONENT_FAILURE` if derivation fails.
  * `PQHS_ERR_NULL_POINTER` if `out` is null, or if `root` is null while
  * `root_len` is nonzero. `PQHS_ERR_INVALID_SUITE` if `suite` is not
- * `1..=6`.
+ * `1..=6`. `PQHS_ERR_ALIASED_BUFFERS` if `pk_out` or `out` overlaps `root`
+ * or the other output.
  *
  * # Safety
  *
@@ -2177,7 +2196,8 @@ void pqhs_vrf_key_free(PqhsVrfKey *key);
  * budget unit, so the same call is safe to retry. `PQHS_ERR_NULL_POINTER`
  * if `key` is null, if a pointer paired with a nonzero length is null, if
  * `proof_written` is null, if `budget` is null, or if either of `budget`'s
- * callbacks is null.
+ * callbacks is null. `PQHS_ERR_ALIASED_BUFFERS` if `proof_out` or
+ * `proof_written` overlaps `input` or the other output.
  *
  * # Safety
  *

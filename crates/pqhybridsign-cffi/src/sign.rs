@@ -7,7 +7,9 @@ use std::os::raw::c_int;
 use rand_core::OsRng;
 
 use crate::error::{PQHS_ERR_NULL_POINTER, PQHS_OK};
-use crate::ffi::{borrow_slice, borrow_slice_mut, guard, guard_output, write_out};
+use crate::ffi::{
+    borrow_slice, borrow_slice_mut, check_no_aliasing, guard, guard_output, write_out,
+};
 use crate::suite::suite_from_code;
 
 /// Hedged (randomized) signing for `suite`. Writes the signature into
@@ -31,6 +33,8 @@ use crate::suite::suite_from_code;
 /// failure. That failure is transient and spends nothing, so the same call
 /// is safe to retry. `PQHS_ERR_NULL_POINTER` if a pointer paired with a
 /// nonzero length is null, or if `sig_written` is null.
+/// `PQHS_ERR_ALIASED_BUFFERS` if `sig_out` or `sig_written` overlaps any
+/// input or the other output.
 ///
 /// # Safety
 ///
@@ -65,6 +69,15 @@ pub unsafe extern "C" fn pqhs_sign(
         // discard a perfectly good signature and sign the message again.
         if sig_written.is_null() {
             return PQHS_ERR_NULL_POINTER;
+        }
+        if let Err(e) = check_no_aliasing(
+            &[(sk, sk_len), (msg, msg_len), (ctx, ctx_len)],
+            &[
+                (sig_out, sig_out_len),
+                (sig_written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
         }
         let sk = match unsafe { borrow_slice(sk, sk_len) } {
             Ok(s) => s,
@@ -138,6 +151,20 @@ pub unsafe extern "C" fn pqhs_sign_deterministic(
         // `write_out` that consumes it.
         if sig_written.is_null() {
             return PQHS_ERR_NULL_POINTER;
+        }
+        if let Err(e) = check_no_aliasing(
+            &[
+                (sk, sk_len),
+                (msg, msg_len),
+                (ctx, ctx_len),
+                (nonce, nonce_len),
+            ],
+            &[
+                (sig_out, sig_out_len),
+                (sig_written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
         }
         let sk = match unsafe { borrow_slice(sk, sk_len) } {
             Ok(s) => s,
@@ -876,5 +903,42 @@ mod tests {
             )
         };
         assert_eq!(rc, PQHS_ERR_NULL_POINTER);
+    }
+
+    #[test]
+    fn sign_rejects_aliased_sig_out_and_sk() {
+        let mut sk = vec![0u8; pqhybridsign_abi::secret_key_len(pqhybridsign_abi::Suite::EdMl44)];
+        let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(pqhybridsign_abi::Suite::EdMl44)];
+        let seed = [11u8; 32];
+        unsafe {
+            assert_eq!(
+                pqhs_keygen_from_seed(
+                    1,
+                    seed.as_ptr(),
+                    seed.len(),
+                    sk.as_mut_ptr(),
+                    sk.len(),
+                    pk.as_mut_ptr(),
+                    pk.len()
+                ),
+                PQHS_OK
+            );
+            let snapshot = sk.clone();
+            let mut written = 0usize;
+            let rc = pqhs_sign(
+                1,
+                sk.as_ptr(),
+                sk.len(),
+                b"m".as_ptr(),
+                1,
+                std::ptr::null(),
+                0,
+                sk.as_mut_ptr(),
+                sk.len(),
+                &mut written,
+            );
+            assert_eq!(rc, crate::error::PQHS_ERR_ALIASED_BUFFERS);
+            assert_eq!(sk, snapshot, "aliased pqhs_sign must not overwrite sk");
+        }
     }
 }

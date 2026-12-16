@@ -16,8 +16,10 @@ use pqhybridsign_abi::{
     BudgetKey, KeyIdentity, LeafJournal, StatelessBudgetStore, KEY_IDENTITY_LEN,
 };
 
-use crate::error::{PQHS_ERR_ALIASED_BUFFERS, PQHS_ERR_BAD_LENGTH, PQHS_ERR_NULL_POINTER, PQHS_OK};
-use crate::ffi::{borrow_slice, borrow_slice_mut, guard, guard_output, ranges_overlap, write_out};
+use crate::error::{PQHS_ERR_BAD_LENGTH, PQHS_ERR_NULL_POINTER, PQHS_OK};
+use crate::ffi::{
+    borrow_slice, borrow_slice_mut, check_no_aliasing, guard, guard_output, write_out,
+};
 use crate::suite::suite_from_code;
 
 /// Width in bytes of a key identity: the value
@@ -386,6 +388,7 @@ pub unsafe extern "C" fn pqhs_adopt_key(
 /// and so no identity. `PQHS_ERR_BAD_LENGTH` if `pk` is not the suite's
 /// public key length or `out_len` is not [`PQHS_KEY_IDENTITY_LEN`].
 /// `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is null.
+/// `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps `pk`.
 ///
 /// # Safety
 ///
@@ -406,6 +409,9 @@ pub unsafe extern "C" fn pqhs_key_identity(
             Ok(s) => s,
             Err(e) => return e,
         };
+        if let Err(e) = check_no_aliasing(&[(pk, pk_len)], &[(out, out_len)]) {
+            return e;
+        }
         let pk = match unsafe { borrow_slice(pk, pk_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -433,6 +439,7 @@ pub unsafe extern "C" fn pqhs_key_identity(
 /// `suite` or `out_len` is not [`PQHS_KEY_IDENTITY_LEN`].
 /// `PQHS_ERR_COMPONENT_FAILURE` if the blob does not import.
 /// `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is null.
+/// `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps `sk`.
 ///
 /// # Safety
 ///
@@ -453,6 +460,9 @@ pub unsafe extern "C" fn pqhs_key_identity_from_secret_key(
             Ok(s) => s,
             Err(e) => return e,
         };
+        if let Err(e) = check_no_aliasing(&[(sk, sk_len)], &[(out, out_len)]) {
+            return e;
+        }
         let sk = match unsafe { borrow_slice(sk, sk_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -545,7 +555,8 @@ fn write_identity(
 /// `PQHS_ERR_NULL_POINTER` if `journal` is null
 /// or any of its four callbacks is null, if `sig_written` is null, or if any
 /// buffer pointer paired with a nonzero length is null.
-/// `PQHS_ERR_ALIASED_BUFFERS` if `sk` and `sk_out` overlap.
+/// `PQHS_ERR_ALIASED_BUFFERS` if any output (`sk_out`, `sig_out`, or
+/// `sig_written`) overlaps another output or any input buffer.
 ///
 /// # Safety
 ///
@@ -553,13 +564,11 @@ fn write_identity(
 /// access (reads for `sk`/`journal`/`msg`/`ctx`, writes for
 /// `sk_out`/`sig_out`/`sig_written`) for exactly its paired length in
 /// bytes, and must not be aliased by another live pointer for the duration
-/// of this call. The `sk`/`sk_out` pair is the one overlap this function
-/// detects and refuses rather than leaving to the caller; every other pair
-/// is still the caller's obligation. A null pointer is only valid when its
-/// paired length is `0`; `journal`, if non-null, must point to a valid
-/// `PqhsLeafJournal` whose `ctx` is a pointer its own callbacks are
-/// prepared to receive, and whose callbacks do not call back into this
-/// library (see [`PqhsLeafJournal`]).
+/// of this call. A null pointer is only valid when its paired length is
+/// `0`; `journal`, if non-null, must point to a valid `PqhsLeafJournal`
+/// whose `ctx` is a pointer its own callbacks are prepared to receive, and
+/// whose callbacks do not call back into this library (see
+/// [`PqhsLeafJournal`]).
 #[no_mangle]
 pub unsafe extern "C" fn pqhs_sign_stateful(
     suite: u8,
@@ -592,24 +601,6 @@ pub unsafe extern "C" fn pqhs_sign_stateful(
         if sig_written.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
-        // Refused before either slice exists. Manufacturing a `&[u8]` and a
-        // `&mut [u8]` over the same bytes violates Rust's exclusivity rule
-        // and reaches the optimizer with `noalias` on both, so it is
-        // undefined behaviour rather than merely unspecified -- and the
-        // corruption it would license is a wrong leaf counter in a stateful
-        // secret key, which is silent, not a crash. Partial overlap is the
-        // same defect as the exact `sk_out == sk` case and is caught too.
-        //
-        // Two null pointers both read as address zero, which would look
-        // like an overlap. Skip them: the borrow helpers below report
-        // `PQHS_ERR_NULL_POINTER` for a null buffer, which tells the caller
-        // more than an aliasing complaint would.
-        if !sk.is_null()
-            && !sk_out.is_null()
-            && ranges_overlap(sk, sk_len, sk_out.cast_const(), sk_out_len)
-        {
-            return PQHS_ERR_ALIASED_BUFFERS;
-        }
         // SAFETY: `journal` is non-null, checked above; the caller
         // guarantees it is valid for reads for the duration of this call.
         let journal_ref = unsafe { &*journal };
@@ -624,6 +615,19 @@ pub unsafe extern "C" fn pqhs_sign_stateful(
             || journal_ref.bind_key.is_none()
         {
             return PQHS_ERR_NULL_POINTER;
+        }
+        // Validate null-pointer and length invariants first, then refuse any
+        // overlap between outputs (`sk_out`, `sig_out`, `sig_written`) and
+        // other outputs or inputs before building any Rust slices.
+        if let Err(e) = check_no_aliasing(
+            &[(sk, sk_len), (msg, msg_len), (ctx, ctx_len)],
+            &[
+                (sk_out, sk_out_len),
+                (sig_out, sig_out_len),
+                (sig_written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
         }
         let sk = match unsafe { borrow_slice(sk, sk_len) } {
             Ok(s) => s,
@@ -692,7 +696,8 @@ pub unsafe extern "C" fn pqhs_sign_stateful(
 /// `PQHS_ERR_STATELESS_BUDGET_EXHAUSTED` if this key's stateless budget is
 /// spent; nothing was recorded and no signature was built.
 /// `PQHS_ERR_BUDGET_STORE_FAILED` if `record` reported the write did not
-/// become durable; nothing was recorded either.
+/// become durable; nothing was recorded either. `PQHS_ERR_ALIASED_BUFFERS`
+/// if `sig_out` or `sig_written` overlaps any input or the other output.
 ///
 /// # Safety
 ///
@@ -742,6 +747,15 @@ pub unsafe extern "C" fn pqhs_sign_stateless(
         // for a missing `consumed`, which would surface as a read failure.
         if budget_ref.consumed.is_none() || budget_ref.record.is_none() {
             return PQHS_ERR_NULL_POINTER;
+        }
+        if let Err(e) = check_no_aliasing(
+            &[(sk, sk_len), (msg, msg_len), (ctx, ctx_len)],
+            &[
+                (sig_out, sig_out_len),
+                (sig_written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
         }
         let sk = match unsafe { borrow_slice(sk, sk_len) } {
             Ok(s) => s,
@@ -1168,7 +1182,7 @@ pub struct PqhsStatefulKey {
 /// `PQHS_ERR_COMPONENT_FAILURE` if the blob does not import.
 /// `PQHS_ERR_NULL_POINTER` if `out` is null, or if `sk` is null while
 /// `sk_len` is nonzero. `PQHS_ERR_INVALID_SUITE` if `suite` is not
-/// `1..=6`.
+/// `1..=6`. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps `sk`.
 ///
 /// # Safety
 ///
@@ -1193,6 +1207,12 @@ pub unsafe extern "C" fn pqhs_stateful_key_open(
             Ok(s) => s,
             Err(e) => return e,
         };
+        if let Err(e) = check_no_aliasing(
+            &[(sk, sk_len)],
+            &[(out.cast::<u8>(), size_of::<*mut PqhsStatefulKey>())],
+        ) {
+            return e;
+        }
         let sk = match unsafe { borrow_slice(sk, sk_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -1256,7 +1276,8 @@ pub unsafe extern "C" fn pqhs_stateful_key_free(key: *mut PqhsStatefulKey) {
 /// [`pqhs_secret_key_len`](crate::pqhs_secret_key_len) bytes.
 /// `PQHS_ERR_COMPONENT_FAILURE` if the key does not export.
 /// `PQHS_ERR_NULL_POINTER` if `key` or `written` is null, or if `sk_out`
-/// is null while `sk_out_len` is nonzero.
+/// is null while `sk_out_len` is nonzero. `PQHS_ERR_ALIASED_BUFFERS` if
+/// `sk_out` overlaps `written`.
 ///
 /// # Safety
 ///
@@ -1281,6 +1302,15 @@ pub unsafe extern "C" fn pqhs_stateful_key_export(
         }
         if written.is_null() {
             return PQHS_ERR_NULL_POINTER;
+        }
+        if let Err(e) = check_no_aliasing(
+            &[],
+            &[
+                (sk_out, sk_out_len),
+                (written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
         }
         let sk_out = match unsafe { borrow_slice_mut(sk_out, sk_out_len) } {
             Ok(s) => s,
@@ -1369,7 +1399,8 @@ pub unsafe extern "C" fn pqhs_stateful_key_identity(
 /// commit; nothing was spent. `PQHS_ERR_NULL_POINTER` if `key` is null,
 /// if `journal` is null or any of its four callbacks is null, if
 /// `written` is null, or if any buffer pointer paired with a nonzero
-/// length is null.
+/// length is null. `PQHS_ERR_ALIASED_BUFFERS` if `sig_out` or `written`
+/// overlaps any input or the other output.
 ///
 /// # Safety
 ///
@@ -1425,6 +1456,15 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign(
             || journal_ref.bind_key.is_none()
         {
             return PQHS_ERR_NULL_POINTER;
+        }
+        if let Err(e) = check_no_aliasing(
+            &[(msg, msg_len), (ctx, ctx_len)],
+            &[
+                (sig_out, sig_out_len),
+                (written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
         }
         let msg = match unsafe { borrow_slice(msg, msg_len) } {
             Ok(s) => s,
@@ -1482,7 +1522,8 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign(
 /// `PQHS_ERR_STATELESS_BUDGET_EXHAUSTED` if this key's stateless budget is
 /// spent; nothing was recorded and no signature was built.
 /// `PQHS_ERR_BUDGET_STORE_FAILED` if `record` reported the write did not
-/// become durable; nothing was recorded either.
+/// become durable; nothing was recorded either. `PQHS_ERR_ALIASED_BUFFERS`
+/// if `sig_out` or `written` overlaps any input or the other output.
 ///
 /// # Safety
 ///
@@ -1532,6 +1573,15 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign_stateless(
         if budget_ref.consumed.is_none() || budget_ref.record.is_none() {
             return PQHS_ERR_NULL_POINTER;
         }
+        if let Err(e) = check_no_aliasing(
+            &[(msg, msg_len), (ctx, ctx_len)],
+            &[
+                (sig_out, sig_out_len),
+                (written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
+        }
         let msg = match unsafe { borrow_slice(msg, msg_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -1570,7 +1620,7 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign_stateless(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::PQHS_ERR_JOURNAL_FAILED;
+    use crate::error::{PQHS_ERR_ALIASED_BUFFERS, PQHS_ERR_JOURNAL_FAILED};
     use crate::keygen::pqhs_keygen_stateful_from_seed;
     use std::cell::RefCell;
 
@@ -2219,6 +2269,30 @@ mod tests {
             "an aliased call must be refused before any leaf is spent"
         );
         assert_eq!(buf, sk, "an aliased call must not write through sk_out");
+
+        // Overlapping `sk_out` and `sig_out` must also be rejected before
+        // borrowing either mutable slice or spending a leaf.
+        let mut shared =
+            vec![0x77u8; pqhybridsign_abi::signature_len(pqhybridsign_abi::Suite::EdSh)];
+        let rc = unsafe {
+            pqhs_sign_stateful(
+                5,
+                sk.as_ptr(),
+                sk.len(),
+                &journal,
+                b"m".as_ptr(),
+                1,
+                std::ptr::null(),
+                0,
+                shared.as_mut_ptr(),
+                sk.len(),
+                shared.as_mut_ptr(),
+                shared.len(),
+                &mut n,
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_ALIASED_BUFFERS);
+        assert!(COMMITTED.with(|c| c.borrow().is_empty()));
     }
 
     /// A null `sig_written` used to be discovered at the end of the success
@@ -2736,13 +2810,14 @@ mod tests {
     #[test]
     fn stateful_entry_points_reject_ed_ml44_through_sr_fn512() {
         let journal = test_journal();
-        let mut buf = [0u8; 4096];
+        let buf = [0u8; 4096];
         let mut buf2 = [0u8; 4096];
+        let mut buf3 = [0u8; 4096];
         let mut n = 0usize;
         for code in 1u8..=4 {
             // SAFETY: every pointer below is either null with a zero length
-            // or points at a live, correctly sized local buffer for the
-            // duration of the call.
+            // or points at a live, distinct, correctly sized local buffer for
+            // the duration of the call.
             let rc = unsafe {
                 pqhs_sign_stateful(
                     code,
@@ -2755,7 +2830,7 @@ mod tests {
                     0,
                     buf2.as_mut_ptr(),
                     4096,
-                    buf.as_mut_ptr(),
+                    buf3.as_mut_ptr(),
                     4096,
                     &mut n,
                 )
