@@ -140,7 +140,7 @@ fn vrf_prove(
     input: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyBytes>> {
     let suite = suite.into();
-    let secret_key = extract_bytes(py, secret_key)?;
+    let secret_key = Zeroizing::new(extract_bytes(py, secret_key)?);
     let input = extract_bytes(py, input)?;
 
     let mut proof = vec![0u8; pqhybridsign_abi::vrf_proof_len(suite).map_err(to_py_err)?];
@@ -167,7 +167,7 @@ fn vrf_prove_deterministic(
     input: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyBytes>> {
     let suite = suite.into();
-    let secret_key = extract_bytes(py, secret_key)?;
+    let secret_key = Zeroizing::new(extract_bytes(py, secret_key)?);
     let input = extract_bytes(py, input)?;
 
     let mut proof = vec![0u8; pqhybridsign_abi::vrf_proof_len(suite).map_err(to_py_err)?];
@@ -314,7 +314,7 @@ impl VrfStatelessKey {
         ) {
             return Err(to_py_err(AbiError::WrongEntryPointForSuite));
         }
-        let root = extract_bytes(py, root)?;
+        let root = Zeroizing::new(extract_bytes(py, root)?);
         let root: Zeroizing<[u8; ROOT_SEED_LEN]> = Zeroizing::new(
             <[u8; ROOT_SEED_LEN]>::try_from(&root[..])
                 .map_err(|_| to_py_err(AbiError::BadLength))?,

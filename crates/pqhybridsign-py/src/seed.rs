@@ -184,12 +184,12 @@ fn derive_hard_junction(
     parent_root: &Bound<'_, PyAny>,
     chain_code: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyBytes>> {
-    let parent_root = extract_bytes(py, parent_root)?;
+    let parent_root = Zeroizing::new(extract_bytes(py, parent_root)?);
     let parent_root: Zeroizing<[u8; ROOT_SEED_LEN]> = Zeroizing::new(
         <[u8; ROOT_SEED_LEN]>::try_from(&parent_root[..])
             .map_err(|_| to_py_err(AbiError::BadLength))?,
     );
-    let chain_code = extract_bytes(py, chain_code)?;
+    let chain_code = Zeroizing::new(extract_bytes(py, chain_code)?);
     let chain_code: Zeroizing<[u8; CHAIN_CODE_LEN]> = Zeroizing::new(
         <[u8; CHAIN_CODE_LEN]>::try_from(&chain_code[..])
             .map_err(|_| to_py_err(AbiError::BadLength))?,
@@ -226,22 +226,22 @@ fn derive_hard_junction_path(
     parent_root: &Bound<'_, PyAny>,
     chain_codes: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyBytes>> {
-    let parent_root = extract_bytes(py, parent_root)?;
+    let parent_root = Zeroizing::new(extract_bytes(py, parent_root)?);
     let parent_root: Zeroizing<[u8; ROOT_SEED_LEN]> = Zeroizing::new(
         <[u8; ROOT_SEED_LEN]>::try_from(&parent_root[..])
             .map_err(|_| to_py_err(AbiError::BadLength))?,
     );
 
-    let mut codes = Vec::new();
+    let mut codes = Zeroizing::new(Vec::new());
     for (i, code) in chain_codes.try_iter()?.enumerate() {
-        let code = extract_bytes(py, &code?)?;
-        let code = <[u8; CHAIN_CODE_LEN]>::try_from(&code[..]).map_err(|_| {
+        let code = Zeroizing::new(extract_bytes(py, &code?)?);
+        let code = Zeroizing::new(<[u8; CHAIN_CODE_LEN]>::try_from(&code[..]).map_err(|_| {
             PyValueError::new_err(format!(
                 "chain code at index {i} must be {CHAIN_CODE_LEN} bytes, got {}",
                 code.len()
             ))
-        })?;
-        codes.push(code);
+        })?);
+        codes.push(*code);
     }
 
     seed_bytes::<ROOT_SEED_LEN>(py, |out| {

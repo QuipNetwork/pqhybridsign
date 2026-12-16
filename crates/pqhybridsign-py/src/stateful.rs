@@ -539,7 +539,7 @@ fn key_identity_from_secret_key<'py>(
     suite: PySuite,
     blob: &Bound<'_, PyAny>,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let blob = extract_bytes(py, blob)?;
+    let blob = Zeroizing::new(extract_bytes(py, blob)?);
     let identity =
         pqhybridsign_abi::key_identity_from_secret_key(suite.into(), &blob).map_err(to_py_err)?;
     Ok(PyBytes::new(py, identity.as_bytes()))
@@ -649,7 +649,7 @@ fn keygen_stateful_from_seed(
     budget: &Bound<'_, PyAny>,
 ) -> PyResult<(StatefulSecretKey, Py<PyBytes>)> {
     let abi_suite: pqhybridsign_abi::Suite = suite.into();
-    let seed = extract_bytes(py, seed)?;
+    let seed = Zeroizing::new(extract_bytes(py, seed)?);
 
     let mut sk = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(abi_suite)]);
     let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(abi_suite)];
@@ -735,7 +735,7 @@ fn load_stateful_secret_key(
     journal: &Bound<'_, PyAny>,
     budget: &Bound<'_, PyAny>,
 ) -> PyResult<StatefulSecretKey> {
-    let blob = extract_bytes(py, blob)?;
+    let blob = Zeroizing::new(extract_bytes(py, blob)?);
     let handle =
         pqhybridsign_abi::StatefulKeyHandle::open(suite.into(), &blob).map_err(to_py_err)?;
     require_journal_owns(handle.key_identity(), journal)?;
