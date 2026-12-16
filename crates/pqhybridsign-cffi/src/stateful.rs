@@ -2664,21 +2664,12 @@ mod tests {
                 crate::error::PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL,
                 "suite {suite} short pqhs_sign_stateful"
             );
-            // Unlike ED-ML-44 through SR-FN-512, a short `sig_out` here does not mean nothing
-            // happened: the module doc (`PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL`
-            // from `pqhs_sign_stateful`, in `include/pqhybridsign.h`)
-            // documents that the leaf is already spent and `sk_out` already
-            // holds the advanced key by the time the buffer is found too
-            // small, because that can only be discovered once the signature
-            // exists. That pre-existing behaviour is unrelated to the
-            // relaxed `sig_out` contract this test pins and is left as is.
-            assert_ne!(
-                sk_out, sk,
-                "suite {suite} sk_out is documented to advance even when sig_out is too small"
-            );
+            // The required stateful signature length is known from the key's
+            // `next_leaf` before signing, so a short `sig_out` is rejected
+            // before any leaf is committed or `sk_out` is advanced.
             assert!(
-                COMMITTED.with(|c| !c.borrow().is_empty()),
-                "suite {suite} the leaf is documented to be spent even when sig_out is too small"
+                COMMITTED.with(|c| c.borrow().is_empty()),
+                "suite {suite} short sig_out must spend no leaf"
             );
 
             // The next fresh key starts at leaf 0 too.

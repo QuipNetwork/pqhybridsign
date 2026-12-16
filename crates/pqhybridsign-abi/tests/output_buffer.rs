@@ -181,8 +181,9 @@ fn a_refused_stateful_call_leaves_a_zeroed_buffer_and_spends_nothing() {
     assert_zeroed(&out, "sign_stateless_with_handle, failing store");
     assert_eq!(failing.total(), 0);
 
-    // A buffer too short for the finished signature is found only after the
-    // signature exists. The bytes that were passed still come back zeroed.
+    // A buffer too short for the signature is rejected before spending any
+    // stateless budget unit or one-time leaf, and the buffer still comes back
+    // zeroed.
     let mut budget = MemoryBudget::new();
     let mut out = vec![STALE; 16];
     assert_eq!(
@@ -190,6 +191,56 @@ fn a_refused_stateful_call_leaves_a_zeroed_buffer_and_spends_nothing() {
         Err(AbiError::OutputBufferTooSmall)
     );
     assert_zeroed(&out, "sign_stateless, short buffer");
+    assert_eq!(
+        budget.total(),
+        0,
+        "short sig_out must spend zero stateless budget units"
+    );
+
+    let mut out = vec![STALE; 16];
+    assert_eq!(
+        abi::sign_stateless_with_handle(&handle, &mut budget, b"m", b"c", &mut out),
+        Err(AbiError::OutputBufferTooSmall)
+    );
+    assert_zeroed(&out, "sign_stateless_with_handle, short buffer");
+    assert_eq!(
+        budget.total(),
+        0,
+        "short sig_out on handle must spend zero stateless budget units"
+    );
+
+    let mut adopted = MemoryJournal::default();
+    abi::adopt_key(&mut adopted, abi::key_identity(suite, &public).unwrap()).unwrap();
+    let mut sk_out = vec![0; secret.len()];
+    let mut out = vec![STALE; 16];
+    assert_eq!(
+        abi::sign_stateful(
+            suite,
+            &secret,
+            &mut adopted,
+            b"m",
+            b"c",
+            &mut sk_out,
+            &mut out
+        ),
+        Err(AbiError::OutputBufferTooSmall)
+    );
+    assert_zeroed(&out, "sign_stateful, short buffer");
+    assert_eq!(
+        adopted.next, 0,
+        "short sig_out must spend zero one-time leaves"
+    );
+
+    let mut out = vec![STALE; 16];
+    assert_eq!(
+        abi::sign_stateful_with_handle(&mut handle, &mut adopted, b"m", b"c", &mut out),
+        Err(AbiError::OutputBufferTooSmall)
+    );
+    assert_zeroed(&out, "sign_stateful_with_handle, short buffer");
+    assert_eq!(
+        adopted.next, 0,
+        "short sig_out on handle must spend zero one-time leaves"
+    );
 
     // A panic in the caller's store takes the same path as an error. A
     // binding that catches it must not find the earlier signature.

@@ -285,6 +285,41 @@ fn sign_stateful_unwiped(
     })
 }
 
+/// Exact wire signature length for the next stateful signature of `sk`
+/// (`CLASSICAL_SIG_LEN + SELECTOR_LEN + LEAF_COUNT_LEN + FIXED_STATEFUL_SIG_LEN + AUTH_PATH_NODE_LEN * (next_leaf + 1)`).
+///
+/// Returns `None` when `sk` is already exhausted (`next_leaf >= leaf_capacity`)
+/// so the subsequent `sign_stateful` call surfaces `LeavesExhausted` rather
+/// than `OutputBufferTooSmall`.
+pub(crate) fn next_stateful_wire_sig_len<S: StatefulSuite>(sk: &SecretKey<S>) -> Option<usize> {
+    let public = sk.validated_public_key().ok()?;
+    let leaf_capacity =
+        <S::Pq as pqhybridsign::component::PqStatefulScheme>::max_signatures_from_vk(
+            public.pq_verify_key(),
+        )
+        .ok()?;
+    let next_leaf = sk.next_leaf();
+    if next_leaf >= leaf_capacity {
+        return None;
+    }
+    let leaf_count = next_leaf.checked_add(1)? as usize;
+    Some(
+        pqhybridsign::encoding_path::CLASSICAL_SIG_LEN
+            + pqhybridsign::encoding_path::SELECTOR_LEN
+            + pqhybridsign::encoding_path::LEAF_COUNT_LEN
+            + <S::Pq as pqhybridsign::component::PqStatefulScheme>::FIXED_STATEFUL_SIG_LEN
+            + pqhybridsign::encoding_path::AUTH_PATH_NODE_LEN * leaf_count,
+    )
+}
+
+/// Exact wire signature length for a stateless signature of `S`
+/// (`CLASSICAL_SIG_LEN + SELECTOR_LEN + STATELESS_SIG_LEN`).
+pub(crate) fn stateless_wire_sig_len<S: StatefulSuite>() -> usize {
+    pqhybridsign::encoding_path::CLASSICAL_SIG_LEN
+        + pqhybridsign::encoding_path::SELECTOR_LEN
+        + <S::Pq as pqhybridsign::component::PqStatefulScheme>::STATELESS_SIG_LEN
+}
+
 fn sign_stateful_suite<S: StatefulSuite>(
     sk: &[u8],
     journal: &mut impl LeafJournal,
@@ -293,23 +328,17 @@ fn sign_stateful_suite<S: StatefulSuite>(
     sk_out: &mut [u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    // Both key buffers are measured first, before `import` and before the
-    // component signer runs. The signer durably commits a leaf to the
-    // caller's journal before it can fail, so any length rejected after
-    // this point returns `BadLength` for a call that already spent a leaf
-    // and never wrote the advanced key back: the journal moves on, the
-    // caller's key does not, and `stateful_composite` then refuses every
-    // later call because the two counters disagree. An off-by-one in the
-    // caller's buffer arithmetic is enough to reach that, and `BadLength`
-    // reads like a call that was rejected outright, so the caller has no
-    // reason to suspect state moved. `exported_len` is exactly what
-    // `crate::secret_key_len` reports for this suite.
     let expected_len = SecretKey::<S>::exported_len();
     if sk.len() != expected_len || sk_out.len() != expected_len {
         return Err(AbiError::BadLength);
     }
 
     let mut sk = SecretKey::<S>::import(sk)?;
+    if let Some(needed) = next_stateful_wire_sig_len(&sk) {
+        if sig_out.len() < needed {
+            return Err(AbiError::OutputBufferTooSmall);
+        }
+    }
 
     let outcome = <S as StatefulHybridSignatureScheme>::sign_stateful(&mut sk, journal, msg, ctx);
 
@@ -395,6 +424,9 @@ fn sign_stateless_suite<S: StatefulSuite>(
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
     let sk = SecretKey::<S>::import(sk)?;
+    if sig_out.len() < stateless_wire_sig_len::<S>() {
+        return Err(AbiError::OutputBufferTooSmall);
+    }
     let sig = <S as StatefulHybridSignatureScheme>::sign_stateless(&sk, budget, msg, ctx)
         .map_err(AbiError::from)?;
     write_sig(sig_out, sig.as_ref())

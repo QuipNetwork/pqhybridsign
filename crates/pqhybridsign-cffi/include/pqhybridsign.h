@@ -48,14 +48,11 @@
  * because leaving the caller's key behind the journal is worse than
  * reporting an error alongside an advanced key.
  *
- * Second, a `sig_out` too small to hold the finished signature can only be
- * discovered once that signature exists. PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL
- * from pqhs_sign_stateful therefore means the leaf IS spent and `sk_out`
- * holds the advanced key: persist `sk_out`, then re-sign with a correctly
- * sized buffer, which will spend the next leaf. It is not a call that can
- * be retried as though it had not happened. Sizing every output buffer from
- * pqhs_signature_len, pqhs_secret_key_len and pqhs_public_key_len avoids
- * this case altogether, and is what an integration should do.
+ * Second, a `sig_out` too small for the next signature is rejected up front
+ * with PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL before any one-time leaf or
+ * stateless budget unit is spent: `sig_out` is zeroed, `sk_out` is not
+ * advanced, and the caller may retry with a buffer sized from
+ * pqhs_signature_len.
  *
  * Third, once pqhs_stateful_key_sign has durably committed a one-time leaf,
  * the PqhsStatefulKey handle it advances stays advanced even if the

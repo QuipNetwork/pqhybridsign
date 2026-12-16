@@ -222,6 +222,11 @@ fn sign_one<S: StatefulSuite>(
     ctx: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
+    if let Some(needed) = crate::stateful_suites::next_stateful_wire_sig_len(sk) {
+        if sig_out.len() < needed {
+            return Err(AbiError::OutputBufferTooSmall);
+        }
+    }
     let sig = <S as StatefulHybridSignatureScheme>::sign_stateful(sk, journal, msg, ctx)
         .map_err(AbiError::from)?;
     crate::stateful_suites::write_sig(sig_out, sig.as_ref())
@@ -280,6 +285,9 @@ fn sign_one_stateless<S: StatefulSuite>(
     ctx: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
+    if sig_out.len() < crate::stateful_suites::stateless_wire_sig_len::<S>() {
+        return Err(AbiError::OutputBufferTooSmall);
+    }
     let sig = <S as StatefulHybridSignatureScheme>::sign_stateless(sk, budget, msg, ctx)
         .map_err(AbiError::from)?;
     crate::stateful_suites::write_sig(sig_out, sig.as_ref())
