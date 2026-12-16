@@ -27,7 +27,7 @@ fn bip39_root_seed(
     py: Python<'_>,
     root: &Bound<'_, PyAny>,
 ) -> PyResult<Zeroizing<[u8; BIP39_ROOT_SEED_LEN]>> {
-    let bytes = Zeroizing::new(extract_bytes(py, root)?);
+    let bytes: Zeroizing<Vec<u8>> = extract_bytes(py, root)?;
     let mut out = Zeroizing::new([0u8; BIP39_ROOT_SEED_LEN]);
     if bytes.len() != BIP39_ROOT_SEED_LEN {
         return Err(to_py_err(AbiError::BadLength));
@@ -184,12 +184,12 @@ fn derive_hard_junction(
     parent_root: &Bound<'_, PyAny>,
     chain_code: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyBytes>> {
-    let parent_root = Zeroizing::new(extract_bytes(py, parent_root)?);
+    let parent_root: Zeroizing<Vec<u8>> = extract_bytes(py, parent_root)?;
     let parent_root: Zeroizing<[u8; ROOT_SEED_LEN]> = Zeroizing::new(
         <[u8; ROOT_SEED_LEN]>::try_from(&parent_root[..])
             .map_err(|_| to_py_err(AbiError::BadLength))?,
     );
-    let chain_code = Zeroizing::new(extract_bytes(py, chain_code)?);
+    let chain_code: Zeroizing<Vec<u8>> = extract_bytes(py, chain_code)?;
     let chain_code: Zeroizing<[u8; CHAIN_CODE_LEN]> = Zeroizing::new(
         <[u8; CHAIN_CODE_LEN]>::try_from(&chain_code[..])
             .map_err(|_| to_py_err(AbiError::BadLength))?,
@@ -226,22 +226,27 @@ fn derive_hard_junction_path(
     parent_root: &Bound<'_, PyAny>,
     chain_codes: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyBytes>> {
-    let parent_root = Zeroizing::new(extract_bytes(py, parent_root)?);
+    let parent_root: Zeroizing<Vec<u8>> = extract_bytes(py, parent_root)?;
     let parent_root: Zeroizing<[u8; ROOT_SEED_LEN]> = Zeroizing::new(
         <[u8; ROOT_SEED_LEN]>::try_from(&parent_root[..])
             .map_err(|_| to_py_err(AbiError::BadLength))?,
     );
 
-    let mut codes = Zeroizing::new(Vec::new());
-    for (i, code) in chain_codes.try_iter()?.enumerate() {
-        let code = Zeroizing::new(extract_bytes(py, &code?)?);
-        let code = Zeroizing::new(<[u8; CHAIN_CODE_LEN]>::try_from(&code[..]).map_err(|_| {
-            PyValueError::new_err(format!(
+    // Collect only Python object references first so the secret byte buffer is
+    // allocated once at its exact final length and never grows/reallocates
+    // without wiping prior heap allocations.
+    let items: Vec<Bound<'_, PyAny>> = chain_codes.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+    let mut codes: Zeroizing<Vec<[u8; CHAIN_CODE_LEN]>> =
+        Zeroizing::new(vec![[0u8; CHAIN_CODE_LEN]; items.len()]);
+    for (i, item) in items.iter().enumerate() {
+        let code: Zeroizing<Vec<u8>> = extract_bytes(py, item)?;
+        if code.len() != CHAIN_CODE_LEN {
+            return Err(PyValueError::new_err(format!(
                 "chain code at index {i} must be {CHAIN_CODE_LEN} bytes, got {}",
                 code.len()
-            ))
-        })?);
-        codes.push(*code);
+            )));
+        }
+        codes[i].copy_from_slice(&code);
     }
 
     seed_bytes::<ROOT_SEED_LEN>(py, |out| {

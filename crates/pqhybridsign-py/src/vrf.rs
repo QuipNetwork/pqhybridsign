@@ -140,7 +140,7 @@ fn vrf_prove(
     input: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyBytes>> {
     let suite = suite.into();
-    let secret_key = Zeroizing::new(extract_bytes(py, secret_key)?);
+    let secret_key: Zeroizing<Vec<u8>> = extract_bytes(py, secret_key)?;
     let input = extract_bytes(py, input)?;
 
     let mut proof = vec![0u8; pqhybridsign_abi::vrf_proof_len(suite).map_err(to_py_err)?];
@@ -167,7 +167,7 @@ fn vrf_prove_deterministic(
     input: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyBytes>> {
     let suite = suite.into();
-    let secret_key = Zeroizing::new(extract_bytes(py, secret_key)?);
+    let secret_key: Zeroizing<Vec<u8>> = extract_bytes(py, secret_key)?;
     let input = extract_bytes(py, input)?;
 
     let mut proof = vec![0u8; pqhybridsign_abi::vrf_proof_len(suite).map_err(to_py_err)?];
@@ -236,10 +236,10 @@ fn vrf_make_bytes(
     let proof = extract_bytes(py, proof)?;
     let context = extract_bytes(py, context)?;
 
-    let mut out = [0u8; VRF_OUTPUT_LEN];
+    let mut out = Zeroizing::new([0u8; VRF_OUTPUT_LEN]);
     pqhybridsign_abi::vrf_make_bytes(suite, &public_key, &input, &proof, &context, &mut out)
         .map_err(to_py_err)?;
-    Ok(PyBytes::new(py, &out).unbind())
+    Ok(PyBytes::new(py, &*out).unbind())
 }
 
 /// A SHRINCS key dedicated to VRF evaluation, held across calls.
@@ -314,7 +314,7 @@ impl VrfStatelessKey {
         ) {
             return Err(to_py_err(AbiError::WrongEntryPointForSuite));
         }
-        let root = Zeroizing::new(extract_bytes(py, root)?);
+        let root: Zeroizing<Vec<u8>> = extract_bytes(py, root)?;
         let root: Zeroizing<[u8; ROOT_SEED_LEN]> = Zeroizing::new(
             <[u8; ROOT_SEED_LEN]>::try_from(&root[..])
                 .map_err(|_| to_py_err(AbiError::BadLength))?,

@@ -1856,7 +1856,7 @@ pub fn vrf_make_bytes(
     context: &[u8],
 ) -> Result<Uint8Array, JsValue> {
     let suite = any_suite(suite).map_err(js_error)?;
-    let mut out = [0u8; pqhybridsign_abi::VRF_OUTPUT_LEN];
+    let mut out = Zeroizing::new([0u8; pqhybridsign_abi::VRF_OUTPUT_LEN]);
     pqhybridsign_abi::vrf_make_bytes(suite, public_key, input, proof, context, &mut out)
         .map_err(js_error)?;
     Ok(Uint8Array::from(&out[..]))

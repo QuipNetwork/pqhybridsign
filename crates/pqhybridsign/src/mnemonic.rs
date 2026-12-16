@@ -30,7 +30,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use schnorrkel::{derive::ChainCode, ExpansionMode, MiniSecretKey};
 use unicode_normalization::{is_nfc, UnicodeNormalization};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// The BIP-32 hardened offset.
 const HARDENED_OFFSET: u32 = 0x8000_0000;
@@ -171,11 +171,11 @@ pub fn substrate_sr25519_seed(
             MiniSecretKey::from_bytes(&seed[..]).map_err(|_| Error::ComponentFailure)?,
         );
         let secret = Zeroizing::new(mini.expand(ExpansionMode::Ed25519));
-        let child = Zeroizing::new(
-            secret
-                .hard_derive_mini_secret_key(Some(ChainCode(*code)), b"")
-                .0,
-        );
+        let mut cc = ChainCode(*code);
+        let (child_key, mut child_cc) = secret.hard_derive_mini_secret_key(Some(cc), b"");
+        cc.0.zeroize();
+        child_cc.0.zeroize();
+        let child = Zeroizing::new(child_key);
         seed.copy_from_slice(child.as_bytes());
     }
     Ok(seed)
