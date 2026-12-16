@@ -6,8 +6,8 @@ use std::os::raw::{c_char, c_int};
 
 use pqhybridsign_abi::{AbiError, BIP39_ROOT_SEED_LEN, CHAIN_CODE_LEN, ROOT_SEED_LEN};
 
-use crate::error::{code_of, PQHS_ERR_BAD_LENGTH, PQHS_OK};
-use crate::ffi::{borrow_slice, borrow_slice_mut, guard};
+use crate::error::{code_of, PQHS_ERR_ALIASED_BUFFERS, PQHS_ERR_BAD_LENGTH, PQHS_OK};
+use crate::ffi::{borrow_slice, borrow_slice_mut, guard, ranges_overlap};
 use crate::suite::suite_from_code;
 
 /// Width in bytes of a hybrid root seed, the `parent` and `out` of
@@ -136,6 +136,9 @@ unsafe fn leaf_args<'a>(
     out: *mut u8,
     out_len: usize,
 ) -> Result<(&'a [u8; BIP39_ROOT_SEED_LEN], &'a mut [u8; ROOT_SEED_LEN]), c_int> {
+    if ranges_overlap(root, root_len, out, out_len) {
+        return Err(PQHS_ERR_ALIASED_BUFFERS);
+    }
     // SAFETY: forwarded to the caller.
     let root = exact::<BIP39_ROOT_SEED_LEN>(unsafe { borrow_slice(root, root_len) }?)?;
     // SAFETY: forwarded to the caller.
@@ -416,6 +419,11 @@ pub unsafe extern "C" fn pqhs_derive_hard_junction(
     out_len: usize,
 ) -> c_int {
     guard(move || {
+        if ranges_overlap(parent, parent_len, out, out_len)
+            || ranges_overlap(chain_code, chain_code_len, out, out_len)
+        {
+            return PQHS_ERR_ALIASED_BUFFERS;
+        }
         let parent = match unsafe { borrow_slice(parent, parent_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -492,6 +500,11 @@ pub unsafe extern "C" fn pqhs_derive_hard_junction_path(
     out_len: usize,
 ) -> c_int {
     guard(move || {
+        if ranges_overlap(parent, parent_len, out, out_len)
+            || ranges_overlap(chain_codes, chain_codes_len, out, out_len)
+        {
+            return PQHS_ERR_ALIASED_BUFFERS;
+        }
         let parent = match unsafe { borrow_slice(parent, parent_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -507,12 +520,9 @@ pub unsafe extern "C" fn pqhs_derive_hard_junction_path(
         if chain_codes.len() % CHAIN_CODE_LEN != 0 {
             return PQHS_ERR_BAD_LENGTH;
         }
-        // A C caller cannot hand this crate a `&[[u8; CHAIN_CODE_LEN]]`
-        // directly, so the flat buffer is split into owned, exact-width
-        // copies here. The length check above guarantees the trailing
-        // remainder `as_chunks` reports is always empty.
+        // Borrow directly as `&[[u8; CHAIN_CODE_LEN]]` without allocating an
+        // unzeroized heap copy of potentially private hard-derivation codes.
         let (whole_chain_codes, _remainder) = chain_codes.as_chunks::<CHAIN_CODE_LEN>();
-        let chain_codes: Vec<[u8; CHAIN_CODE_LEN]> = whole_chain_codes.to_vec();
         let out = match unsafe { borrow_slice_mut(out, out_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -521,7 +531,7 @@ pub unsafe extern "C" fn pqhs_derive_hard_junction_path(
             Ok(a) => a,
             Err(e) => return e,
         };
-        match pqhybridsign_abi::derive_hard_junction_path(parent, &chain_codes, out) {
+        match pqhybridsign_abi::derive_hard_junction_path(parent, whole_chain_codes, out) {
             Ok(()) => PQHS_OK,
             Err(e) => code_of(e),
         }
@@ -540,6 +550,59 @@ mod tests {
 
     fn cstr(s: &str) -> CString {
         CString::new(s).unwrap()
+    }
+
+    #[test]
+    fn aliased_seed_buffers_are_rejected_without_ub() {
+        let mut buf = [0x42u8; BIP39_ROOT_SEED_LEN];
+        let code = [0x11u8; CHAIN_CODE_LEN];
+        unsafe {
+            assert_eq!(
+                pqhs_derive_hard_junction(
+                    buf.as_ptr(),
+                    ROOT_SEED_LEN,
+                    code.as_ptr(),
+                    CHAIN_CODE_LEN,
+                    buf.as_mut_ptr(),
+                    ROOT_SEED_LEN,
+                ),
+                PQHS_ERR_ALIASED_BUFFERS
+            );
+            assert_eq!(
+                pqhs_derive_hard_junction_path(
+                    buf.as_ptr(),
+                    ROOT_SEED_LEN,
+                    code.as_ptr(),
+                    CHAIN_CODE_LEN,
+                    buf.as_mut_ptr(),
+                    ROOT_SEED_LEN,
+                ),
+                PQHS_ERR_ALIASED_BUFFERS
+            );
+            assert_eq!(
+                pqhs_pq_seed(
+                    1,
+                    buf.as_ptr(),
+                    BIP39_ROOT_SEED_LEN,
+                    0,
+                    0,
+                    buf.as_mut_ptr(),
+                    ROOT_SEED_LEN,
+                ),
+                PQHS_ERR_ALIASED_BUFFERS
+            );
+            assert_eq!(
+                pqhs_ed25519_bip44_seed(
+                    buf.as_ptr(),
+                    BIP39_ROOT_SEED_LEN,
+                    0,
+                    0,
+                    buf.as_mut_ptr(),
+                    ROOT_SEED_LEN,
+                ),
+                PQHS_ERR_ALIASED_BUFFERS
+            );
+        }
     }
 
     #[test]

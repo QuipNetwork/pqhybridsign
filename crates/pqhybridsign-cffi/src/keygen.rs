@@ -4,8 +4,8 @@
 
 use std::os::raw::c_int;
 
-use crate::error::PQHS_OK;
-use crate::ffi::{borrow_slice, borrow_slice_mut, guard};
+use crate::error::{PQHS_ERR_ALIASED_BUFFERS, PQHS_OK};
+use crate::ffi::{borrow_slice, borrow_slice_mut, guard, ranges_overlap};
 use crate::suite::suite_from_code;
 
 /// Derive a stateless (ED-ML-44 through SR-FN-512) keypair for `suite` from a 32-byte root
@@ -46,6 +46,12 @@ pub unsafe extern "C" fn pqhs_keygen_from_seed(
             Ok(s) => s,
             Err(e) => return e,
         };
+        if ranges_overlap(seed, seed_len, sk_out, sk_out_len)
+            || ranges_overlap(seed, seed_len, pk_out, pk_out_len)
+            || ranges_overlap(sk_out, sk_out_len, pk_out, pk_out_len)
+        {
+            return PQHS_ERR_ALIASED_BUFFERS;
+        }
         let seed = match unsafe { borrow_slice(seed, seed_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -95,6 +101,14 @@ pub unsafe extern "C" fn pqhs_keygen_from_component_seeds(
             Ok(s) => s,
             Err(e) => return e,
         };
+        if ranges_overlap(classical_seed, classical_seed_len, sk_out, sk_out_len)
+            || ranges_overlap(classical_seed, classical_seed_len, pk_out, pk_out_len)
+            || ranges_overlap(pq_seed, pq_seed_len, sk_out, sk_out_len)
+            || ranges_overlap(pq_seed, pq_seed_len, pk_out, pk_out_len)
+            || ranges_overlap(sk_out, sk_out_len, pk_out, pk_out_len)
+        {
+            return PQHS_ERR_ALIASED_BUFFERS;
+        }
         let classical = match unsafe { borrow_slice(classical_seed, classical_seed_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -162,6 +176,12 @@ pub unsafe extern "C" fn pqhs_keygen_stateful_from_seed(
             Ok(s) => s,
             Err(e) => return e,
         };
+        if ranges_overlap(seed, seed_len, sk_out, sk_out_len)
+            || ranges_overlap(seed, seed_len, pk_out, pk_out_len)
+            || ranges_overlap(sk_out, sk_out_len, pk_out, pk_out_len)
+        {
+            return PQHS_ERR_ALIASED_BUFFERS;
+        }
         let seed = match unsafe { borrow_slice(seed, seed_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -248,6 +268,26 @@ mod tests {
             )
         };
         assert_eq!(rc, PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE);
+    }
+
+    #[test]
+    fn keygen_rejects_aliased_buffers() {
+        let sk_len = pqhybridsign_abi::secret_key_len(pqhybridsign_abi::Suite::EdMl44);
+        let pk_len = pqhybridsign_abi::public_key_len(pqhybridsign_abi::Suite::EdMl44);
+        let mut sk = vec![7u8; sk_len];
+        let mut pk = vec![0u8; pk_len];
+        let rc = unsafe {
+            pqhs_keygen_from_seed(
+                1,
+                sk.as_ptr(),
+                32,
+                sk.as_mut_ptr(),
+                sk.len(),
+                pk.as_mut_ptr(),
+                pk.len(),
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_ALIASED_BUFFERS);
     }
 
     #[test]
