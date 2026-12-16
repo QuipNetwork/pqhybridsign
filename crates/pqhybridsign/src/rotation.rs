@@ -424,9 +424,12 @@ where
             &payload.current_commitment,
             public.pq_verify_key(),
         )?;
-        // The verifier refuses a successor key that fails admission, so an
+        // The verifier refuses a successor key that fails admission or carries
+        // an all-zero commitment (`BundleError::ZeroCommitment`), so an
         // authorization that names one could never be installed.
-        if !<S::Classical as ClassicalScheme>::public_key_is_valid(&payload.next_classical_pk) {
+        if !<S::Classical as ClassicalScheme>::public_key_is_valid(&payload.next_classical_pk)
+            || payload.next_commitment == [0u8; FIELD_LEN]
+        {
             return Err(Error::ComponentFailure);
         }
         let m_prime_rotation = m_prime_rotation::<S>(public.as_ref(), payload, ctx)?;
@@ -559,11 +562,14 @@ where
     );
 
     // A valid authorization must not install a key that loses the classical
-    // factor. Keep both signature checks unconditional, including on refusal.
+    // factor or targets an all-zero commitment (which `verify_bundle` rejects).
+    // Keep both signature checks unconditional, including on refusal.
     let next_key_ok = subtle::Choice::from(u8::from(
         <S::Classical as ClassicalScheme>::public_key_is_valid(&payload.next_classical_pk),
     ));
-    if bool::from(classical_ok & stateless_ok & next_key_ok) {
+    let next_commitment_ok =
+        !subtle::ConstantTimeEq::ct_eq(payload.next_commitment.as_slice(), &[0u8; FIELD_LEN][..]);
+    if bool::from(classical_ok & stateless_ok & next_key_ok & next_commitment_ok) {
         Some(NextStoredPublicKey {
             next_classical_pk: payload.next_classical_pk,
             next_commitment: payload.next_commitment,
@@ -1691,6 +1697,31 @@ mod tests {
                 )));
                 assert!(verify_rotation::<EdFakeH>(&pk, ctx, &p, &sig).is_none());
             }
+        }
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn valid_authorization_cannot_install_an_all_zero_next_commitment() {
+        let (sk, pk) = stateful_composite::keygen::<EdFakeH>(&[43; 32], 1).unwrap();
+        let ctx = b"zero commitment rotation";
+        let mut sig = alloc::vec![0; rotation_signature_len::<EdFakeH>()];
+        for kind in [RotationKind::FullSwap, RotationKind::StatefulGraft] {
+            let mut p = RotationPayload {
+                kind,
+                current_commitment: fake_commitment(pk.pq_verify_key()),
+                next_commitment: [2; 32],
+                next_classical_pk: pk.classical().try_into().unwrap(),
+            };
+            sign_rotation::<EdFakeH>(&sk, &mut MemoryStore::default(), ctx, &p, &mut sig).unwrap();
+            assert!(verify_rotation::<EdFakeH>(&pk, ctx, &p, &sig).is_some());
+
+            p.next_commitment = [0u8; 32];
+            refused_by_the_signer_then_signed_directly::<EdFakeH>(&sk, &pk, ctx, &p, &mut sig);
+            assert!(
+                verify_rotation::<EdFakeH>(&pk, ctx, &p, &sig).is_none(),
+                "zero next_commitment must be rejected even with valid signatures"
+            );
         }
     }
 }
