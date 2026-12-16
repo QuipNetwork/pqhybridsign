@@ -5,10 +5,172 @@
 //! digest is written. `compress512` can still leave copies of the block and
 //! the state in its own stack frame, which this crate cannot reach.
 
-use sha2::{compress512, digest::generic_array::GenericArray};
-#[cfg(feature = "mnemonic")]
-use zeroize::Zeroizing;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use sha2::{compress256, compress512, digest::generic_array::GenericArray};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+const IV256: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
+/// SHA-256 for secret input, mirroring [`SecretSha512`] over `sha2::compress256`.
+/// Wipes the message block after each compression and wipes the entire chaining
+/// state on `finalize_into` and on `Drop`.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub(crate) struct SecretSha256 {
+    state: [u32; 8],
+    buffer: [u8; 64],
+    used: usize,
+    len: u64,
+}
+
+impl SecretSha256 {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: IV256,
+            buffer: [0; 64],
+            used: 0,
+            len: 0,
+        }
+    }
+
+    fn compress(&mut self) {
+        compress256(
+            &mut self.state,
+            core::slice::from_ref(GenericArray::from_slice(&self.buffer)),
+        );
+        self.buffer.zeroize();
+        self.used = 0;
+    }
+
+    pub(crate) fn update(&mut self, mut input: &[u8]) {
+        self.len = self.len.wrapping_add(input.len() as u64);
+        while !input.is_empty() {
+            let n = core::cmp::min(64 - self.used, input.len());
+            self.buffer[self.used..self.used + n].copy_from_slice(&input[..n]);
+            self.used += n;
+            input = &input[n..];
+            if self.used == 64 {
+                self.compress();
+            }
+        }
+    }
+
+    /// Writes the 32-byte digest to `out` and wipes the hasher.
+    pub(crate) fn finalize_into(&mut self, out: &mut [u8; 32]) {
+        let bits = self.len.wrapping_mul(8);
+        self.buffer[self.used] = 0x80;
+        self.used += 1;
+        if self.used > 56 {
+            self.compress();
+        }
+        self.buffer[56..].copy_from_slice(&bits.to_be_bytes());
+        self.compress();
+        for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state.iter()) {
+            chunk.copy_from_slice(&word.to_be_bytes());
+        }
+        self.zeroize();
+    }
+}
+
+/// HMAC-SHA256 (RFC 2104) over [`SecretSha256`]. Both keyed ipad/opad states,
+/// the padded key block, and the inner digest are wiped after use and on `Drop`.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub(crate) struct SecretHmacSha256 {
+    inner: SecretSha256,
+    outer: SecretSha256,
+}
+
+impl SecretHmacSha256 {
+    pub(crate) fn new(key: &[u8]) -> Self {
+        let mut block = Zeroizing::new([0u8; 64]);
+        if key.len() > block.len() {
+            let mut h = SecretSha256::new();
+            h.update(key);
+            let mut digest = Zeroizing::new([0u8; 32]);
+            h.finalize_into(&mut digest);
+            block[..32].copy_from_slice(&*digest);
+        } else {
+            block[..key.len()].copy_from_slice(key);
+        }
+        let mut inner = SecretSha256::new();
+        let mut outer = SecretSha256::new();
+        for b in block.iter_mut() {
+            *b ^= 0x36;
+        }
+        inner.update(&*block);
+        for b in block.iter_mut() {
+            *b ^= 0x36 ^ 0x5c;
+        }
+        outer.update(&*block);
+        Self { inner, outer }
+    }
+
+    pub(crate) fn update(&mut self, data: &[u8]) {
+        self.inner.update(data);
+    }
+
+    pub(crate) fn finalize_into(&mut self, out: &mut [u8; 32]) {
+        let mut inner_digest = Zeroizing::new([0u8; 32]);
+        self.inner.finalize_into(&mut inner_digest);
+        self.outer.update(&*inner_digest);
+        self.outer.finalize_into(out);
+    }
+}
+
+/// HKDF-SHA256 (RFC 5869) over [`SecretHmacSha256`]. Eliminates the unzeroized
+/// `HmacCore` ipad/opad residual left by `hkdf::Hkdf<Sha256>`.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub(crate) struct SecretHkdfSha256 {
+    prk_mac: SecretHmacSha256,
+}
+
+impl SecretHkdfSha256 {
+    pub(crate) fn extract(salt: Option<&[u8]>, ikm: &[u8]) -> Self {
+        let default_salt = [0u8; 32];
+        let salt_bytes = match salt {
+            Some(s) if !s.is_empty() => s,
+            _ => &default_salt[..],
+        };
+        let mut mac = SecretHmacSha256::new(salt_bytes);
+        mac.update(ikm);
+        let mut prk = Zeroizing::new([0u8; 32]);
+        mac.finalize_into(&mut prk);
+        Self {
+            prk_mac: SecretHmacSha256::new(&*prk),
+        }
+    }
+
+    pub(crate) fn expand_multi_info(&self, info_parts: &[&[u8]], okm: &mut [u8]) -> Result<(), ()> {
+        if okm.len() > 255 * 32 {
+            return Err(());
+        }
+        let mut prev = Zeroizing::new([0u8; 32]);
+        let mut prev_len = 0usize;
+        let mut offset = 0usize;
+        let mut counter: u8 = 1;
+        while offset < okm.len() {
+            let mut mac = self.prk_mac.clone();
+            if prev_len > 0 {
+                mac.update(&prev[..prev_len]);
+            }
+            for part in info_parts {
+                mac.update(part);
+            }
+            mac.update(&[counter]);
+            mac.finalize_into(&mut prev);
+            prev_len = 32;
+            let take = core::cmp::min(32, okm.len() - offset);
+            okm[offset..offset + take].copy_from_slice(&prev[..take]);
+            offset += take;
+            counter = counter.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn expand(&self, info: &[u8], okm: &mut [u8]) -> Result<(), ()> {
+        self.expand_multi_info(&[info], okm)
+    }
+}
 
 const IV: [u64; 8] = [
     0x6a09e667f3bcc908,
@@ -263,5 +425,103 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn secret_sha256_matches_fips_180_4_and_boundaries() {
+        use sha2::Sha256;
+        let mut h = SecretSha256::new();
+        h.update(b"abc");
+        let mut out = [0u8; 32];
+        h.finalize_into(&mut out);
+        assert_eq!(
+            hex::encode(out),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(h.state, [0; 8]);
+        assert_eq!(h.buffer, [0; 64]);
+
+        for len in [0, 1, 31, 55, 56, 57, 63, 64, 65, 119, 120, 128, 513] {
+            let mut storage = [0u8; 513];
+            for (n, byte) in storage.iter_mut().enumerate() {
+                *byte = n.wrapping_mul(41) as u8;
+            }
+            let data = &storage[..len];
+            for chunk_size in [1, 13, 63, 64, 129] {
+                let mut h = SecretSha256::new();
+                for chunk in data.chunks(chunk_size) {
+                    h.update(chunk);
+                }
+                let mut out = [0u8; 32];
+                h.finalize_into(&mut out);
+                assert_eq!(
+                    &out[..],
+                    &Sha256::digest(data)[..],
+                    "sha256 len={len}, chunk={chunk_size}"
+                );
+                assert_eq!(h.buffer, [0; 64]);
+                assert_eq!(h.state, [0; 8]);
+            }
+        }
+    }
+
+    #[test]
+    fn secret_hmac_sha256_matches_rfc_4231_and_wipes_state() {
+        let run = |key: &[u8], data: &[u8]| -> [u8; 32] {
+            let mut mac = SecretHmacSha256::new(key);
+            mac.update(data);
+            let mut out = [0u8; 32];
+            mac.finalize_into(&mut out);
+            assert_eq!(mac.inner.state, [0; 8]);
+            assert_eq!(mac.outer.state, [0; 8]);
+            out
+        };
+        assert_eq!(
+            hex::encode(run(&[0x0b; 20], b"Hi There")),
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        );
+        assert_eq!(
+            hex::encode(run(b"Jefe", b"what do ya want for nothing?")),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        assert_eq!(
+            hex::encode(run(
+                &[0xaa; 131],
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            )),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
+    }
+
+    #[test]
+    fn secret_hkdf_sha256_matches_rfc_5869_and_enforces_max_len() {
+        // RFC 5869 Test Case 1
+        let ikm = [0x0bu8; 22];
+        let salt = [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
+        ];
+        let info = [0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9];
+        let hk = SecretHkdfSha256::extract(Some(&salt), &ikm);
+        let mut okm = [0u8; 42];
+        hk.expand(&info, &mut okm).expect("expand tc1");
+        assert_eq!(
+            hex::encode(okm),
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf\
+             34007208d5b887185865"
+        );
+
+        // RFC 5869 Test Case 3 (empty salt, empty info)
+        let hk3 = SecretHkdfSha256::extract(None, &ikm);
+        let mut okm3 = [0u8; 42];
+        hk3.expand(&[], &mut okm3).expect("expand tc3");
+        assert_eq!(
+            hex::encode(okm3),
+            "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d\
+             9d201395faa4b61a96c8"
+        );
+
+        // Exceeding 255 * 32 bytes must fail
+        let mut huge = [0u8; 255 * 32 + 1];
+        assert!(hk.expand(b"too-long", &mut huge).is_err());
     }
 }

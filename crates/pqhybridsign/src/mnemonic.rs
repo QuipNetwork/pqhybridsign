@@ -23,14 +23,12 @@
 //! derivation", has the input rules and the provisional algorithm levels.
 
 use crate::error::{Error, Result};
-use crate::secret_sha512::{pbkdf2_hmac_sha512, SecretHmacSha512};
+use crate::secret_sha512::{pbkdf2_hmac_sha512, SecretHmacSha256, SecretHmacSha512};
 use alloc::string::String;
 use alloc::vec::Vec;
 use blake2::digest::{consts::U32, generic_array::GenericArray};
 use blake2::{Blake2b, Digest};
-use hmac::{digest::KeyInit, Hmac, Mac};
 use schnorrkel::{derive::ChainCode, ExpansionMode, MiniSecretKey};
-use sha2::Sha256;
 use unicode_normalization::{is_nfc, UnicodeNormalization};
 use zeroize::Zeroizing;
 
@@ -347,14 +345,12 @@ fn quip_leaf(seed: &[u8], algorithm: u32, account: u32, index: u32) -> Zeroizing
 fn bip32_ed25519_root(seed: &[u8]) -> Zeroizing<[u8; 96]> {
     const KEY: &[u8] = b"ed25519 seed";
     let mut node = Zeroizing::new([0u8; 96]);
-    // HMAC pads a short key with zeros to the block size, so the padded key
-    // is the same key, and `new` with a full block cannot fail.
-    let mut block = [0u8; 64];
-    block[..KEY.len()].copy_from_slice(KEY);
-    let mut chain = <Hmac<Sha256> as KeyInit>::new(&block.into());
+    let mut chain = SecretHmacSha256::new(KEY);
     chain.update(&[1]);
     chain.update(seed);
-    node[64..].copy_from_slice(&chain.finalize().into_bytes());
+    let mut chain_code = Zeroizing::new([0u8; 32]);
+    chain.finalize_into(&mut chain_code);
+    node[64..].copy_from_slice(&*chain_code);
 
     let mut k = Zeroizing::new([0u8; 64]);
     let mut mac = SecretHmacSha512::new(KEY);
