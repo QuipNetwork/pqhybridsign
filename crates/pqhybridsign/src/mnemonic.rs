@@ -23,17 +23,14 @@
 //! derivation", has the input rules and the provisional algorithm levels.
 
 use crate::error::{Error, Result};
-use crate::secret_sha512::{pbkdf2_hmac_sha512, SecretHmacSha256, SecretHmacSha512};
+use crate::secret_sha512::{
+    pbkdf2_hmac_sha512, SecretBlake2b256, SecretHmacSha256, SecretHmacSha512,
+};
 use alloc::string::String;
 use alloc::vec::Vec;
-use blake2::digest::{consts::U32, generic_array::GenericArray};
-use blake2::{Blake2b, Digest};
 use schnorrkel::{derive::ChainCode, ExpansionMode, MiniSecretKey};
 use unicode_normalization::{is_nfc, UnicodeNormalization};
 use zeroize::Zeroizing;
-
-/// BLAKE2b with a 32-byte output, Substrate's `blake2_256`.
-type Blake2b256 = Blake2b<U32>;
 
 /// The BIP-32 hardened offset.
 const HARDENED_OFFSET: u32 = 0x8000_0000;
@@ -201,15 +198,15 @@ pub fn substrate_ed25519_seed(
     let codes = chain_codes(path)?;
     let mut seed = mini_secret(mnemonic, password)?;
     for code in codes.iter() {
-        let mut hash = Blake2b256::new();
+        let mut hash = SecretBlake2b256::new();
         // SCALE encoding of the string: a compact length, then the bytes.
-        hash.update([(ED25519_HDKD.len() as u8) << 2]);
+        hash.update(&[(ED25519_HDKD.len() as u8) << 2]);
         hash.update(ED25519_HDKD);
         hash.update(&seed[..]);
         hash.update(code);
-        // Written straight into the wiping buffer: `finalize` would return
-        // the child seed in a plain temporary.
-        hash.finalize_into(GenericArray::from_mut_slice(&mut seed[..]));
+        // Written straight into the wiping buffer; `SecretBlake2b256` wipes
+        // its internal state and block buffer before returning.
+        hash.finalize_into(&mut seed);
     }
     Ok(seed)
 }
@@ -264,34 +261,37 @@ fn chain_codes(path: &str) -> Result<Zeroizing<Vec<[u8; 32]>>> {
     let rest = path
         .strip_prefix("//")
         .ok_or(Error::InvalidDerivationPath)?;
-    rest.split("//")
-        .map(|junction| {
-            if junction.is_empty()
-                || junction.contains('/')
-                || junction.starts_with("0x")
-                || junction.starts_with('+')
-                || junction.len() >= MAX_JUNCTION_LEN
-            {
-                return Err(Error::InvalidDerivationPath);
-            }
-            let mut code = [0u8; 32];
-            if junction.bytes().all(|b| b.is_ascii_digit()) {
-                let n: u64 = junction.parse().map_err(|_| Error::InvalidDerivationPath)?;
-                code[..8].copy_from_slice(&n.to_le_bytes());
-                return Ok(code);
-            }
-            let mut encoded = Zeroizing::new(Vec::with_capacity(junction.len() + 4));
-            scale_compact_len(junction.len(), &mut encoded);
-            encoded.extend_from_slice(junction.as_bytes());
-            if encoded.len() > code.len() {
-                code.copy_from_slice(&Blake2b256::digest(&encoded));
-            } else {
-                code[..encoded.len()].copy_from_slice(&encoded);
-            }
-            Ok(code)
-        })
-        .collect::<Result<Vec<_>>>()
-        .map(Zeroizing::new)
+    let count = rest.split("//").count();
+    let mut codes = Zeroizing::new(Vec::with_capacity(count));
+    for junction in rest.split("//") {
+        if junction.is_empty()
+            || junction.contains('/')
+            || junction.starts_with("0x")
+            || junction.starts_with('+')
+            || junction.len() >= MAX_JUNCTION_LEN
+        {
+            return Err(Error::InvalidDerivationPath);
+        }
+        let mut code = Zeroizing::new([0u8; 32]);
+        if junction.bytes().all(|b| b.is_ascii_digit()) {
+            let n: u64 = junction.parse().map_err(|_| Error::InvalidDerivationPath)?;
+            code[..8].copy_from_slice(&n.to_le_bytes());
+            codes.push(*code);
+            continue;
+        }
+        let mut encoded = Zeroizing::new(Vec::with_capacity(junction.len() + 4));
+        scale_compact_len(junction.len(), &mut encoded);
+        encoded.extend_from_slice(junction.as_bytes());
+        if encoded.len() > code.len() {
+            let mut hash = SecretBlake2b256::new();
+            hash.update(&encoded);
+            hash.finalize_into(&mut code);
+        } else {
+            code[..encoded.len()].copy_from_slice(&encoded);
+        }
+        codes.push(*code);
+    }
+    Ok(codes)
 }
 
 /// The first junction length that the four-byte SCALE compact mode cannot

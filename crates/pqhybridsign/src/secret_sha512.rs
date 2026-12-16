@@ -323,6 +323,130 @@ pub(crate) fn pbkdf2_hmac_sha512(password: &[u8], salt: &[&[u8]], rounds: u32, o
     }
 }
 
+/// BLAKE2b-256 (RFC 7693, 32-byte unkeyed digest) for secret input.
+/// `blake2` 0.10 keeps its internal state and 128-byte block buffer in types
+/// that do not implement `Zeroize` or `Drop`. This implementation wipes the
+/// block buffer after every compression and wipes the entire state on
+/// `finalize_into` and on `Drop`.
+#[cfg(feature = "mnemonic")]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub(crate) struct SecretBlake2b256 {
+    state: [u64; 8],
+    buffer: [u8; 128],
+    used: usize,
+    t0: u64,
+    t1: u64,
+}
+
+#[cfg(feature = "mnemonic")]
+impl SecretBlake2b256 {
+    const SIGMA: [[usize; 16]; 12] = [
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+        [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+        [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+        [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+        [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+        [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+        [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+        [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+        [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+    ];
+
+    pub(crate) fn new() -> Self {
+        let mut state = IV;
+        // Parameter block word 0: digest_len = 32, key_len = 0, fanout = 1, depth = 1.
+        state[0] ^= 0x0101_0020;
+        Self {
+            state,
+            buffer: [0; 128],
+            used: 0,
+            t0: 0,
+            t1: 0,
+        }
+    }
+
+    #[inline(always)]
+    fn g(v: &mut [u64; 16], a: usize, b: usize, c: usize, d: usize, x: u64, y: u64) {
+        v[a] = v[a].wrapping_add(v[b]).wrapping_add(x);
+        v[d] = (v[d] ^ v[a]).rotate_right(32);
+        v[c] = v[c].wrapping_add(v[d]);
+        v[b] = (v[b] ^ v[c]).rotate_right(24);
+        v[a] = v[a].wrapping_add(v[b]).wrapping_add(y);
+        v[d] = (v[d] ^ v[a]).rotate_right(16);
+        v[c] = v[c].wrapping_add(v[d]);
+        v[b] = (v[b] ^ v[c]).rotate_right(63);
+    }
+
+    fn compress(&mut self, inc: u64, is_last: bool) {
+        let (t0, carry) = self.t0.overflowing_add(inc);
+        self.t0 = t0;
+        if carry {
+            self.t1 = self.t1.wrapping_add(1);
+        }
+        let mut m = Zeroizing::new([0u64; 16]);
+        for (slot, chunk) in m.iter_mut().zip(self.buffer.as_chunks::<8>().0.iter()) {
+            *slot = u64::from_le_bytes(*chunk);
+        }
+        let mut v = Zeroizing::new([0u64; 16]);
+        v[..8].copy_from_slice(&self.state);
+        v[8..16].copy_from_slice(&IV);
+        v[12] ^= self.t0;
+        v[13] ^= self.t1;
+        if is_last {
+            v[14] = !v[14];
+        }
+        for s in &Self::SIGMA {
+            Self::g(&mut v, 0, 4, 8, 12, m[s[0]], m[s[1]]);
+            Self::g(&mut v, 1, 5, 9, 13, m[s[2]], m[s[3]]);
+            Self::g(&mut v, 2, 6, 10, 14, m[s[4]], m[s[5]]);
+            Self::g(&mut v, 3, 7, 11, 15, m[s[6]], m[s[7]]);
+            Self::g(&mut v, 0, 5, 10, 15, m[s[8]], m[s[9]]);
+            Self::g(&mut v, 1, 6, 11, 12, m[s[10]], m[s[11]]);
+            Self::g(&mut v, 2, 7, 8, 13, m[s[12]], m[s[13]]);
+            Self::g(&mut v, 3, 4, 9, 14, m[s[14]], m[s[15]]);
+        }
+        for i in 0..8 {
+            self.state[i] ^= v[i] ^ v[i + 8];
+        }
+        self.buffer.zeroize();
+        self.used = 0;
+    }
+
+    pub(crate) fn update(&mut self, mut input: &[u8]) {
+        while !input.is_empty() {
+            // BLAKE2b must know whether a full block is the final block, so
+            // compress a previously full 128-byte buffer only when more input
+            // arrives.
+            if self.used == 128 {
+                self.compress(128, false);
+            }
+            let n = core::cmp::min(128 - self.used, input.len());
+            self.buffer[self.used..self.used + n].copy_from_slice(&input[..n]);
+            self.used += n;
+            input = &input[n..];
+        }
+    }
+
+    /// Writes the 32-byte digest into `out` and wipes the hasher.
+    pub(crate) fn finalize_into(&mut self, out: &mut [u8; 32]) {
+        let final_len = self.used as u64;
+        self.buffer[self.used..].zeroize();
+        self.compress(final_len, true);
+        for (chunk, word) in out
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(self.state[..4].iter())
+        {
+            chunk.copy_from_slice(&word.to_le_bytes());
+        }
+        self.zeroize();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,5 +647,35 @@ mod tests {
         // Exceeding 255 * 32 bytes must fail
         let mut huge = [0u8; 255 * 32 + 1];
         assert!(hk.expand(b"too-long", &mut huge).is_err());
+    }
+
+    #[cfg(feature = "mnemonic")]
+    #[test]
+    fn secret_blake2b256_matches_blake2_crate_and_wipes_state() {
+        use blake2::{digest::consts::U32, Blake2b, Digest as Blake2Digest};
+        type RefBlake2b256 = Blake2b<U32>;
+
+        for len in [0, 1, 31, 64, 127, 128, 129, 255, 256, 257, 513] {
+            let mut storage = [0u8; 513];
+            for (n, byte) in storage.iter_mut().enumerate() {
+                *byte = n.wrapping_mul(53).wrapping_add(7) as u8;
+            }
+            let data = &storage[..len];
+            for chunk_size in [1, 17, 127, 128, 257] {
+                let mut h = SecretBlake2b256::new();
+                for chunk in data.chunks(chunk_size) {
+                    h.update(chunk);
+                }
+                let mut out = [0u8; 32];
+                h.finalize_into(&mut out);
+                assert_eq!(
+                    &out[..],
+                    &RefBlake2b256::digest(data)[..],
+                    "blake2b256 len={len}, chunk={chunk_size}"
+                );
+                assert_eq!(h.state, [0; 8]);
+                assert_eq!(h.buffer, [0; 128]);
+            }
+        }
     }
 }
