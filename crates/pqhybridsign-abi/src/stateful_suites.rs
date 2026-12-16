@@ -423,10 +423,10 @@ fn sign_stateless_suite<S: StatefulSuite>(
     ctx: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    let sk = SecretKey::<S>::import(sk)?;
     if sig_out.len() < stateless_wire_sig_len::<S>() {
         return Err(AbiError::OutputBufferTooSmall);
     }
+    let sk = SecretKey::<S>::import(sk)?;
     let sig = <S as StatefulHybridSignatureScheme>::sign_stateless(&sk, budget, msg, ctx)
         .map_err(AbiError::from)?;
     write_sig(sig_out, sig.as_ref())
@@ -1323,5 +1323,20 @@ mod tests {
             stored_public_key(suite, &pk, &mut [0u8; 7]).unwrap_err(),
             AbiError::BadLength
         );
+    }
+
+    #[test]
+    fn sign_stateless_rejects_short_sig_out_before_importing_secret_key() {
+        let mut budget = MemoryBudget::default();
+        let mut short_sig = [0u8; 4];
+        // Even with a malformed secret key, an undersized `sig_out` must fail
+        // immediately with `OutputBufferTooSmall` before `SecretKey::import`
+        // runs its hypertree root derivation.
+        for suite in [Suite::EdSh, Suite::SrSh] {
+            assert_eq!(
+                sign_stateless(suite, &[], &mut budget, b"m", b"", &mut short_sig),
+                Err(AbiError::OutputBufferTooSmall)
+            );
+        }
     }
 }
