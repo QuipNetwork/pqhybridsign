@@ -102,24 +102,102 @@ def pqSeed (rootSeed : Bytes) (suite : SuiteId) (account index : UInt32) :
       | .ok () => .ok (quipLeaf rootSeed alg account index)
 
 -- ===========================================================================
--- 3. Substrate Hard-Only Derivation Path Validation (`mnemonic.rs::chain_codes`)
+-- 3. BIP-39 Root Seed & Substrate Hard-Only Derivation Path (`mnemonic.rs`)
 -- ===========================================================================
+
+def bip39RootSeed (normalizedMnemonic passphrase : String) : Bytes :=
+  pbkdf2HmacSha512 normalizedMnemonic.toUTF8.toList
+    (bip39MnemonicSaltPrefix ++ passphrase.toUTF8.toList) 2048 64
+
+def u64MaxNat : Nat := 18446744073709551615
+
+private def isAsciiDigit (c : Char) : Bool :=
+  '0' ≤ c && c ≤ '9'
+
+private def parseDecimalNatAux : List Char → Nat → Option Nat
+  | [], acc => some acc
+  | c :: rest, acc =>
+    if isAsciiDigit c then
+      parseDecimalNatAux rest (acc * 10 + (c.toNat - '0'.toNat))
+    else
+      none
+
+private def parseDecimalNat (s : String) : Option Nat :=
+  match s.toList with
+  | [] => none
+  | cs => parseDecimalNatAux cs 0
 
 /--
 Validates a single hard junction body after splitting on `//`.
 Matches Grego W2-003 / `mnemonic.rs::chain_codes` rejection rules:
 - empty junction (`//` or trailing `//`)
 - soft junction (`/` inside body)
-- leading `0x` or `+` (disallowed hex/sign ambiguities)
-- byte length ≥ `2^30` (cannot encode in 4-byte SCALE compact mode)
+- leading `0x` or `+` (disallowed hex/sign ambiguities between `sp-core` and `polkadot.js`)
+- UTF-8 byte length ≥ `2^30` (`MAX_JUNCTION_LEN`, cannot encode in 4-byte SCALE compact mode)
+- all-ASCII-digit decimal value exceeding `u64::MAX` (`2^64 - 1`)
 -/
 def isValidHardJunctionBody (body : String) : Bool :=
+  let bytes := body.toUTF8
   let cs := body.toList
-  !cs.isEmpty &&
+  !bytes.isEmpty &&
+  bytes.size < maxJunctionLen &&
   !cs.contains '/' &&
   !(cs.take 2 == ['0', 'x']) &&
   !(cs.head? == some '+') &&
-  cs.length < maxJunctionLen
+  (if cs.all isAsciiDigit then
+     match parseDecimalNat body with
+     | some n => n ≤ u64MaxNat
+     | none => false
+   else true)
+
+/-- SCALE compact length encoding matching `mnemonic.rs::scale_compact_len`. -/
+def scaleCompactLen (len : Nat) : Bytes :=
+  let n := UInt32.ofNat len
+  if len < 64 then
+    [UInt8.ofNat (n <<< 2).toNat]
+  else if len < 16384 then
+    u16ToLeBytes (UInt16.ofNat ((n <<< 2).toNat ||| 1))
+  else
+    u32ToLeBytes ((n <<< 2) ||| 2)
+
+/--
+Encode one hard-junction body into its 32-byte chain code matching
+`mnemonic.rs::chain_codes`:
+1. All-ASCII-digit strings `≤ u64::MAX`: 8-byte little-endian `u64`, zero-padded to 32 bytes.
+2. Any other valid string: `scaleCompactLen(utf8.len) || utf8`, zero-padded to 32 bytes if
+   `≤ 32` bytes, or hashed with `blake2b256` if `> 32` bytes.
+-/
+def junctionChainCode (body : String) : Except CoreError Bytes :=
+  if !isValidHardJunctionBody body then
+    .error .invalidDerivationPath
+  else
+    let cs := body.toList
+    if cs.all isAsciiDigit then
+      match parseDecimalNat body with
+      | some n =>
+        if n ≤ u64MaxNat then
+          .ok (u64ToLeBytes (UInt64.ofNat n) ++ List.replicate 24 0)
+        else
+          .error .invalidDerivationPath
+      | none => .error .invalidDerivationPath
+    else
+      let utf8 := body.toUTF8.toList
+      let encoded := scaleCompactLen utf8.length ++ utf8
+      if encoded.length > 32 then
+        .ok (blake2b256 encoded)
+      else
+        .ok (encoded ++ List.replicate (32 - encoded.length) 0)
+
+/-- Parse a full Substrate hard-only derivation path into 32-byte chain codes. -/
+def deriveChainCodes (path : String) : Except CoreError (List Bytes) :=
+  if path.isEmpty then
+    .ok []
+  else if !path.startsWith "//" then
+    .error .invalidDerivationPath
+  else
+    let rest := String.ofList (path.toList.drop 2)
+    let segments := rest.splitOn "//"
+    segments.mapM junctionChainCode
 
 -- ===========================================================================
 -- 4. Formal Security Theorems
@@ -212,15 +290,18 @@ theorem checkHdLevels_rejects_high_bit (account index : UInt32)
     exact ⟨index, by simp [ha, hi]⟩
 
 /--
-**Theorem (Soft Junction Rejection — Grego W2-003)**:
-Any junction body containing `/` (a soft derivation attempt), starting with `0x`
-or `+`, or empty is rejected by `isValidHardJunctionBody`.
+**Theorem (Soft Junction & `u64::MAX` Overflow Rejection — Grego W2-003)**:
+Any junction body that is empty, contains `/` (soft derivation), starts with
+`0x` or `+`, or is an all-digit decimal exceeding `u64::MAX` (`18446744073709551616`)
+is rejected by `isValidHardJunctionBody`.
 -/
 theorem soft_junction_rejected :
     isValidHardJunctionBody "" = false ∧
     isValidHardJunctionBody "a/b" = false ∧
     isValidHardJunctionBody "0x1234" = false ∧
-    isValidHardJunctionBody "+1" = false := by
-  decide
+    isValidHardJunctionBody "+1" = false ∧
+    isValidHardJunctionBody "18446744073709551616" = false ∧
+    isValidHardJunctionBody "18446744073709551615" = true := by
+  decide +kernel
 
 end PQHybridSign.Derive

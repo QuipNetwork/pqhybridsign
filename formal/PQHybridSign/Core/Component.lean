@@ -29,14 +29,41 @@ open PQHybridSign.Domain
 open PQHybridSign.Crypto
 
 /--
-Shared length-prefixed seed derivation used by `Falcon512` and `Sr25519`
+Shared 3-field length-prefixed seed derivation used by `Falcon512` (`sign` /
+`sign_deterministic`) and `Sr25519` deterministic signing/VRF
 (`SHA-512(domain || u64_be(len(sk)) || sk || u64_be(len(extra)) || extra || u64_be(len(msg)) || msg)[..32]`).
+
+Note: `Sr25519::sign_deterministic` retains this 3-field layout under
+`sr25519NonceSeedDomain` for published golden vector compatibility (`M'` already
+commits `S::LABEL` at the composite layer and Schnorrkel's `signing_context(label)`
+binds `label` in the Merlin transcript).
 -/
 def deriveSeedPreimage (domain sk extra msg : Bytes) : Bytes :=
   domain ++ natToU64Be sk.length ++ sk ++ natToU64Be extra.length ++ extra ++ natToU64Be msg.length ++ msg
 
 def deriveComponentSeed (domain sk extra msg : Bytes) : Bytes :=
   (sha512 (deriveSeedPreimage domain sk extra msg)).take 32
+
+/--
+4-field length-prefixed hedged seed derivation used by `Sr25519::sign`
+(`sr25519HedgedSeedDomain`) and `Sr25519::vrf_evaluate` (`sr25519VrfHedgedSeedDomain`),
+binding `label` into the outer `SeededRng` seed alongside `(sk, rnd, msg/input)`:
+`SHA-512(domain || u64_be(len(sk)) || sk || u64_be(len(rnd)) || rnd || u64_be(len(label)) || label || u64_be(len(msg)) || msg)[..32]`.
+-/
+def deriveHedgedSeedWithLabelPreimage (domain sk rnd label msg : Bytes) : Bytes :=
+  domain ++ natToU64Be sk.length ++ sk ++
+  natToU64Be rnd.length ++ rnd ++
+  natToU64Be label.length ++ label ++
+  natToU64Be msg.length ++ msg
+
+def deriveHedgedSeedWithLabel (domain sk rnd label msg : Bytes) : Bytes :=
+  (sha512 (deriveHedgedSeedWithLabelPreimage domain sk rnd label msg)).take 32
+
+def deriveVrfHedgedSeedPreimage (sk rnd label input : Bytes) : Bytes :=
+  deriveHedgedSeedWithLabelPreimage sr25519VrfHedgedSeedDomain sk rnd label input
+
+def deriveVrfDetSeedPreimage (sk label input : Bytes) : Bytes :=
+  deriveSeedPreimage sr25519VrfNonceSeedDomain sk label input
 
 private theorem list_append_eq_of_eq_len' {α : Type} {a1 a2 b1 b2 : List α}
     (hlen : a1.length = a2.length) (heq : a1 ++ b1 = a2 ++ b2) :
@@ -89,21 +116,93 @@ theorem deriveSeedPreimage_injective
   exact ⟨hSk, hE, hM⟩
 
 /--
-**Theorem (Hedged vs Deterministic Domain Separation)**:
-Because all six nonce/hedged domain strings are valid NUL-terminated strings
-that are pairwise distinct, no `(sk, extra, msg)` triple can make a hedged seed
-preimage equal a deterministic seed preimage (or cross between Falcon and Sr25519).
+**Theorem (IF-04 4-Field Hedged Seed Injectivity)**:
+For any fixed domain separator `d` (such as `sr25519HedgedSeedDomain` or
+`sr25519VrfHedgedSeedDomain`), no two distinct `(sk, rnd, label, msg)` tuples
+(each of length `< 2^64`) share the same 4-field preimage.
 -/
+theorem deriveHedgedSeedWithLabelPreimage_injective
+    {d sk1 sk2 r1 r2 l1 l2 m1 m2 : Bytes}
+    (hsk1 : sk1.length < 2 ^ 64) (hsk2 : sk2.length < 2 ^ 64)
+    (hr1 : r1.length < 2 ^ 64) (hr2 : r2.length < 2 ^ 64)
+    (hl1 : l1.length < 2 ^ 64) (hl2 : l2.length < 2 ^ 64)
+    (hm1 : m1.length < 2 ^ 64) (hm2 : m2.length < 2 ^ 64)
+    (heq : deriveHedgedSeedWithLabelPreimage d sk1 r1 l1 m1 =
+           deriveHedgedSeedWithLabelPreimage d sk2 r2 l2 m2) :
+    sk1 = sk2 ∧ r1 = r2 ∧ l1 = l2 ∧ m1 = m2 := by
+  unfold deriveHedgedSeedWithLabelPreimage at heq
+  simp only [List.append_assoc] at heq
+  have h1 := List.append_cancel_left heq
+  have ⟨hlSk, hr1'⟩ := list_append_eq_of_eq_len' (by simp [natToU64Be_length]) h1
+  have hSkEq := natToU64Be_inj hsk1 hsk2 hlSk
+  have ⟨hSk, hr2'⟩ := list_append_eq_of_eq_len' hSkEq hr1'
+  have ⟨hlR, hr3'⟩ := list_append_eq_of_eq_len' (by simp [natToU64Be_length]) hr2'
+  have hREq := natToU64Be_inj hr1 hr2 hlR
+  have ⟨hR, hr4'⟩ := list_append_eq_of_eq_len' hREq hr3'
+  have ⟨hlL, hr5'⟩ := list_append_eq_of_eq_len' (by simp [natToU64Be_length]) hr4'
+  have hLEq := natToU64Be_inj hl1 hl2 hlL
+  have ⟨hL, hr6'⟩ := list_append_eq_of_eq_len' hLEq hr5'
+  have ⟨hlM, hM⟩ := list_append_eq_of_eq_len' (by simp [natToU64Be_length]) hr6'
+  have _ := natToU64Be_inj hm1 hm2 hlM
+  exact ⟨hSk, hR, hL, hM⟩
+
+/-- All six component nonce/hedged seed domain separators. -/
+def allSeedDomains : List Bytes :=
+  [ sr25519NonceSeedDomain
+  , sr25519HedgedSeedDomain
+  , sr25519VrfNonceSeedDomain
+  , sr25519VrfHedgedSeedDomain
+  , falconNonceSeedDomain
+  , falconHedgedSeedDomain
+  ]
+
+theorem allSeedDomains_valid : ∀ d ∈ allSeedDomains, isValidSuiteLabel d := by
+  decide
+
+theorem allSeedDomains_nodup : allSeedDomains.Nodup := by
+  decide
+
+/--
+**Theorem (Hedged vs Deterministic & Cross-Domain Seed Separation)**:
+For ANY two distinct valid NUL-terminated seed domains `d1 ≠ d2` (covering all
+six domains in `allSeedDomains`), any payload prefixed by `d1` is disjoint from
+any payload prefixed by `d2` — whether 3-field (`deriveSeedPreimage`) or 4-field
+(`deriveHedgedSeedWithLabelPreimage`).
+-/
+theorem seed_domains_universally_disjoint
+    (d1 d2 rest1 rest2 : Bytes)
+    (hd1 : isValidSuiteLabel d1) (hd2 : isValidSuiteLabel d2)
+    (hne : d1 ≠ d2) :
+    d1 ++ rest1 ≠ d2 ++ rest2 := by
+  intro heq
+  have ⟨hdEq, _⟩ := valid_labels_prefix_free hd1 hd2 heq
+  exact hne hdEq
+
 theorem hedged_vs_deterministic_seed_disjoint
     (d1 d2 sk1 sk2 e1 e2 m1 m2 : Bytes)
     (hd1 : isValidSuiteLabel d1) (hd2 : isValidSuiteLabel d2)
     (hne : d1 ≠ d2) :
     deriveSeedPreimage d1 sk1 e1 m1 ≠ deriveSeedPreimage d2 sk2 e2 m2 := by
-  intro heq
-  unfold deriveSeedPreimage at heq
-  simp only [List.append_assoc] at heq
-  have ⟨hdEq, _⟩ := valid_labels_prefix_free hd1 hd2 heq
-  exact hne hdEq
+  unfold deriveSeedPreimage
+  simp only [List.append_assoc]
+  exact seed_domains_universally_disjoint d1 d2 _ _ hd1 hd2 hne
+
+theorem hedged_with_label_vs_det_seed_disjoint
+    (d1 d2 sk1 sk2 rnd1 label1 e2 m1 m2 : Bytes)
+    (hd1 : isValidSuiteLabel d1) (hd2 : isValidSuiteLabel d2)
+    (hne : d1 ≠ d2) :
+    deriveHedgedSeedWithLabelPreimage d1 sk1 rnd1 label1 m1 ≠
+    deriveSeedPreimage d2 sk2 e2 m2 := by
+  unfold deriveHedgedSeedWithLabelPreimage deriveSeedPreimage
+  simp only [List.append_assoc]
+  exact seed_domains_universally_disjoint d1 d2 _ _ hd1 hd2 hne
+
+theorem all_six_seed_domains_cross_disjoint
+    (d1 d2 rest1 rest2 : Bytes)
+    (h1 : d1 ∈ allSeedDomains) (h2 : d2 ∈ allSeedDomains) (hne : d1 ≠ d2) :
+    d1 ++ rest1 ≠ d2 ++ rest2 :=
+  seed_domains_universally_disjoint d1 d2 rest1 rest2
+    (allSeedDomains_valid d1 h1) (allSeedDomains_valid d2 h2) hne
 
 -- ===========================================================================
 -- Abstract Classical Component Specification (`ClassicalScheme`)
@@ -140,6 +239,10 @@ structure ClassicalSpec where
     derive seed = .ok (sk, pk) →
     sk.length = secretKeyLen ∧ pk.length = publicKeyLen ∧
     publicKeyIsValid pk = true ∧ publicKeyFromSecret sk = .ok pk
+  sign_checks_lengths_before_entropy : ∀ sk msg label,
+    sk.length ≠ secretKeyLen →
+    (∀ limit, maxTranscriptFieldLen = some limit → msg.length ≤ limit ∧ label.length ≤ limit) →
+    signHedged sk msg label none = .error (.badLength secretKeyLen sk.length)
   sign_entropy_failure_fails_closed : ∀ sk msg label,
     sk.length = secretKeyLen →
     (∀ limit, maxTranscriptFieldLen = some limit → msg.length ≤ limit ∧ label.length ≤ limit) →
@@ -301,7 +404,9 @@ structure PqSpec where
   name : String
   publicKeyLen : Nat
   secretKeyLen : Nat
-  signatureLen : Nat
+  minSignatureLen : Nat
+  maxSignatureLen : Nat
+  sig_len_bounds_valid : minSignatureLen ≤ maxSignatureLen
   seedLen : Nat
   isDeterministic : Bool
   derive : Bytes → Except CoreError (Bytes × Bytes)
@@ -313,7 +418,8 @@ structure PqSpec where
   verify_requires_pk_len : ∀ pk msg sig,
     (verify pk msg sig).toBool = true → pk.length = publicKeyLen
   verify_requires_sig_len : ∀ pk msg sig,
-    (verify pk msg sig).toBool = true → sig.length = signatureLen
+    (verify pk msg sig).toBool = true →
+    minSignatureLen ≤ sig.length ∧ sig.length ≤ maxSignatureLen
   derive_produces_valid_keypair : ∀ seed sk pk,
     seed.length = seedLen →
     derive seed = .ok (sk, pk) →
@@ -333,6 +439,9 @@ structure PqSpec where
     publicKeyFromSecret sk = .ok pk →
     signHedged sk msg (some rnd) = .ok sig →
     (verify pk msg sig).toBool = true
+
+/-- Maximum (or exact, for fixed-length schemes) PQ signature length in bytes. -/
+def PqSpec.signatureLen (p : PqSpec) : Nat := p.maxSignatureLen
 
 -- ===========================================================================
 -- Concrete Pinned Parameter Tables (NIST FIPS 204 / Draft FIPS 206 / SHRINCS)

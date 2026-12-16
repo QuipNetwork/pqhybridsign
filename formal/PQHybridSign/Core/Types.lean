@@ -72,6 +72,29 @@ def u64ToBeBytes (n : UInt64) : Bytes :=
 def natToU64Be (n : Nat) : Bytes :=
   u64ToBeBytes (UInt64.ofNat n)
 
+/-- Encode a `UInt16` in little-endian (2 bytes). -/
+def u16ToLeBytes (n : UInt16) : Bytes :=
+  [ UInt8.ofNat n.toNat
+  , UInt8.ofNat (n.toNat / 256) ]
+
+/-- Encode a `UInt32` in little-endian (4 bytes). -/
+def u32ToLeBytes (n : UInt32) : Bytes :=
+  [ UInt8.ofNat n.toNat
+  , UInt8.ofNat (n.toNat / 256)
+  , UInt8.ofNat (n.toNat / 65536)
+  , UInt8.ofNat (n.toNat / 16777216) ]
+
+/-- Encode a `UInt64` in little-endian (8 bytes). -/
+def u64ToLeBytes (n : UInt64) : Bytes :=
+  [ UInt8.ofNat n.toNat
+  , UInt8.ofNat (n.toNat / 256)
+  , UInt8.ofNat (n.toNat / 65536)
+  , UInt8.ofNat (n.toNat / 16777216)
+  , UInt8.ofNat (n.toNat / 4294967296)
+  , UInt8.ofNat (n.toNat / 1099511627776)
+  , UInt8.ofNat (n.toNat / 281474976710656)
+  , UInt8.ofNat (n.toNat / 72057594037927936) ]
+
 theorem u32ToBeBytes_length (n : UInt32) : (u32ToBeBytes n).length = 4 := rfl
 
 theorem u64ToBeBytes_length (n : UInt64) : (u64ToBeBytes n).length = 8 := rfl

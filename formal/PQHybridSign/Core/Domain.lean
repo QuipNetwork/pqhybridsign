@@ -61,7 +61,8 @@ def falconHedgedSeedDomain : Bytes :=
 def vrfBindingDomain : Bytes := asciiBytes "pqhybridsign/hybrid-vrf/v1" ++ [0]
 def vrfDomain : Bytes := asciiBytes "pqhybridsign/hybrid-vrf/v2" ++ [0]
 def vrfInputDomain : Bytes := asciiBytes "pqhybridsign/hybrid-vrf-input/v2" ++ [0]
-def ed25519VrfHkdfSalt : Bytes := asciiBytes "pqhybridsign/ed25519-vrf-output/v1" ++ [0]
+def ed25519VrfHkdfSalt : Bytes := asciiBytes "pqhybridsign/ecvrf-ed25519/make-bytes/v1" ++ [0]
+def cryptoKeyVrfDomain : Bytes := asciiBytes "CryptoKeyVRF"
 
 -- ---------------------------------------------------------------------------
 -- Stateful leaf journal & SHRINCS action contexts (`stateful.rs`, `shrincs/action.rs`)
@@ -86,6 +87,7 @@ def shrincsRotateDsPrefix : Bytes :=
 def quipHdMasterKey : Bytes := asciiBytes "QUIP seed"
 def bip32Ed25519MasterKey : Bytes := asciiBytes "ed25519 seed"
 def substrateEd25519Hdkd : Bytes := asciiBytes "Ed25519HDKD"
+def bip39MnemonicSaltPrefix : Bytes := asciiBytes "mnemonic"
 
 -- ---------------------------------------------------------------------------
 -- Prefix-free & pairwise disjointness theorems
@@ -128,7 +130,7 @@ theorem hkdf_info_disjoint (p1 p2 s1 s2 : Bytes)
       simp only [List.cons_append, List.head?_cons] at hhead hdiff
       exact hdiff hhead
 
-/-- All domain strings in the SHA-256 / SHA-512 namespace are pairwise distinct. -/
+/-- All domain strings across the library are pairwise distinct and prefix-free. -/
 def allHashDomains : List Bytes :=
   [ keyCommitmentDomain
   , sr25519NonceSeedDomain
@@ -141,6 +143,7 @@ def allHashDomains : List Bytes :=
   , vrfDomain
   , vrfInputDomain
   , ed25519VrfHkdfSalt
+  , cryptoKeyVrfDomain
   , keyIdentityDomain
   , shrincsDomainSeparatorPreimage
   , shrincsActionTypePreimage
@@ -148,10 +151,56 @@ def allHashDomains : List Bytes :=
   , quipHdMasterKey
   , bip32Ed25519MasterKey
   , substrateEd25519Hdkd
+  , bip39MnemonicSaltPrefix
   ]
 
 theorem allHashDomains_nodup : allHashDomains.Nodup := by
   decide
+
+/--
+**Theorem (Prefix-Freedom of All Hash Domains)**:
+No domain in `allHashDomains` is a prefix of any other distinct domain in
+`allHashDomains` — covering both NUL-terminated domains and the non-NUL-terminated
+protocol constants (`keyIdentityDomain`, `shrincs*`, `quipHdMasterKey`,
+`bip32Ed25519MasterKey`, `substrateEd25519Hdkd`, `cryptoKeyVrfDomain`,
+`bip39MnemonicSaltPrefix`).
+-/
+theorem allHashDomains_prefix_free :
+    ∀ a ∈ allHashDomains, ∀ b ∈ allHashDomains, a ≠ b → ¬(a <+: b) := by
+  decide
+
+/-- Predicate stating that `candidate` neither equals, prefixes, nor is prefixed by any entry in `existing`. -/
+abbrev isPrefixFreeAgainst (candidate : Bytes) (existing : List Bytes) : Prop :=
+  ∀ d ∈ existing, ¬(candidate <+: d) ∧ ¬(d <+: candidate)
+
+/-- Named registry of domain constants for differential conformance checks against Rust. -/
+def namedDomainConstants : List (String × Bytes) :=
+  [ ("keyCommitmentDomain", keyCommitmentDomain)
+  , ("hkdfSalt", hkdfSalt)
+  , ("hkdfClassicalPrefix", hkdfClassicalPrefix)
+  , ("hkdfPqPrefix", hkdfPqPrefix)
+  , ("hkdfJunctionPrefix", hkdfJunctionPrefix)
+  , ("hkdfVrfStatelessPrefix", hkdfVrfStatelessPrefix)
+  , ("sr25519NonceSeedDomain", sr25519NonceSeedDomain)
+  , ("sr25519HedgedSeedDomain", sr25519HedgedSeedDomain)
+  , ("sr25519VrfNonceSeedDomain", sr25519VrfNonceSeedDomain)
+  , ("sr25519VrfHedgedSeedDomain", sr25519VrfHedgedSeedDomain)
+  , ("falconNonceSeedDomain", falconNonceSeedDomain)
+  , ("falconHedgedSeedDomain", falconHedgedSeedDomain)
+  , ("vrfBindingDomain", vrfBindingDomain)
+  , ("vrfDomain", vrfDomain)
+  , ("vrfInputDomain", vrfInputDomain)
+  , ("ed25519VrfHkdfSalt", ed25519VrfHkdfSalt)
+  , ("cryptoKeyVrfDomain", cryptoKeyVrfDomain)
+  , ("keyIdentityDomain", keyIdentityDomain)
+  , ("shrincsDomainSeparatorPreimage", shrincsDomainSeparatorPreimage)
+  , ("shrincsActionTypePreimage", shrincsActionTypePreimage)
+  , ("shrincsRotateDsPrefix", shrincsRotateDsPrefix)
+  , ("quipHdMasterKey", quipHdMasterKey)
+  , ("bip32Ed25519MasterKey", bip32Ed25519MasterKey)
+  , ("substrateEd25519Hdkd", substrateEd25519Hdkd)
+  , ("bip39MnemonicSaltPrefix", bip39MnemonicSaltPrefix)
+  ]
 
 /--
 Every suite label across all six suites and all four SHRINCS profiles is
