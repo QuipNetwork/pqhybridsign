@@ -5,15 +5,22 @@ import PQHybridSign.Templates.StatefulPqScheme
 import PQHybridSign.Templates.HybridSuite
 
 /-!
-# Template Non-Vacuity Proof: Concrete Working Example Instantiation
+# Template Non-Vacuity Proofs: Fixed, Delta, and Stateful Instantiations
 
 Proves that every integration template (`ClassicalSchemeTemplate`, `PqSchemeTemplate`,
-`StatefulPqSchemeTemplate`, and `HybridSuiteTemplate`) is **satisfiable and non-vacuous**
-by constructing concrete, zero-`sorry` inhabitants for a hypothetical suite
-`ED448-ML-65` (ABI code `7`, name `"ED448-ML-65"`, label `"hybrid-ed448-mldsa65-v1\0"`),
-plus a concrete stateful PQ scheme template (`ExampleStatefulXmss`).
-
-If any obligation in the templates were self-contradictory, this module would fail to compile.
+`StatefulPqSchemeTemplate`, `HybridSuiteTemplate`, and `StatefulHybridSuiteTemplate`)
+is **satisfiable and non-vacuous** by constructing concrete, zero-`sorry` inhabitants:
+1. `exampleClassicalTemplate` — wrapper-hedged classical scheme (`Sr25519`-style)
+   genuinely factoring through `deriveHedgedSeedWithLabel` and `deriveComponentSeed`.
+2. `exampleDeterministicClassicalTemplate` — RFC-deterministic classical scheme (`Ed25519`-style).
+3. `examplePqTemplate` — fixed-length PQ scheme (`MlDsa65`-style, `.primitiveInternal`).
+4. `exampleDeltaPqTemplate` — variable-length delta PQ scheme (`Falcon512`-style, `600..=666`,
+   `.wrapperHedged`, proving a 600-byte signature verifies under `maxSignatureLen = 666`).
+5. `exampleStatefulPqTemplate` — stateful PQ scheme (`ExampleStatefulXmss`) with real
+   `signStateful`/`verifyStateful`/`signStateless`/`verifyStateless`/`signRotation`/`verifyRotation`
+   and behavioral proofs (commit-before-sign, `precheck`, IF-06 zero target rejection).
+6. `exampleHybridSuiteTemplate` (`ED448-ML-65`, code 7), `exampleDeltaHybridSuiteTemplate`
+   (`ED448-FN-512`, code 8), and `exampleStatefulHybridSuiteTemplate` (`ED448-XMSS`, code 9).
 -/
 
 namespace PQHybridSign.Templates.Example
@@ -22,14 +29,31 @@ open PQHybridSign
 open PQHybridSign.Domain
 open PQHybridSign.Component
 open PQHybridSign.Encoding
+open PQHybridSign.Stateful
 open PQHybridSign.Templates
 
 -- ===========================================================================
--- 1. Concrete Classical Scheme Template Inhabitant (Toy 32/64/64)
+-- 1. Wrapper-Hedged Classical Scheme Inhabitant (Sr25519-shaped, 32/64/64)
 -- ===========================================================================
+
+private def exClassicalDetDom : Bytes :=
+  asciiBytes "pqhybridsign/nonce-seed/example-ed448/v1" ++ [0]
+
+private def exClassicalHedgedDom : Bytes :=
+  asciiBytes "pqhybridsign/hedged-seed/example-ed448/v1" ++ [0]
 
 private def toyClassicalPkValid (pk : Bytes) : Bool :=
   pk.length == 32 && pk.getLast? == some 1
+
+private def toyClassicalSignFromSeed (sk _msg _label seed : Bytes) : Except CoreError Bytes :=
+  if sk.length ≠ 64 then
+    .error (.badLength 64 sk.length)
+  else
+    let pk := sk.take 32
+    if !toyClassicalPkValid pk then .error .componentFailure
+    else
+      let tag := seed.take 32 ++ List.replicate (32 - (seed.take 32).length) 0
+      .ok (pk ++ tag)
 
 private def toyClassicalVerify (pk _msg _label sig : Bytes) : Choice :=
   if toyClassicalPkValid pk && sig.length == 64 && sig.take 32 == pk then
@@ -37,19 +61,28 @@ private def toyClassicalVerify (pk _msg _label sig : Bytes) : Choice :=
   else
     Choice.mkFalse
 
-private def toyClassicalSign (sk _msg _label : Bytes) (rng : Option Bytes) : Except CoreError Bytes :=
-  if sk.length ≠ 64 then
-    .error (.badLength 64 sk.length)
-  else
-    match rng with
-    | none => .error .entropyFailure
-    | some _ =>
-      let pk := sk.take 32
-      if !toyClassicalPkValid pk then .error .componentFailure
-      else .ok (pk ++ List.replicate 32 1)
+private theorem toyClassicalSignFromSeed_verifies (sk msg label seed sig : Bytes)
+    (hsk : sk.length = 64)
+    (hvalid : toyClassicalPkValid (sk.take 32) = true)
+    (hsign : toyClassicalSignFromSeed sk msg label seed = .ok sig) :
+    (toyClassicalVerify (sk.take 32) msg label sig).toBool = true := by
+  unfold toyClassicalSignFromSeed at hsign
+  simp only [hsk, ne_eq, not_true_eq_false, ↓reduceIte, hvalid, Bool.not_true, Bool.false_eq_true,
+    Except.ok.injEq] at hsign
+  subst hsign
+  unfold toyClassicalVerify Choice.toBool
+  have hpkLen : (sk.take 32).length = 32 := by rw [List.length_take, hsk]; decide
+  have htagLen : (seed.take 32 ++ List.replicate (32 - (seed.take 32).length) (0 : UInt8)).length = 32 := by
+    simp only [List.length_append, List.length_replicate, List.length_take]
+    omega
+  have hsigLen : (sk.take 32 ++ (seed.take 32 ++ List.replicate (32 - (seed.take 32).length) (0 : UInt8))).length = 64 := by
+    simp only [List.length_append, hpkLen, htagLen]
+  have htake : (sk.take 32 ++ (seed.take 32 ++ List.replicate (32 - (seed.take 32).length) (0 : UInt8))).take 32 = sk.take 32 :=
+    List.take_left' hpkLen
+  simp only [hvalid, hsigLen, htake, beq_self_eq_true, Bool.and_self, ↓reduceIte, Choice.mkTrue]
 
 private def toyClassicalSpec : ClassicalSpec := {
-  name := "ToyEd"
+  name := "ToyHedgedClassical"
   publicKeyLen := 32
   secretKeyLen := 64
   signatureLen := 64
@@ -63,13 +96,18 @@ private def toyClassicalSpec : ClassicalSpec := {
   publicKeyFromSecret := fun sk =>
     if sk.length ≠ 64 then .error (.badLength 64 sk.length)
     else .ok (sk.take 32)
-  signHedged := toyClassicalSign
-  signDeterministic := fun sk _ _ _ =>
+  signHedged := fun sk msg label rng =>
+    if sk.length ≠ 64 then .error (.badLength 64 sk.length)
+    else match rng with
+      | none => .error .entropyFailure
+      | some rnd =>
+        toyClassicalSignFromSeed sk msg label
+          (deriveHedgedSeedWithLabel exClassicalHedgedDom sk rnd label msg)
+  signDeterministic := fun sk msg nonce label =>
     if sk.length ≠ 64 then .error (.badLength 64 sk.length)
     else
-      let pk := sk.take 32
-      if !toyClassicalPkValid pk then .error .componentFailure
-      else .ok (pk ++ List.replicate 32 2)
+      toyClassicalSignFromSeed sk msg label
+        (deriveComponentSeed exClassicalDetDom sk nonce msg)
   verify := toyClassicalVerify
   publicKeyValid_implies_len := by
     intro pk h
@@ -106,80 +144,149 @@ private def toyClassicalSpec : ClassicalSpec := {
     · unfold toyClassicalPkValid
       simp only [hpkLen, hlast, beq_self_eq_true, Bool.and_self]
     · simp only [hskLen, ne_eq, not_true_eq_false, ↓reduceIte, htakeSk]
+  sign_checks_lengths_before_entropy := by
+    intro sk m l hne _; simp [hne]
   sign_entropy_failure_fails_closed := by
     intro sk m l hlen _
-    left
-    unfold toyClassicalSign
-    simp only [hlen, ne_eq, not_true_eq_false, ↓reduceIte]
+    left; simp [hlen]
   correctness_deterministic := by
     intro sk pk m n l sig hpk hvalid hsign
-    dsimp only at hpk hsign
     split at hpk; · contradiction
     rename_i hsk
     have hsk' : sk.length = 64 := Classical.not_not.mp hsk
-    simp only [Except.ok.injEq] at hpk
-    subst hpk
-    simp only [hsk', ne_eq, not_true_eq_false, ↓reduceIte, hvalid, Bool.not_true, Bool.false_eq_true,
-      Except.ok.injEq] at hsign
-    subst hsign
-    unfold toyClassicalVerify Choice.toBool
-    have hpkLen : (sk.take 32).length = 32 := by rw [List.length_take, hsk']; decide
-    have hsigLen : (sk.take 32 ++ List.replicate 32 (2 : UInt8)).length = 64 := by
-      simp only [List.length_append, List.length_replicate, hpkLen]
-    have htake : (sk.take 32 ++ List.replicate 32 (2 : UInt8)).take 32 = sk.take 32 :=
-      List.take_left' hpkLen
-    simp only [hvalid, hsigLen, htake, beq_self_eq_true, Bool.and_self, ↓reduceIte, Choice.mkTrue]
+    simp only [Except.ok.injEq] at hpk; subst hpk
+    simp only [hsk', ne_eq, not_true_eq_false, ↓reduceIte] at hsign
+    exact toyClassicalSignFromSeed_verifies sk m l _ sig hsk' hvalid hsign
   correctness_hedged := by
     intro sk pk m l rnd sig hpk hvalid hsign
-    unfold toyClassicalSign at hsign
     split at hpk; · contradiction
     rename_i hsk
     have hsk' : sk.length = 64 := Classical.not_not.mp hsk
-    simp only [Except.ok.injEq] at hpk
-    subst hpk
-    simp only [hsk', ne_eq, not_true_eq_false, ↓reduceIte, hvalid, Bool.not_true, Bool.false_eq_true,
-      Except.ok.injEq] at hsign
-    subst hsign
-    unfold toyClassicalVerify Choice.toBool
-    have hpkLen : (sk.take 32).length = 32 := by rw [List.length_take, hsk']; decide
-    have hsigLen : (sk.take 32 ++ List.replicate 32 (1 : UInt8)).length = 64 := by
-      simp only [List.length_append, List.length_replicate, hpkLen]
-    have htake : (sk.take 32 ++ List.replicate 32 (1 : UInt8)).take 32 = sk.take 32 :=
-      List.take_left' hpkLen
-    simp only [hvalid, hsigLen, htake, beq_self_eq_true, Bool.and_self, ↓reduceIte, Choice.mkTrue]
+    simp only [Except.ok.injEq] at hpk; subst hpk
+    simp only [hsk', ne_eq, not_true_eq_false, ↓reduceIte] at hsign
+    exact toyClassicalSignFromSeed_verifies sk m l _ sig hsk' hvalid hsign
 }
 
 def exampleClassicalTemplate : ClassicalSchemeTemplate := {
   spec := toyClassicalSpec
-  deterministicNonceDomain := asciiBytes "pqhybridsign/nonce-seed/example-ed448/v1" ++ [0]
-  hedgedNonceDomain := asciiBytes "pqhybridsign/hedged-seed/example-ed448/v1" ++ [0]
+  nonceStrategy := .wrapperHedged
+    exClassicalDetDom
+    exClassicalHedgedDom
+    toyClassicalSignFromSeed
+    (by decide)
+    (by decide)
+    (by decide)
+    (by decide)
+    (by decide)
+    (by intro sk m l rnd hlen _; simp [toyClassicalSpec, hlen])
+    (by intro sk m n l hlen _; simp [toyClassicalSpec, hlen])
   maxTranscriptFieldLen := none
+  maxTranscriptFieldLen_matches := rfl
   sig_len_is_64 := rfl
-  det_domain_valid := by decide
-  hedged_domain_valid := by decide
-  hedged_det_disjoint := by decide
-  det_domain_fresh := by decide
-  hedged_domain_fresh := by decide
   strict_key_guard := by
-    intro pk l m s hbad
+    intro pk m l s hbad
     change toyClassicalPkValid pk = false at hbad
     unfold toyClassicalSpec toyClassicalVerify Choice.toBool
     simp only [hbad, Bool.false_and, Bool.false_eq_true, ↓reduceIte, Choice.mkFalse]
-  zeroizesSecretState := true
-  zeroizes_certified := rfl
 }
 
 -- ===========================================================================
--- 2. Concrete Stateless PQ Scheme Template Inhabitant (Toy ML-DSA-65-shaped)
+-- 2. RFC-Deterministic Classical Scheme Inhabitant (Ed25519-shaped)
+-- ===========================================================================
+
+private def toyDetSignPure (sk _msg _label : Bytes) : Except CoreError Bytes :=
+  if sk.length ≠ 64 then .error (.badLength 64 sk.length)
+  else .ok (sk.take 32 ++ List.replicate 32 5)
+
+private def toyDetClassicalSpec : ClassicalSpec := {
+  name := "ToyRfcDetEd"
+  publicKeyLen := 32
+  secretKeyLen := 64
+  signatureLen := 64
+  maxTranscriptFieldLen := none
+  publicKeyIsValid := toyClassicalPkValid
+  derive := toyClassicalSpec.derive
+  publicKeyFromSecret := toyClassicalSpec.publicKeyFromSecret
+  signHedged := fun sk msg label _ => toyDetSignPure sk msg label
+  signDeterministic := fun sk msg _ label => toyDetSignPure sk msg label
+  verify := toyClassicalVerify
+  publicKeyValid_implies_len := toyClassicalSpec.publicKeyValid_implies_len
+  verify_requires_valid_pk := toyClassicalSpec.verify_requires_valid_pk
+  verify_requires_sig_len := toyClassicalSpec.verify_requires_sig_len
+  verify_rejects_oversized_transcript := toyClassicalSpec.verify_rejects_oversized_transcript
+  derive_produces_valid_keypair := toyClassicalSpec.derive_produces_valid_keypair
+  sign_checks_lengths_before_entropy := by
+    intro sk m l hne _; unfold toyDetSignPure; simp [hne]
+  sign_entropy_failure_fails_closed := by
+    intro sk m l hlen _
+    right
+    refine ⟨sk.take 32 ++ List.replicate 32 5, ?_, rfl⟩
+    unfold toyDetSignPure
+    simp [hlen]
+  correctness_deterministic := by
+    intro sk pk m n l sig hpk hvalid hsign
+    unfold toyClassicalSpec at hpk
+    dsimp only at hpk
+    split at hpk; · contradiction
+    rename_i hsk
+    have hsk' : sk.length = 64 := Classical.not_not.mp hsk
+    simp only [Except.ok.injEq] at hpk; subst hpk
+    unfold toyDetSignPure at hsign
+    simp only [hsk', ne_eq, not_true_eq_false, ↓reduceIte, Except.ok.injEq] at hsign
+    subst hsign
+    unfold toyClassicalVerify Choice.toBool
+    have hpkLen : (sk.take 32).length = 32 := by rw [List.length_take, hsk']; decide
+    have hsigLen : (sk.take 32 ++ List.replicate 32 (5 : UInt8)).length = 64 := by
+      simp only [List.length_append, List.length_replicate, hpkLen]
+    have htake : (sk.take 32 ++ List.replicate 32 (5 : UInt8)).take 32 = sk.take 32 :=
+      List.take_left' hpkLen
+    simp only [hvalid, hsigLen, htake, beq_self_eq_true, Bool.and_self, ↓reduceIte, Choice.mkTrue]
+  correctness_hedged := by
+    intro sk pk m l rnd sig hpk hvalid hsign
+    unfold toyClassicalSpec at hpk
+    dsimp only at hpk
+    split at hpk; · contradiction
+    rename_i hsk
+    have hsk' : sk.length = 64 := Classical.not_not.mp hsk
+    simp only [Except.ok.injEq] at hpk; subst hpk
+    unfold toyDetSignPure at hsign
+    simp only [hsk', ne_eq, not_true_eq_false, ↓reduceIte, Except.ok.injEq] at hsign
+    subst hsign
+    unfold toyClassicalVerify Choice.toBool
+    have hpkLen : (sk.take 32).length = 32 := by rw [List.length_take, hsk']; decide
+    have hsigLen : (sk.take 32 ++ List.replicate 32 (5 : UInt8)).length = 64 := by
+      simp only [List.length_append, List.length_replicate, hpkLen]
+    have htake : (sk.take 32 ++ List.replicate 32 (5 : UInt8)).take 32 = sk.take 32 :=
+      List.take_left' hpkLen
+    simp only [hvalid, hsigLen, htake, beq_self_eq_true, Bool.and_self, ↓reduceIte, Choice.mkTrue]
+}
+
+def exampleDeterministicClassicalTemplate : ClassicalSchemeTemplate := {
+  spec := toyDetClassicalSpec
+  nonceStrategy := .primitiveDeterministic (by intro _ _ _ _ _ _; rfl)
+  maxTranscriptFieldLen := none
+  maxTranscriptFieldLen_matches := rfl
+  sig_len_is_64 := rfl
+  strict_key_guard := by
+    intro pk m l s hbad
+    change toyClassicalPkValid pk = false at hbad
+    unfold toyDetClassicalSpec toyClassicalVerify Choice.toBool
+    simp only [hbad, Bool.false_and, Bool.false_eq_true, ↓reduceIte, Choice.mkFalse]
+}
+
+-- ===========================================================================
+-- 3. Fixed-Length Stateless PQ Scheme Inhabitant (ML-DSA-65-shaped, FIPS internal)
 -- ===========================================================================
 
 private def toyPqSpec : PqSpec := {
   name := "ToyMlDsa65"
   publicKeyLen := 1952
   secretKeyLen := 4032
-  signatureLen := 3309
+  minSignatureLen := 3309
+  maxSignatureLen := 3309
+  sig_len_bounds_valid := by decide
   seedLen := 32
-  isDeterministic := false
+  isDeterministic := true
   derive := fun seed =>
     if seed.length ≠ 32 then .error (.badLength 32 seed.length)
     else .ok (List.replicate 4032 7, List.replicate 1952 9)
@@ -206,7 +313,7 @@ private def toyPqSpec : PqSpec := {
     intro pk m s h
     unfold Choice.toBool at h
     split at h
-    · rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq] at hc; exact hc.2
+    · rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq] at hc; omega
     · simp [Choice.mkFalse] at h
   derive_produces_valid_keypair := by
     intro seed sk pk hseed hder
@@ -238,21 +345,180 @@ private def toyPqSpec : PqSpec := {
 def examplePqTemplate : PqSchemeTemplate := {
   spec := toyPqSpec
   encoding := .fixed 3309
-  deterministicNonceDomain := asciiBytes "pqhybridsign/nonce-seed/example-mldsa65/v1" ++ [0]
-  hedgedNonceDomain := asciiBytes "pqhybridsign/hedged-seed/example-mldsa65/v1" ++ [0]
-  encoding_matches_spec := rfl
-  det_domain_valid := by decide
-  hedged_domain_valid := by decide
-  hedged_det_disjoint := by decide
-  det_domain_fresh := by decide
-  hedged_domain_fresh := by decide
-  zeroizesSecretBuffers := true
-  zeroizes_certified := rfl
+  nonceStrategy := .primitiveInternal rfl
+  encoding_matches_spec := ⟨rfl, rfl⟩
 }
 
 -- ===========================================================================
--- 3. Concrete Stateful PQ Scheme Template Inhabitant (Toy XMSS-style)
+-- 4. Variable-Length Delta PQ Scheme Inhabitant (Falcon-512-shaped, 600..=666)
 -- ===========================================================================
+
+private def exDeltaDetDom : Bytes :=
+  asciiBytes "pqhybridsign/nonce-seed/example-fndsa512/v1" ++ [0]
+
+private def exDeltaHedgedDom : Bytes :=
+  asciiBytes "pqhybridsign/hedged-seed/example-fndsa512/v1" ++ [0]
+
+/--
+Variable-length signer producing signatures across the full `600..=666` range
+based on the derived seed's first byte (`600 + seed[0] % 67`), proving that
+`PqSpec` and `PqSchemeTemplate` genuinely support signatures shorter than `maxL`.
+-/
+private def toyDeltaSignFromSeed (sk _msg seed : Bytes) : Except CoreError Bytes :=
+  if sk.length ≠ 1345 then .error (.badLength 1345 sk.length)
+  else
+    let delta := (seed.headD 0).toNat % 67
+    .ok (List.replicate (600 + delta) 5)
+
+private def toyDeltaPqSpec : PqSpec := {
+  name := "ToyFalcon512"
+  publicKeyLen := 897
+  secretKeyLen := 1345
+  minSignatureLen := 600
+  maxSignatureLen := 666
+  sig_len_bounds_valid := by decide
+  seedLen := 32
+  isDeterministic := false
+  derive := fun seed =>
+    if seed.length ≠ 32 then .error (.badLength 32 seed.length)
+    else .ok (List.replicate 1345 7, List.replicate 897 9)
+  publicKeyFromSecret := fun sk =>
+    if sk.length ≠ 1345 then .error (.badLength 1345 sk.length)
+    else .ok (List.replicate 897 9)
+  signHedged := fun sk msg rng =>
+    if sk.length ≠ 1345 then .error (.badLength 1345 sk.length)
+    else match rng with
+      | none => .error .entropyFailure
+      | some rnd => toyDeltaSignFromSeed sk msg (deriveComponentSeed exDeltaHedgedDom sk rnd msg)
+  signDeterministic := fun sk msg nonce =>
+    if sk.length ≠ 1345 then .error (.badLength 1345 sk.length)
+    else toyDeltaSignFromSeed sk msg (deriveComponentSeed exDeltaDetDom sk nonce msg)
+  verify := fun pk _ sig =>
+    if pk.length == 897 && 600 ≤ sig.length && sig.length ≤ 666 then
+      Choice.mkTrue
+    else
+      Choice.mkFalse
+  verify_requires_pk_len := by
+    intro pk m s h
+    unfold Choice.toBool at h
+    split at h
+    · rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq] at hc; exact hc.1.1
+    · simp [Choice.mkFalse] at h
+  verify_requires_sig_len := by
+    intro pk m s h
+    unfold Choice.toBool at h
+    split at h
+    · rename_i hc
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+      exact ⟨hc.1.2, hc.2⟩
+    · simp [Choice.mkFalse] at h
+  derive_produces_valid_keypair := by
+    intro seed sk pk hseed hder
+    simp only [hseed, ne_eq, not_true_eq_false, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at hder
+    rcases hder with ⟨rfl, rfl⟩
+    simp only [List.length_replicate, ne_eq, not_true_eq_false, ↓reduceIte, and_self]
+  sign_checks_lengths_before_entropy := by
+    intro sk m hne; simp [hne]
+  sign_entropy_failure_fails_closed := by
+    intro sk m hlen; simp [hlen]
+  correctness_deterministic := by
+    intro sk pk m n sig hpk hsign
+    split at hpk; · contradiction
+    simp only [Except.ok.injEq] at hpk; subst hpk
+    split at hsign; · contradiction
+    rename_i hsk
+    have hsk' : sk.length = 1345 := Classical.not_not.mp hsk
+    unfold toyDeltaSignFromSeed at hsign
+    simp only [hsk', ne_eq, not_true_eq_false, ↓reduceIte, Except.ok.injEq] at hsign
+    subst hsign
+    have hmod : ((deriveComponentSeed exDeltaDetDom sk n m).headD 0).toNat % 67 < 67 :=
+      Nat.mod_lt _ (by decide)
+    have hge : 600 ≤ 600 + ((deriveComponentSeed exDeltaDetDom sk n m).headD 0).toNat % 67 := by
+      omega
+    have hle : 600 + ((deriveComponentSeed exDeltaDetDom sk n m).headD 0).toNat % 67 ≤ 666 := by
+      omega
+    simp only [List.length_replicate, beq_self_eq_true, hge, hle, decide_true,
+      Bool.and_self, ↓reduceIte, Choice.mkTrue, Choice.toBool]
+  correctness_hedged := by
+    intro sk pk m rnd sig hpk hsign
+    split at hpk; · contradiction
+    simp only [Except.ok.injEq] at hpk; subst hpk
+    split at hsign; · contradiction
+    rename_i hsk
+    have hsk' : sk.length = 1345 := Classical.not_not.mp hsk
+    unfold toyDeltaSignFromSeed at hsign
+    simp only [hsk', ne_eq, not_true_eq_false, ↓reduceIte, Except.ok.injEq] at hsign
+    subst hsign
+    have hmod : ((deriveComponentSeed exDeltaHedgedDom sk rnd m).headD 0).toNat % 67 < 67 :=
+      Nat.mod_lt _ (by decide)
+    have hge : 600 ≤ 600 + ((deriveComponentSeed exDeltaHedgedDom sk rnd m).headD 0).toNat % 67 := by
+      omega
+    have hle : 600 + ((deriveComponentSeed exDeltaHedgedDom sk rnd m).headD 0).toNat % 67 ≤ 666 := by
+      omega
+    simp only [List.length_replicate, beq_self_eq_true, hge, hle, decide_true,
+      Bool.and_self, ↓reduceIte, Choice.mkTrue, Choice.toBool]
+}
+
+def exampleDeltaPqTemplate : PqSchemeTemplate := {
+  spec := toyDeltaPqSpec
+  encoding := .delta 600 666 (by decide)
+  nonceStrategy := .wrapperHedged
+    exDeltaDetDom
+    exDeltaHedgedDom
+    toyDeltaSignFromSeed
+    (by decide)
+    (by decide)
+    (by decide)
+    (by decide)
+    (by decide)
+    (by intro sk m rnd hlen
+        change sk.length = 1345 at hlen
+        change (if sk.length ≠ 1345 then _ else _) = _
+        simp only [hlen, ne_eq, not_true_eq_false, ↓reduceIte])
+    (by intro sk m n hlen
+        change sk.length = 1345 at hlen
+        change (if sk.length ≠ 1345 then _ else _) = _
+        simp only [hlen, ne_eq, not_true_eq_false, ↓reduceIte])
+  encoding_matches_spec := ⟨rfl, rfl⟩
+}
+
+/-- Witness proving a 600-byte signature (< `maxSignatureLen = 666`) verifies cleanly. -/
+theorem exampleDeltaPq_accepts_short_600_byte_sig :
+    (exampleDeltaPqTemplate.spec.verify (List.replicate 897 9) [] (List.replicate 600 5)).toBool = true := by
+  unfold exampleDeltaPqTemplate toyDeltaPqSpec
+  simp only [List.length_replicate]
+  decide
+
+-- ===========================================================================
+-- 5. Stateful PQ Scheme Template Inhabitant (Toy XMSS-style with real ops)
+-- ===========================================================================
+
+private def exStatefulBudgetCap : Nat := 1 <<< 18
+
+private def exSignStateful (s : SignerState) (j : JournalState) (commitOk signOk : Bool) (_msg : Bytes) :
+    Except StatefulSignError (Nat × SignerState × JournalState × Bytes) × JournalState :=
+  let (res, j') := signAfterCommit s j commitOk signOk
+  match res with
+  | .error e => (.error e, j')
+  | .ok (leaf, s', jOut) => (.ok (leaf, s', jOut, List.replicate 192 1), j')
+
+private def exSignStateless (consumed : Nat) (readOk writeOk : Bool) (msg : Bytes) :
+    Except CoreError (Nat × Bytes) :=
+  if msg.length != 32 then
+    .error .componentFailure
+  else
+    match spendStatelessBudget consumed exStatefulBudgetCap readOk writeOk with
+    | .error _ => .error .componentFailure
+    | .ok next => .ok (next, List.replicate 4160 2)
+
+private def exSignRotation (consumed : Nat) (readOk writeOk : Bool) (p : RotationPayload) :
+    Except CoreError (Nat × Bytes) :=
+  if !p.isInstallable then
+    .error .componentFailure
+  else
+    match spendStatelessBudget consumed exStatefulBudgetCap readOk writeOk with
+    | .error _ => .error .componentFailure
+    | .ok next => .ok (next, List.replicate 4160 3)
 
 def exampleStatefulPqTemplate : StatefulPqSchemeTemplate := {
   name := "ExampleStatefulXmss"
@@ -261,7 +527,7 @@ def exampleStatefulPqTemplate : StatefulPqSchemeTemplate := {
   commitmentLen := 32
   statelessMaterialLen := 64
   maxStatefulLeafCapacity := 1024
-  statelessBudgetCap := 1 <<< 18
+  statelessBudgetCap := exStatefulBudgetCap
   pathProfile := { fixedStatefulLen := 192, statelessLen := 4160 }
   maxSignaturesFromVk := fun vk =>
     if vk.length ≠ 164 then .error (.badLength 164 vk.length)
@@ -275,6 +541,15 @@ def exampleStatefulPqTemplate : StatefulPqSchemeTemplate := {
     else .ok ((vk.drop 100).take 64)
   precheck := fun msg => msg.length == 32
   schemeDomain := asciiBytes "pqhybridsign/example-stateful-xmss/v1" ++ [0]
+  signStateful := exSignStateful
+  verifyStateful := fun vk _ sig =>
+    if vk.length == 164 && sig.length == 192 then Choice.mkTrue else Choice.mkFalse
+  signStateless := exSignStateless
+  verifyStateless := fun vk msg sig =>
+    if msg.length == 32 && vk.length == 164 && sig.length == 4160 then Choice.mkTrue else Choice.mkFalse
+  signRotation := exSignRotation
+  verifyRotation := fun vk p sig =>
+    if p.isInstallable && vk.length == 164 && sig.length == 4160 then Choice.mkTrue else Choice.mkFalse
   commitment_is_32 := rfl
   capacity_in_bounds := by decide
   vk_max_sigs_bounded := by
@@ -302,15 +577,80 @@ def exampleStatefulPqTemplate : StatefulPqSchemeTemplate := {
     decide
   budget_pos := by decide
   domain_valid := by decide
-  domain_fresh := by decide
-  rejectsZeroRotationTarget := true
-  rejects_zero_certified := rfl
-  zeroizesSecretState := true
-  zeroizes_certified := rfl
+  domain_prefix_free := by decide
+  signStateful_no_commit_no_sig := by
+    intro s j signOk msg res
+    unfold exSignStateful
+    have hnc := signAfterCommit_no_commit_no_sig s j signOk
+    cases h : signAfterCommit s j false signOk with
+    | mk r j' =>
+      cases r with
+      | error e =>
+        have hj := (hnc (0, s, j')).2
+        rw [h] at hj
+        exact ⟨by simp, hj⟩
+      | ok val =>
+        have hne := (hnc val).1
+        rw [h] at hne
+        exact absurd rfl hne
+  signStateful_strictly_monotonic := by
+    intro s s' j j' leaf commitOk signOk msg sig hok
+    unfold exSignStateful at hok
+    cases h : signAfterCommit s j commitOk signOk with
+    | mk r jPost =>
+      rw [h] at hok
+      cases r with
+      | error e => simp at hok
+      | ok val =>
+        rcases val with ⟨l0, s0, j0⟩
+        simp only [Except.ok.injEq, Prod.mk.injEq] at hok
+        rcases hok with ⟨rfl, rfl, rfl, _⟩
+        have hm := signAfterCommit_strictly_monotonic s s0 j j0 l0 commitOk signOk (by rw [h])
+        exact ⟨hm.1, hm.2.1, hm.2.2.1, hm.2.2.2.2⟩
+  signStateless_enforces_precheck := by
+    intro consumed readOk writeOk msg hpre
+    unfold exSignStateless
+    have hne : (msg.length != 32) = true := by
+      simp only [bne_iff_ne, ne_eq]
+      intro heq
+      simp [heq] at hpre
+    simp [hne]
+  signStateless_respects_budget := by
+    intro consumed readOk writeOk msg next sig hok
+    unfold exSignStateless at hok
+    split at hok; · contradiction
+    cases hsp : spendStatelessBudget consumed exStatefulBudgetCap readOk writeOk with
+    | error e => simp [hsp] at hok
+    | ok n =>
+      simp only [hsp, Except.ok.injEq, Prod.mk.injEq] at hok
+      rcases hok with ⟨rfl, _⟩
+      have hb := spendBudget_never_exceeds_bound consumed exStatefulBudgetCap n readOk writeOk hsp
+      have hr : readOk = true := by
+        cases readOk
+        · simp [spendStatelessBudget] at hsp
+        · rfl
+      have hw : writeOk = true := by
+        cases writeOk
+        · simp [spendStatelessBudget, hr] at hsp
+          split at hsp <;> contradiction
+        · rfl
+      exact ⟨hr, hw, hb.1, hb.2⟩
+  verifyStateless_enforces_precheck := by
+    intro vk msg sig hpre
+    unfold Choice.toBool
+    simp [hpre, Choice.mkFalse]
+  signRotation_rejects_zero_target := by
+    intro consumed readOk writeOk p hbad
+    unfold exSignRotation
+    simp [hbad]
+  verifyRotation_rejects_zero_target := by
+    intro vk p sig hbad
+    unfold Choice.toBool
+    simp [hbad, Choice.mkFalse]
 }
 
 -- ===========================================================================
--- 4. Concrete Hybrid Suite Template Inhabitant (`ED448-ML-65`, ABI code 7)
+-- 6. Concrete Hybrid Suite Inhabitants (Fixed, Delta, and Stateful)
 -- ===========================================================================
 
 def exampleHybridSuiteTemplate : HybridSuiteTemplate := {
@@ -323,6 +663,7 @@ def exampleHybridSuiteTemplate : HybridSuiteTemplate := {
   label_valid := by decide
   label_fresh_signing := by decide
   label_fresh_rotation := by decide
+  label_prefix_free_hash := by decide
   abiCode_nonzero := by decide
   abiCode_fresh := by decide
   abiName_nonempty := by decide
@@ -332,6 +673,50 @@ def exampleHybridSuiteTemplate : HybridSuiteTemplate := {
     simp only [Option.some.injEq] at h
     subst h
     decide
+}
+
+def exampleDeltaHybridSuiteTemplate : HybridSuiteTemplate := {
+  classical := exampleClassicalTemplate
+  pq := exampleDeltaPqTemplate
+  suiteLabel := asciiBytes "hybrid-ed448-fndsa512-v1" ++ [0]
+  abiCode := 8
+  abiName := "ED448-FN-512"
+  quipHdAlg := some 0x602
+  label_valid := by decide
+  label_fresh_signing := by decide
+  label_fresh_rotation := by decide
+  label_prefix_free_hash := by decide
+  abiCode_nonzero := by decide
+  abiCode_fresh := by decide
+  abiName_nonempty := by decide
+  abiName_fresh := by decide
+  quipHdAlg_valid := by
+    intro alg h
+    simp only [Option.some.injEq] at h
+    subst h
+    decide
+}
+
+def exampleStatefulHybridSuiteTemplate : StatefulHybridSuiteTemplate := {
+  classical := exampleClassicalTemplate
+  pq := exampleStatefulPqTemplate
+  suiteLabel := asciiBytes "hybrid-ed448-xmss-v1" ++ [0]
+  rotateLabel := asciiBytes "hybrid-ed448-xmss-rotate-v1" ++ [0]
+  abiCode := 9
+  abiName := "ED448-XMSS"
+  label_valid := by decide
+  rotate_label_valid := by decide
+  labels_distinct := by decide
+  label_fresh_signing := by decide
+  label_fresh_rotation := by decide
+  label_prefix_free_hash := by decide
+  rotate_fresh_signing := by decide
+  rotate_fresh_rotation := by decide
+  rotate_prefix_free_hash := by decide
+  abiCode_nonzero := by decide
+  abiCode_fresh := by decide
+  abiName_nonempty := by decide
+  abiName_fresh := by decide
 }
 
 end PQHybridSign.Templates.Example

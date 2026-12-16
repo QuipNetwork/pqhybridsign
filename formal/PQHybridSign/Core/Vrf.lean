@@ -193,28 +193,29 @@ theorem hybridVrf_output_unique_under_hedging
     (h2 : hybridVrfMakeBytes cv pqVerify pqPrecheck suiteLabel pkC pkPq input pre2 pf2 b2 context = .ok out2) :
     out1 = out2 := by
   unfold hybridVrfMakeBytes at h1 h2
-  dsimp only at h1 h2
-  split at h1; · contradiction
-  split at h2; · contradiction
-  rename_i hok1 hok2
-  have hv1 : (verifyHybridVrf cv pqVerify pqPrecheck suiteLabel pkC pkPq input pre1 pf1 b1).toBool = true := by
-    cases h : (verifyHybridVrf cv pqVerify pqPrecheck suiteLabel pkC pkPq input pre1 pf1 b1).toBool
-    · simp [h] at hok1
-    · rfl
-  have hv2 : (verifyHybridVrf cv pqVerify pqPrecheck suiteLabel pkC pkPq input pre2 pf2 b2).toBool = true := by
-    cases h : (verifyHybridVrf cv pqVerify pqPrecheck suiteLabel pkC pkPq input pre2 pf2 b2).toBool
-    · simp [h] at hok2
-    · rfl
-  unfold verifyHybridVrf at hv1 hv2
-  dsimp only at hv1 hv2
-  split at hv1; · simp [Choice.mkFalse, Choice.toBool] at hv1
-  split at hv2; · simp [Choice.mkFalse, Choice.toBool] at hv2
-  have hc1 := ((Choice.and_true_iff _ _).mp hv1).1
-  have hc2 := ((Choice.and_true_iff _ _).mp hv2).1
-  have hpre : pre1 = pre2 := cv.uniquePreOutput pkC vrfDomain _ pre1 pre2 pf1 pf2 hc1 hc2
-  rw [hpre] at h1
-  rw [h1] at h2
-  exact Except.ok.inj h2
+  cases hv1 : (verifyHybridVrf cv pqVerify pqPrecheck suiteLabel pkC pkPq input pre1 pf1 b1).toBool with
+  | false => simp [hv1] at h1
+  | true =>
+    cases hv2 : (verifyHybridVrf cv pqVerify pqPrecheck suiteLabel pkC pkPq input pre2 pf2 b2).toBool with
+    | false => simp [hv2] at h2
+    | true =>
+      simp only [hv1, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h1
+      simp only [hv2, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h2
+      unfold verifyHybridVrf at hv1 hv2
+      cases hpre1 : pqPrecheck (bindingMessage vrfDomain (boundInputForKey suiteLabel (pkC ++ pkPq) input) pre1) with
+      | false => simp [hpre1, Choice.mkFalse, Choice.toBool] at hv1
+      | true =>
+        cases hpre2 : pqPrecheck (bindingMessage vrfDomain (boundInputForKey suiteLabel (pkC ++ pkPq) input) pre2) with
+        | false => simp [hpre2, Choice.mkFalse, Choice.toBool] at hv2
+        | true =>
+          simp only [hpre1, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hv1
+          simp only [hpre2, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hv2
+          have hc1 := ((Choice.and_true_iff _ _).mp hv1).1
+          have hc2 := ((Choice.and_true_iff _ _).mp hv2).1
+          have hpre : pre1 = pre2 := cv.uniquePreOutput pkC vrfDomain _ pre1 pre2 pf1 pf2 hc1 hc2
+          rw [hpre] at h1
+          rw [h1] at h2
+          exact Except.ok.inj h2
 
 /--
 **Theorem (Precheck Gate on Stateless VRF — IF-07)**:

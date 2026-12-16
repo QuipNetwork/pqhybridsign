@@ -9,14 +9,23 @@ import PQHybridSign.Core.Stateful
 
 To integrate a new stateful (or hybrid stateful+stateless) PQ scheme (e.g., XMSS,
 LMS, a new SHRINCS profile) into `pqhybridsign`, an implementer MUST instantiate
-`StatefulPqSchemeTemplate`. Lean statically checks:
+`StatefulPqSchemeTemplate`. Lean statically checks concrete operations and
+behavioral obligations (no self-certified `Bool` flags):
 
-1. **Bounded Leaf Capacity (`1 ≤ leafCapacity ≤ 4096`)**: Prevents unbounded auth-path decode DoS (IF-05) and matches `LeafBitmap`'s 4096-bit capacity.
-2. **Positive Finite Stateless Budget**: Explicit hard cap (`> 0`) keyed strictly to the stateless key material (`statelessKeyMaterial`), never to a rotation epoch or commitment (QPA-04).
-3. **Commit-Before-Sign Enforcement**: Every stateful signature MUST flow through `LeafJournal` commit + `KeyIdentity` check BEFORE generating signature bytes.
-4. **Mandatory `precheck` on Stateless Signing & Verification (IF-07)**: Stateless path rejects invalid action contexts/messages before signing and before verifying.
-5. **Non-Zero Rotation Target (IF-06)**: Rejects all-zero `next_commitment` before spending a stateless budget unit and during rotation verification.
-6. **Fresh Action / Domain Separators**: Dedicated non-colliding domain strings.
+1. **Bounded Leaf Capacity (`1 ≤ leafCapacity ≤ 4096`)**: Prevents unbounded
+   auth-path decode DoS (IF-05) and matches `LeafBitmap`'s 4096-bit capacity.
+2. **Positive Finite Stateless Budget**: Explicit hard cap (`> 0`) keyed strictly
+   to the stateless key material (`statelessKeyMaterial`), never to a rotation
+   epoch or commitment (QPA-04).
+3. **Commit-Before-Sign Enforcement (`signStateful`)**: Every stateful signature
+   flows through `LeafJournal` commit + `KeyIdentity` lockstep BEFORE releasing
+   signature bytes (`signStateful_no_commit_no_sig`, `signStateful_strictly_monotonic`).
+4. **Mandatory `precheck` on Stateless Sign & Verify (IF-07)**: Both `signStateless`
+   (before budget spend!) and `verifyStateless` reject invalid action contexts/messages.
+5. **Non-Zero Rotation Target (IF-06)**: Both `signRotation` (before budget spend!)
+   and `verifyRotation` reject any `RotationPayload` with `!p.isInstallable`.
+6. **Fresh Prefix-Free Domain Separator**: `schemeDomain` is valid NUL-terminated
+   and prefix-free against `Domain.allHashDomains`.
 -/
 
 namespace PQHybridSign.Templates
@@ -43,6 +52,20 @@ structure StatefulPqSchemeTemplate where
   precheck : Bytes → Bool
   /-- Dedicated NUL-terminated domain separator for this stateful scheme. -/
   schemeDomain : Bytes
+  /-- Concrete stateful signing operation coupled to `SignerState` and `JournalState`. -/
+  signStateful :
+    SignerState → JournalState → Bool → Bool → Bytes →
+    Except StatefulSignError (Nat × SignerState × JournalState × Bytes) × JournalState
+  /-- Concrete stateful signature verification. -/
+  verifyStateful : Bytes → Bytes → Bytes → Choice
+  /-- Concrete stateless few-time signing coupled to budget `(consumed, readOk, writeOk)`. -/
+  signStateless : Nat → Bool → Bool → Bytes → Except CoreError (Nat × Bytes)
+  /-- Concrete stateless signature verification. -/
+  verifyStateless : Bytes → Bytes → Bytes → Choice
+  /-- Concrete rotation authorization signing coupled to stateless budget. -/
+  signRotation : Nat → Bool → Bool → RotationPayload → Except CoreError (Nat × Bytes)
+  /-- Concrete rotation authorization verification. -/
+  verifyRotation : Bytes → RotationPayload → Bytes → Choice
   /-- Proof: `commitmentLen = 32`. -/
   commitment_is_32 : commitmentLen = 32
   /-- Proof: leaf capacity is strictly within `1..=4096` (IF-05 / `LeafBitmap` parity). -/
@@ -59,15 +82,37 @@ structure StatefulPqSchemeTemplate where
     statelessKeyMaterial vk = .ok mat → mat.length = statelessMaterialLen
   /-- Proof: stateless budget is strictly positive. -/
   budget_pos : statelessBudgetCap > 0
-  /-- Proof: scheme domain is valid and fresh. -/
+  /-- Proof: scheme domain is valid NUL-terminated and prefix-free against all hash domains. -/
   domain_valid : isValidSuiteLabel schemeDomain
-  domain_fresh : schemeDomain ∉ allHashDomains
-  /-- Proof: scheme rejects all-zero rotation target commitment (IF-06). -/
-  rejectsZeroRotationTarget : Bool
-  rejects_zero_certified : rejectsZeroRotationTarget = true
-  /-- Proof: exported secret key and internal trees are zeroized on drop. -/
-  zeroizesSecretState : Bool
-  zeroizes_certified : zeroizesSecretState = true
+  domain_prefix_free : isPrefixFreeAgainst schemeDomain allHashDomains
+  /-- Behavioral obligation #3a: `signStateful` NEVER releases a signature when journal commit fails. -/
+  signStateful_no_commit_no_sig : ∀ s j signOk msg res,
+    (signStateful s j false signOk msg).1 ≠ .ok res ∧
+    (signStateful s j false signOk msg).2 = j
+  /-- Behavioral obligation #3b: every successful `signStateful` advances leaf and journal in lockstep. -/
+  signStateful_strictly_monotonic : ∀ s s' j j' leaf commitOk signOk msg sig,
+    (signStateful s j commitOk signOk msg).1 = .ok (leaf, s', j', sig) →
+    leaf = j.nextLeaf ∧ s'.nextLeaf = leaf + 1 ∧ j'.nextLeaf = leaf + 1 ∧ leaf < s.capacity
+  /-- Behavioral obligation #4a: `signStateless` rejects invalid messages via `precheck` BEFORE budget spend. -/
+  signStateless_enforces_precheck : ∀ consumed readOk writeOk msg,
+    precheck msg = false →
+    signStateless consumed readOk writeOk msg = .error .componentFailure
+  /-- Behavioral obligation #4b: `signStateless` respects `statelessBudgetCap` and fails closed on store error. -/
+  signStateless_respects_budget : ∀ consumed readOk writeOk msg next sig,
+    signStateless consumed readOk writeOk msg = .ok (next, sig) →
+    readOk = true ∧ writeOk = true ∧ next = consumed + 1 ∧ next ≤ statelessBudgetCap
+  /-- Behavioral obligation #4c: `verifyStateless` rejects invalid messages via `precheck` (IF-07). -/
+  verifyStateless_enforces_precheck : ∀ vk msg sig,
+    precheck msg = false →
+    (verifyStateless vk msg sig).toBool = false
+  /-- Behavioral obligation #5a: `signRotation` rejects all-zero `next_commitment` (IF-06). -/
+  signRotation_rejects_zero_target : ∀ consumed readOk writeOk p,
+    p.isInstallable = false →
+    signRotation consumed readOk writeOk p = .error .componentFailure
+  /-- Behavioral obligation #5b: `verifyRotation` rejects all-zero `next_commitment` (IF-06). -/
+  verifyRotation_rejects_zero_target : ∀ vk p sig,
+    p.isInstallable = false →
+    (verifyRotation vk p sig).toBool = false
 
 /--
 **Theorem (IF-05 Decode-Ceiling Guarantee for Any Conforming Stateful PQ Scheme)**:

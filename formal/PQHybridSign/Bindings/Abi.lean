@@ -314,8 +314,22 @@ def exactStatelessSigLen (statelessLen : Nat) : Nat :=
   classicalSigLen + selectorFieldLen + statelessLen
 
 /--
+Whether an ABI signing error occurs AFTER a leaf or stateless budget unit has
+already been durably committed (`grindAbort` and post-commit `signingFailed`),
+matching `Stateful.lean:signAfterCommit_consumes_leaf_on_sign_failure` and
+`pqhybridsign-abi/src/stateful_suites.rs`.
+-/
+def AbiErrorCode.isPostCommitSpend : AbiErrorCode → Bool
+  | .grindAbort    => true
+  | .signingFailed => true
+  | _              => false
+
+/--
 Pre-flight ABI guard (IF-11): verifies `sigOutCap ≥ needed` BEFORE spending a leaf
 or stateless budget unit. Returns `(result, unitsSpent)`.
+- If `sigOutCap < needed`: returns `(.error .outputBufferTooSmall, 0)` (zero spend).
+- Once preflight passes, `.ok` spends 1 unit; post-commit errors (`.grindAbort`,
+  `.signingFailed`) faithfully preserve the 1 spent unit; pre-commit errors spend 0.
 -/
 def abiSignPreflight (sigOutCap needed : Nat) (spendAndSign : Except AbiErrorCode Bytes) :
     Except AbiErrorCode Bytes × Nat :=
@@ -324,7 +338,17 @@ def abiSignPreflight (sigOutCap needed : Nat) (spendAndSign : Except AbiErrorCod
   else
     match spendAndSign with
     | .ok sig => (.ok sig, 1)
-    | .error e => (.error e, 0)
+    | .error e => (.error e, if e.isPostCommitSpend then 1 else 0)
+
+/-- Stateful ABI sign preflight wired directly to `exactStatefulSigLen` (`stateful_suites.rs:218`). -/
+def abiStatefulSignPreflight (prof : PathProfile) (nextLeaf sigOutCap : Nat)
+    (spendAndSign : Except AbiErrorCode Bytes) : Except AbiErrorCode Bytes × Nat :=
+  abiSignPreflight sigOutCap (exactStatefulSigLen prof.fixedStatefulLen nextLeaf) spendAndSign
+
+/-- Stateless ABI sign preflight wired directly to `exactStatelessSigLen` (`stateful_suites.rs:426`). -/
+def abiStatelessSignPreflight (prof : PathProfile) (sigOutCap : Nat)
+    (spendAndSign : Except AbiErrorCode Bytes) : Except AbiErrorCode Bytes × Nat :=
+  abiSignPreflight sigOutCap (exactStatelessSigLen prof.statelessLen) spendAndSign
 
 /--
 **Theorem (IF-11 Zero-Spend on Short `sig_out`)**:
@@ -337,6 +361,31 @@ theorem abiSignPreflight_spends_nothing_when_short
     abiSignPreflight sigOutCap needed spendAndSign = (.error .outputBufferTooSmall, 0) := by
   unfold abiSignPreflight
   simp [hshort]
+
+theorem abiStatefulSignPreflight_spends_nothing_when_short
+    (prof : PathProfile) (nextLeaf sigOutCap : Nat) (spendAndSign : Except AbiErrorCode Bytes)
+    (hshort : sigOutCap < exactStatefulSigLen prof.fixedStatefulLen nextLeaf) :
+    abiStatefulSignPreflight prof nextLeaf sigOutCap spendAndSign = (.error .outputBufferTooSmall, 0) :=
+  abiSignPreflight_spends_nothing_when_short sigOutCap _ spendAndSign hshort
+
+theorem abiStatelessSignPreflight_spends_nothing_when_short
+    (prof : PathProfile) (sigOutCap : Nat) (spendAndSign : Except AbiErrorCode Bytes)
+    (hshort : sigOutCap < exactStatelessSigLen prof.statelessLen) :
+    abiStatelessSignPreflight prof sigOutCap spendAndSign = (.error .outputBufferTooSmall, 0) :=
+  abiSignPreflight_spends_nothing_when_short sigOutCap _ spendAndSign hshort
+
+/--
+**Theorem (Post-Commit Spend Accounting on `GrindAbort`)**:
+When `sigOutCap` satisfies `exactStatefulSigLen`, a post-commit `grindAbort`
+faithfully accounts for the 1 leaf durably committed before the grind bound was hit.
+-/
+theorem abiStatefulSignPreflight_preserves_spend_on_grindAbort
+    (prof : PathProfile) (nextLeaf sigOutCap : Nat)
+    (hcap : sigOutCap ≥ exactStatefulSigLen prof.fixedStatefulLen nextLeaf) :
+    abiStatefulSignPreflight prof nextLeaf sigOutCap (.error .grindAbort) = (.error .grindAbort, 1) := by
+  unfold abiStatefulSignPreflight abiSignPreflight AbiErrorCode.isPostCommitSpend
+  have hnotlt : ¬(sigOutCap < exactStatefulSigLen prof.fixedStatefulLen nextLeaf) := by omega
+  simp [hnotlt]
 
 -- ===========================================================================
 -- 5. CFFI Pointer-Aliasing Predicate (`ranges_overlap`, IF-10)

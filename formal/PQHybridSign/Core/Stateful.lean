@@ -414,13 +414,89 @@ theorem spendBudget_fails_closed_on_write_error (consumed budget : Nat) (h : con
   simp [this]
 
 /--
-**Theorem (Budget Survives Stateful-Only Graft)**:
-Two verify keys that share the same 64-byte stateless material (`pkSeed || hypertreeRoot`)
-always map to the identical `BudgetKey`, regardless of their stateful trees or commitments.
+Exact 164-byte SHRINCS verify-key bundle layout (`crates/pqhybridsign/src/shrincs/bundle.rs`):
+`statefulTreePart(64) || maxSignatures(4) || publicKeyCommitment(32) || pkSeed(32) || hypertreeRoot(32)`
+(where `statefulPublicKey = statefulTreePart(64) || maxSignatures(4)` is 68 bytes,
+followed by `publicKeyCommitment` at bytes `68..100`, and the 64-byte stateless
+key material `pkSeed || hypertreeRoot` at bytes `100..164`).
 -/
-theorem budgetKey_invariant_under_stateful_graft (m1 m2 : Bytes) (h : m1 = m2) :
-    budgetKeyFromMaterial m1 = budgetKeyFromMaterial m2 := by
-  rw [h]
+structure ShrincsVerifyBundle where
+  statefulTreePart : Bytes
+  maxSignatures : UInt32
+  commitment : Bytes
+  pkSeed : Bytes
+  hypertreeRoot : Bytes
+  deriving DecidableEq, Repr
+
+def ShrincsVerifyBundle.isWellFormed (b : ShrincsVerifyBundle) : Prop :=
+  b.statefulTreePart.length = 64 ∧
+  b.commitment.length = 32 ∧
+  b.pkSeed.length = 32 ∧
+  b.hypertreeRoot.length = 32
+
+def ShrincsVerifyBundle.encode (b : ShrincsVerifyBundle) : Bytes :=
+  b.statefulTreePart ++ u32ToBeBytes b.maxSignatures ++ b.commitment ++ b.pkSeed ++ b.hypertreeRoot
+
+theorem ShrincsVerifyBundle.encode_length (b : ShrincsVerifyBundle) (hwf : b.isWellFormed) :
+    b.encode.length = 164 := by
+  rcases hwf with ⟨h1, h2, h3, h4⟩
+  unfold ShrincsVerifyBundle.encode
+  simp [List.length_append, h1, h2, h3, h4, u32ToBeBytes_length]
+
+/-- Extract the 64-byte stateless key material (`pkSeed || hypertreeRoot`) at offset `100..164`. -/
+def extractStatelessMaterial (bundle : Bytes) : Except CoreError Bytes :=
+  if bundle.length ≠ 164 then
+    .error (.badLength 164 bundle.length)
+  else
+    .ok ((bundle.drop 100).take 64)
+
+theorem extractStatelessMaterial_of_bundle (b : ShrincsVerifyBundle) (hwf : b.isWellFormed) :
+    extractStatelessMaterial b.encode = .ok (b.pkSeed ++ b.hypertreeRoot) := by
+  rcases hwf with ⟨h1, h2, h3, h4⟩
+  have hlen : b.encode.length = 164 := b.encode_length ⟨h1, h2, h3, h4⟩
+  have hprefixLen : (b.statefulTreePart ++ u32ToBeBytes b.maxSignatures ++ b.commitment).length = 100 := by
+    simp [List.length_append, h1, h2, u32ToBeBytes_length]
+  have hmatLen : (b.pkSeed ++ b.hypertreeRoot).length = 64 := by
+    simp [List.length_append, h3, h4]
+  have hassoc :
+      b.statefulTreePart ++ u32ToBeBytes b.maxSignatures ++ b.commitment ++ b.pkSeed ++ b.hypertreeRoot =
+      (b.statefulTreePart ++ u32ToBeBytes b.maxSignatures ++ b.commitment) ++ (b.pkSeed ++ b.hypertreeRoot) := by
+    simp [List.append_assoc]
+  have hdrop : b.encode.drop 100 = b.pkSeed ++ b.hypertreeRoot := by
+    unfold ShrincsVerifyBundle.encode
+    rw [hassoc, List.drop_left' hprefixLen]
+  have htake : (b.pkSeed ++ b.hypertreeRoot).take 64 = b.pkSeed ++ b.hypertreeRoot :=
+    List.take_of_length_le (by omega)
+  unfold extractStatelessMaterial
+  simp only [hlen, ne_eq, not_true_eq_false, ↓reduceIte, hdrop, htake]
+
+def budgetKeyFromBundle (bundle : Bytes) : Except CoreError Bytes :=
+  match extractStatelessMaterial bundle with
+  | .error e => .error e
+  | .ok mat => .ok (budgetKeyFromMaterial mat)
+
+/--
+**Theorem (Budget Survives Stateful-Only Graft — F-03 / Spec §21)**:
+Given ANY two well-formed 164-byte SHRINCS verify-key bundles `b1` and `b2` that
+differ in their stateful tree (`statefulTreePart`), leaf capacity (`maxSignatures`),
+and bundle `commitment` (as produced by a `StatefulGraft` rotation), if they share
+the same stateless key material (`b1.pkSeed = b2.pkSeed ∧ b1.hypertreeRoot = b2.hypertreeRoot`),
+then `extractStatelessMaterial` extracts the exact same 64 bytes and
+`budgetKeyFromBundle` produces the exact same `BudgetKey`.
+-/
+theorem budgetKey_invariant_under_stateful_graft
+    (b1 b2 : ShrincsVerifyBundle)
+    (hwf1 : b1.isWellFormed) (hwf2 : b2.isWellFormed)
+    (hSeed : b1.pkSeed = b2.pkSeed) (hRoot : b1.hypertreeRoot = b2.hypertreeRoot) :
+    extractStatelessMaterial b1.encode = extractStatelessMaterial b2.encode ∧
+    budgetKeyFromBundle b1.encode = budgetKeyFromBundle b2.encode := by
+  have he1 := extractStatelessMaterial_of_bundle b1 hwf1
+  have he2 := extractStatelessMaterial_of_bundle b2 hwf2
+  have hmat : extractStatelessMaterial b1.encode = extractStatelessMaterial b2.encode := by
+    rw [he1, he2, hSeed, hRoot]
+  refine ⟨hmat, ?_⟩
+  unfold budgetKeyFromBundle
+  rw [hmat]
 
 -- ===========================================================================
 -- 4. Key Rotation & Recovery Payload (`rotation.rs`, IF-06)
