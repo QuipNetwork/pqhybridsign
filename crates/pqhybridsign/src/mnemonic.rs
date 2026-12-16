@@ -412,12 +412,33 @@ fn is_js_whitespace(c: char) -> bool {
 }
 
 /// `hd.ts`'s `normalizeMnemonic`: `trim().replace(/\s+/g, " ")`.
-fn normalize_mnemonic(mnemonic: &str) -> String {
-    let words: Vec<&str> = mnemonic
+///
+/// Pre-computes the exact byte length and writes straight into a
+/// `Zeroizing<String>` so growth never reallocates and leaves partial mnemonic
+/// bytes in freed heap memory.
+fn normalize_mnemonic(mnemonic: &str) -> Zeroizing<String> {
+    let mut byte_len = 0usize;
+    let mut word_count = 0usize;
+    for word in mnemonic.split(is_js_whitespace).filter(|w| !w.is_empty()) {
+        byte_len += word.len();
+        word_count += 1;
+    }
+    if word_count > 1 {
+        byte_len += word_count - 1;
+    }
+    let mut out = Zeroizing::new(String::with_capacity(byte_len));
+    for (idx, word) in mnemonic
         .split(is_js_whitespace)
         .filter(|w| !w.is_empty())
-        .collect();
-    words.join(" ")
+        .enumerate()
+    {
+        if idx > 0 {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    debug_assert_eq!(out.len(), byte_len);
+    out
 }
 
 /// NFKD of `text`, in a `String` that is wiped on drop. The capacity is
@@ -432,7 +453,7 @@ fn nfkd_wiped(text: &str) -> Zeroizing<String> {
 
 /// The mnemonic in NFKD with single spaces, and its parsed form.
 fn parse(mnemonic: &str) -> Result<(Zeroizing<String>, bip39::Mnemonic)> {
-    let normalized = Zeroizing::new(normalize_mnemonic(mnemonic));
+    let normalized = normalize_mnemonic(mnemonic);
     // scure splits on single spaces, so a word containing U+0085 is not in
     // its wordlist. `bip39` would split on it, so refuse it here.
     if normalized.chars().any(|c| c != ' ' && c.is_whitespace()) {
