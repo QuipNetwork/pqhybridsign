@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # End-to-end formal verification and differential conformance gate:
-#   1. Builds the Lean 4 formalization (`formal/`) with zero errors.
-#   2. Verifies zero `sorry` / custom `axiom` declarations in `formal/PQHybridSign/`
-#      and confirms `#print axioms PQHybridSign.Audit.masterConformanceWitness`
+#   1. Builds the Lean 4 formalization (`formal/`) with warningAsError = true.
+#   2. Scans `formal/**/*.lean` for forbidden escape hatches (raw/interpolated
+#      string aware) and runs a Lean kernel/compiler `Environment.constants`
+#      audit over EVERY module under `formal/PQHybridSign/`.
+#   3. Confirms `#print axioms PQHybridSign.Audit.masterConformanceWitness`
 #      depends ONLY on `[propext, Classical.choice, Quot.sound]`.
-#   3. Runs the executable specification self-test (`pqhs-spec-check --self-test`).
-#   4. Runs `PQHS_REQUIRE_LEAN_CONFORMANCE=1` differential conformance tests
+#   4. Runs the executable specification self-test (`pqhs-spec-check --self-test`).
+#   5. Runs `PQHS_REQUIRE_LEAN_CONFORMANCE=1` differential conformance tests
 #      across all four SHRINCS profiles (`pqhybridsign`) and `pqhybridsign-abi`.
 
 set -euo pipefail
@@ -63,7 +65,7 @@ echo "==> [1/5] Building Lean 4 formalization (${LAKE_BIN}, Lean v${EXPECTED_LEA
   "${LAKE_BIN}" build
 )
 
-echo "==> [2/5] Checking for forbidden escape hatches across formal/**/*.lean"
+echo "==> [2/5] Checking for forbidden escape hatches across formal/**/*.lean (lexer + Lean Environment audit)"
 python3 - "${REPO_ROOT}/formal" <<'PY'
 import pathlib
 import re
@@ -72,48 +74,109 @@ import sys
 root = pathlib.Path(sys.argv[1])
 
 def strip_lean_comments_and_strings(src: str) -> str:
-    out = []
-    i = 0
+    """
+    Strip Lean 4 comments, character literals, ordinary strings, raw strings
+    (`r#+"..."#+` with matched `#` counts and no backslash escaping), and
+    interpolated strings (`s!"..."`, `m!"..."`, `f!"..."` while keeping `{...}`
+    interpolation expressions in live code mode so embedded escape hatches are
+    always scanned).
+    """
+    out: list[str] = []
     n = len(src)
-    block_depth = 0
-    in_string = False
-    while i < n:
-        ch = src[i]
-        nxt = src[i + 1] if i + 1 < n else ""
-        if block_depth > 0:
+
+    def scan_block_comment(i: int) -> int:
+        depth = 1
+        i += 2
+        while i < n and depth > 0:
+            ch = src[i]
+            nxt = src[i + 1] if i + 1 < n else ""
             if ch == "/" and nxt == "-":
-                block_depth += 1
+                depth += 1
                 i += 2
             elif ch == "-" and nxt == "/":
-                block_depth -= 1
+                depth -= 1
                 i += 2
             else:
                 if ch == "\n":
                     out.append("\n")
                 i += 1
-        elif in_string:
+        return i
+
+    def scan_raw_string(i: int, hashes: int) -> int:
+        # `i` points right after the opening `"` of `r#+"`.
+        closing = '"' + ("#" * hashes)
+        clen = len(closing)
+        while i < n:
+            if src.startswith(closing, i):
+                return i + clen
+            if src[i] == "\n":
+                out.append("\n")
+            i += 1
+        return i
+
+    def scan_string(i: int, interpolated: bool) -> int:
+        # `i` points right after the opening `"`.
+        while i < n:
+            ch = src[i]
             if ch == "\\" and i + 1 < n:
+                if src[i + 1] == "\n":
+                    out.append("\n")
                 i += 2
             elif ch == '"':
-                in_string = False
-                i += 1
+                return i + 1
+            elif interpolated and ch == "{":
+                out.append(" ")
+                i = scan_code(i + 1, stop_on_rbrace=True)
+                out.append(" ")
             else:
                 if ch == "\n":
                     out.append("\n")
                 i += 1
-        else:
+        return i
+
+    def scan_code(i: int, stop_on_rbrace: bool) -> int:
+        brace_depth = 0
+        while i < n:
+            ch = src[i]
+            nxt = src[i + 1] if i + 1 < n else ""
+            if stop_on_rbrace:
+                if ch == "{":
+                    brace_depth += 1
+                    out.append(ch)
+                    i += 1
+                    continue
+                if ch == "}":
+                    if brace_depth == 0:
+                        return i + 1
+                    brace_depth -= 1
+                    out.append(ch)
+                    i += 1
+                    continue
             if ch == "-" and nxt == "-":
                 while i < n and src[i] != "\n":
                     i += 1
             elif ch == "/" and nxt == "-":
-                block_depth = 1
-                i += 2
+                i = scan_block_comment(i)
+            elif ch == "r" and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] in ("_", "'"))):
+                j = i + 1
+                while j < n and src[j] == "#":
+                    j += 1
+                hashes = j - (i + 1)
+                if hashes >= 1 and j < n and src[j] == '"':
+                    out.append(" ")
+                    i = scan_raw_string(j + 1, hashes)
+                else:
+                    out.append(ch)
+                    i += 1
+            elif ch == "!" and nxt == '"':
+                out.append(" ")
+                i = scan_string(i + 2, interpolated=True)
             elif ch == '"':
-                in_string = True
-                i += 1
+                out.append(" ")
+                i = scan_string(i + 1, interpolated=False)
             elif ch == "'" and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] in ("_", "'"))):
                 # Skip Lean character literals ('x', '\"', '\'', '\xNN', '\uNNNN')
-                # so '"' cannot toggle `in_string` and blind the scanner.
+                # so '"' cannot toggle string scanning.
                 if i + 2 < n and src[i + 1] == "\\":
                     j = i + 2
                     if j < n:
@@ -135,10 +198,15 @@ def strip_lean_comments_and_strings(src: str) -> str:
             else:
                 out.append(ch)
                 i += 1
+        return i
+
+    scan_code(0, stop_on_rbrace=False)
     return "".join(out)
 
 bad = []
-pattern = re.compile(r"\b(sorry|sorryAx|admit|axiom|unsafe|implemented_by|extern)\b")
+pattern = re.compile(
+    r"\b(sorry|sorryAx|admit|axiom|unsafe|implemented_by|extern|csimp|native_decide)\b"
+)
 for path in sorted(root.rglob("*.lean")):
     if ".lake" in path.relative_to(root).parts:
         continue
@@ -153,8 +221,93 @@ if bad:
         print(f"error: {item}", file=sys.stderr)
     sys.exit(1)
 
-print("    OK: zero forbidden tokens (sorry/sorryAx/admit/axiom/unsafe/implemented_by/extern) found.")
+print("    OK: zero forbidden tokens (sorry/sorryAx/admit/axiom/unsafe/implemented_by/extern/csimp/native_decide) found.")
 PY
+
+# Kernel/compiler environment audit: import EVERY module under formal/PQHybridSign/
+# and inspect Lean's elaborated Environment.constants directly.
+ENV_AUDIT_IMPORTS="$(
+  python3 - "${REPO_ROOT}/formal" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+mods = ["PQHybridSign"]
+for p in sorted((root / "PQHybridSign").rglob("*.lean")):
+    rel = p.relative_to(root).with_suffix("")
+    mods.append(".".join(rel.parts))
+for m in mods:
+    print(f"import {m}")
+PY
+)"
+(
+  cd "${REPO_ROOT}/formal"
+  {
+    printf 'import Lean\n%s\n' "${ENV_AUDIT_IMPORTS}"
+    cat <<'LEAN'
+open Lean
+
+private def isAutoInductiveCtorIdx (env : Environment) (name : Name) : Bool :=
+  match name with
+  | .str p "ctorIdx" =>
+    match env.find? p with
+    | some (.inductInfo _) => true
+    | _ => false
+  | _ => false
+
+private def isAutoInductiveCtorIdxImpl (env : Environment) (name : Name) : Bool :=
+  match name with
+  | .str (.str p "ctorIdx") "_impl" =>
+    match env.find? p with
+    | some (.inductInfo _) => true
+    | _ => false
+  | _ => false
+
+#eval show CoreM Unit from do
+  let env ← getEnv
+  let allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
+  let mut ownModIdxs : Array Nat := #[]
+  for i in [:env.header.moduleNames.size] do
+    let mname := env.header.moduleNames[i]!
+    if mname == `PQHybridSign || mname.getRoot == `PQHybridSign then
+      ownModIdxs := ownModIdxs.push i
+  if ownModIdxs.isEmpty then
+    throwError "no PQHybridSign modules found in environment"
+  let mut checked : Nat := 0
+  let mut failures : Array String := #[]
+  let csimpState := Compiler.CSimp.ext.getState env
+  for (name, cinfo) in env.constants.map₁.toList do
+    let isOwn := match env.getModuleIdxFor? name with
+      | some idx => ownModIdxs.contains idx.toNat
+      | none => false
+    if isOwn then
+      checked := checked + 1
+      match cinfo with
+      | .axiomInfo _ =>
+        failures := failures.push s!"custom axiom declared: {name}"
+      | _ => pure ()
+      if cinfo.isUnsafe && !isAutoInductiveCtorIdxImpl env name then
+        failures := failures.push s!"unsafe declaration: {name}"
+      if let some impl := Compiler.getImplementedBy? env name then
+        if !(isAutoInductiveCtorIdx env name && impl == .str name "_impl") then
+          failures := failures.push s!"implemented_by override on {name} -> {impl}"
+      if isExtern env name then
+        failures := failures.push s!"extern declaration: {name}"
+      if csimpState.map.contains name || csimpState.thmNames.contains name then
+        failures := failures.push s!"csimp attribute on: {name}"
+      if cinfo.type.hasSorry then
+        failures := failures.push s!"sorry in type of {name}"
+      if let some val := cinfo.value? then
+        if val.hasSorry then
+          failures := failures.push s!"sorry in value of {name}"
+      let axioms ← collectAxioms name
+      for ax in axioms do
+        if !allowedAxioms.contains ax then
+          failures := failures.push s!"disallowed axiom {ax} used by {name}"
+  if !failures.isEmpty then
+    throwError ("environment audit failed:\n" ++ String.intercalate "\n" failures.toList)
+  IO.println s!"    OK: Lean kernel/compiler audit checked {checked} declarations across {ownModIdxs.size} PQHybridSign modules (0 custom axioms, 0 sorry, 0 unsafe, 0 implemented_by, 0 extern, 0 csimp)."
+LEAN
+  } | "${LAKE_BIN}" env "${LEAN_BIN}" --stdin
+)
 
 echo "==> [3/5] Auditing #print axioms PQHybridSign.Audit.masterConformanceWitness"
 AXIOM_OUT="$(

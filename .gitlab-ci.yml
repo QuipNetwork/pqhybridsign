@@ -705,8 +705,14 @@ formal:
   script:
     - |
       set -euo pipefail
-      apt-get update -qq
-      apt-get install -y --no-install-recommends zstd
+      # Baking zstd into .gitlab/ci-toolchain.Dockerfile is deferred to the next
+      # Rust toolchain image refresh (ci-toolchain.Dockerfile asserts exact
+      # RUST_STABLE=1.100.1 on rebuild). Guard apt-get so rebuilt images that
+      # already include zstd skip network package installation.
+      if ! command -v zstd >/dev/null 2>&1; then
+        apt-get update -qq
+        apt-get install -y --no-install-recommends zstd
+      fi
       curl -fsSL "${LEAN_TARBALL_URL}" -o /tmp/lean.tar.zst
       echo "${LEAN_TARBALL_SHA256}  /tmp/lean.tar.zst" | sha256sum -c -
       mkdir -p /tmp/lean-toolchain
