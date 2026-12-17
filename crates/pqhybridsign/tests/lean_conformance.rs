@@ -31,7 +31,9 @@ use pqhybridsign::{
     error::Error,
     message::{m_prime, public_key_commitment},
     policy::{ConsumingPolicy, LeafPolicyMachine, OwnerAuthorization, Policy},
-    rotation::{rotation_signature_len, verify_rotation, RotationKind, RotationPayload},
+    rotation::{
+        m_prime_rotation, rotation_signature_len, verify_rotation, RotationKind, RotationPayload,
+    },
     shrincs::{
         action::{rotation_domain_separator, HYBRID_ACTION_TYPE, HYBRID_DOMAIN_SEPARATOR},
         EdSh, SrSh,
@@ -620,6 +622,105 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
         hex::encode([0x33u8; 32])
     ));
     expected.push(("ROTATION_KIND_OVERFLOW_U8", "ERR".to_string()));
+
+    // 2f-bis. M_PRIME_ROTATION byte-for-byte parity for EdSh & SrSh across
+    //         valid payloads, empty/non-empty/max-length ctx, wrong-length
+    //         current_public_key, and oversized ctx rejection.
+    {
+        let rot_ctxs: [&[u8]; 3] = [b"", b"rot-ctx", &[0xA5u8; 255]];
+        let rot_kinds: [(RotationKind, u8); 2] = [
+            (RotationKind::StatefulGraft, 1u8),
+            (RotationKind::FullSwap, 2u8),
+        ];
+        let payload_for = |kind: RotationKind| RotationPayload {
+            kind,
+            current_commitment: [0x11; 32],
+            next_commitment: [0x22; 32],
+            next_classical_pk: [0x33; 32],
+        };
+
+        // Helper closure-style macro for EdSh and SrSh across all 4 profiles.
+        macro_rules! check_m_prime_rotation {
+            ($suite:ty, $tag_prefix:literal) => {{
+                let valid_pk = vec![0x5Au8; <$suite>::VERIFY_PUBLIC_KEY_LEN];
+                let short_pk = vec![0x5Au8; <$suite>::VERIFY_PUBLIC_KEY_LEN - 1];
+                let long_pk = vec![0x5Au8; <$suite>::VERIFY_PUBLIC_KEY_LEN + 1];
+
+                for &(kind, kind_byte) in &rot_kinds {
+                    let payload = payload_for(kind);
+                    for &ctx in &rot_ctxs {
+                        let rust_mp = m_prime_rotation::<$suite>(&valid_pk, &payload, ctx)
+                            .expect("m_prime_rotation valid");
+                        cmds.push(format!(
+                            "M_PRIME_ROTATION\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                            hex::encode(<$suite>::LABEL),
+                            hex::encode(<$suite>::ROTATE_LABEL),
+                            <$suite>::VERIFY_PUBLIC_KEY_LEN,
+                            hex::encode(&valid_pk),
+                            hex::encode(payload.current_commitment),
+                            hex::encode(payload.next_classical_pk),
+                            hex::encode(payload.next_commitment),
+                            kind_byte,
+                            hex::encode(ctx),
+                        ));
+                        expected.push((
+                            concat!($tag_prefix, "_VALID"),
+                            format!("OK {}", hex::encode(&rust_mp)),
+                        ));
+                    }
+                }
+
+                // Wrong-length current_public_key rejected by both Rust and Lean.
+                let payload = payload_for(RotationKind::FullSwap);
+                for bad_pk in [&short_pk, &long_pk] {
+                    assert!(
+                        matches!(
+                            m_prime_rotation::<$suite>(bad_pk, &payload, b"rot-ctx"),
+                            Err(Error::BadLength { .. })
+                        ),
+                        "Rust m_prime_rotation must reject wrong-length current_public_key"
+                    );
+                    cmds.push(format!(
+                        "M_PRIME_ROTATION\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t2\t{}",
+                        hex::encode(<$suite>::LABEL),
+                        hex::encode(<$suite>::ROTATE_LABEL),
+                        <$suite>::VERIFY_PUBLIC_KEY_LEN,
+                        hex::encode(bad_pk),
+                        hex::encode(payload.current_commitment),
+                        hex::encode(payload.next_classical_pk),
+                        hex::encode(payload.next_commitment),
+                        hex::encode(b"rot-ctx"),
+                    ));
+                    expected.push((concat!($tag_prefix, "_BAD_PK_LEN"), "ERR".to_string()));
+                }
+
+                // Oversized ctx (> 255 bytes) rejected by both Rust and Lean.
+                let big_ctx = [0xB6u8; 256];
+                assert!(
+                    matches!(
+                        m_prime_rotation::<$suite>(&valid_pk, &payload, &big_ctx),
+                        Err(Error::ContextTooLong { .. })
+                    ),
+                    "Rust m_prime_rotation must reject oversized ctx"
+                );
+                cmds.push(format!(
+                    "M_PRIME_ROTATION\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t2\t{}",
+                    hex::encode(<$suite>::LABEL),
+                    hex::encode(<$suite>::ROTATE_LABEL),
+                    <$suite>::VERIFY_PUBLIC_KEY_LEN,
+                    hex::encode(&valid_pk),
+                    hex::encode(payload.current_commitment),
+                    hex::encode(payload.next_classical_pk),
+                    hex::encode(payload.next_commitment),
+                    hex::encode(big_ctx),
+                ));
+                expected.push((concat!($tag_prefix, "_BIG_CTX"), "ERR".to_string()));
+            }};
+        }
+
+        check_m_prime_rotation!(EdSh, "M_PRIME_ROTATION_EDSH");
+        check_m_prime_rotation!(SrSh, "M_PRIME_ROTATION_SRSH");
+    }
 
     // 2g. QUIP HD v1, BIP-39 root seed, Substrate Ed25519 HDKD, and hard-junction chain codes.
     #[cfg(feature = "mnemonic")]

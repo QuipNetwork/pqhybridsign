@@ -218,12 +218,15 @@ def auditRequirements : List RequirementEntry := [
     "Component.validateMaxSignaturesFromVk_in_range"
     validateMaxSignaturesFromVk_in_range,
   RequirementEntry.witness "IF-06" .internalFormalization
-    "Composite rotation sign/verify rejects zero next_commitment, invalid nextClassicalPk, and mismatched currentCommitment"
-    "Stateful.signRotation_rejects_* / verifyRotation_sound / verifyRotation_rejects_zero_next_commitment"
+    "Composite rotation sign/verify uses suiteLabel for C, rotateLabel for M'_rotation, and rejects zero current/next commitment, invalid nextClassicalPk, and mismatched currentCommitment"
+    "Stateful.signRotation_rejects_* / verifyRotation_sound / verifyRotation_rejects_*"
     (And.intro signRotation_rejects_zero_next_commitment
-      (And.intro signRotation_rejects_invalid_next_classical_pk
-        (And.intro signRotation_rejects_current_commitment_mismatch
-          (And.intro verifyRotation_sound verifyRotation_rejects_zero_next_commitment)))),
+      (And.intro signRotation_rejects_zero_current_commitment
+        (And.intro signRotation_rejects_invalid_next_classical_pk
+          (And.intro signRotation_rejects_current_commitment_mismatch
+            (And.intro verifyRotation_sound
+              (And.intro verifyRotation_rejects_zero_next_commitment
+                verifyRotation_rejects_zero_current_commitment)))))),
   RequirementEntry.witness "IF-07" .internalFormalization
     "Stateful M' zeroize, pre-spend sign order, §20.2 path-selector separation, VRF precheck, action ctx"
     "Stateful.signStatelessComposite_* / verify*Composite_rejects_* / Vrf.verifyHybridVrf_enforces_precheck / ActionContext"

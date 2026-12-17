@@ -48,6 +48,7 @@ Supported `--stdin` commands:
 - `ROTATION_ENCODE <kind_u8> <curr_hex> <next_hex> <next_pk_hex>`
 - `ROTATION_DECODE <wire_hex>`
 - `ROTATION_INSTALLABLE <wire_hex>`
+- `M_PRIME_ROTATION <suite_label_hex> <rotate_label_hex> <verify_pk_len> <current_pk_hex> <current_commitment_hex> <next_classical_pk_hex> <next_commitment_hex> <rotation_kind> <ctx_hex>`
 - `NONCE_SEED <kind> <sk_hex> <extra_hex> <label_hex> <msg_hex>`
 - `POLICY_TRACE <initial_kind> <ops_csv>`
 - `BUDGET_TRACE <cap> <ops_csv>`
@@ -400,6 +401,25 @@ private def handleCommand (line : String) : String :=
       | .ok p =>
         if p.isInstallable then "OK true" else "ERR zero-next-commitment"
     | none => "ERR bad-hex"
+  | ["M_PRIME_ROTATION", suiteLblH, rotLblH, pkLenS, curPkH, curCommH, nextPkH, nextCommH, kindS, ctxH] =>
+    match parseHex suiteLblH, parseHex rotLblH, pkLenS.toNat?, parseHex curPkH,
+          parseHex curCommH, parseHex nextPkH, parseHex nextCommH, parseUInt8Exact kindS,
+          parseHex ctxH with
+    | some suiteLbl, some rotLbl, some pkLen, some curPk,
+      some curComm, some nextPk, some nextComm, some kByte, some ctx =>
+      match RotationKind.fromByte kByte with
+      | .error e => "ERR " ++ reprStr e
+      | .ok kind =>
+        let payload : RotationPayload := {
+          kind := kind
+          currentCommitment := curComm
+          nextCommitment := nextComm
+          nextClassicalPk := nextPk
+        }
+        match mPrimeRotation suiteLbl rotLbl pkLen curPk payload ctx with
+        | .ok bs => "OK " ++ toHex bs
+        | .error e => "ERR " ++ reprStr e
+    | _, _, _, _, _, _, _, _, _ => "ERR bad-args"
   | ["NONCE_SEED", kind, skH, extraH, labelH, msgH] =>
     match parseHex skH, parseHex extraH, parseHex labelH, parseHex msgH with
     | some sk, some extra, some lbl, some msg =>
@@ -546,6 +566,25 @@ private def runSelfTest : IO UInt32 := do
       return 1
   if badRot.isInstallable then
     IO.eprintln "FAIL: zero nextCommitment must not be installable"
+    return 1
+
+  -- 4b. `mPrimeRotation` checks `verifyPkLen` and uses `suiteLabel` for `C` (not `rotateLabel`)
+  let edShLbl := SuiteId.edSh.label .p256s
+  let edShRotLbl := match SuiteId.edSh.rotateLabel .p256s with | some l => l | none => []
+  let fakeVerifyPk := List.replicate 196 (0x5A : UInt8)
+  match mPrimeRotation edShLbl edShRotLbl 196 (List.replicate 195 (0x5A : UInt8)) badRot [] with
+  | .error (.badLength 196 195) => pure ()
+  | other =>
+    IO.eprintln s!"FAIL: mPrimeRotation must reject wrong verifyPkLen, got {reprStr other}"
+    return 1
+  match mPrimeRotation edShLbl edShRotLbl 196 fakeVerifyPk badRot [0x01, 0x02],
+        mPrimeRotation edShRotLbl edShRotLbl 196 fakeVerifyPk badRot [0x01, 0x02] with
+  | .ok mpGood, .ok mpWrongLbl =>
+    if mpGood == mpWrongLbl then
+      IO.eprintln "FAIL: mPrimeRotation must bind suiteLabel (not rotateLabel) into C"
+      return 1
+  | _, _ =>
+    IO.eprintln "FAIL: mPrimeRotation self-test failed unexpectedly"
     return 1
 
   -- 5. LeafPolicyMachine invariants (zero/out-of-range, replay rejection, epoch freeze)

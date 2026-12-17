@@ -827,25 +827,36 @@ structure NextStoredPublicKey where
   nextCommitment : Bytes
   deriving DecidableEq, Repr
 
-/-- Build `M'_rotation` using `rotateLabel` and the 97-byte encoded payload. -/
-def mPrimeRotation (rotateLabel currentPk : Bytes) (p : RotationPayload) (ctx : Bytes) :
+/--
+Build `M'_rotation = Prefix(0x02) || rotateLabel || C || len(ctx) || ctx || RotationPayload`,
+where `C = publicKeyCommitment suiteLabel currentPk` hashes the complete verify-form public key
+under `suiteLabel` (NOT `rotateLabel`) and `currentPk.length = verifyPkLen`, matching
+`rotation.rs::write_m_prime_rotation` (Specification §19.2).
+-/
+def mPrimeRotation (suiteLabel rotateLabel : Bytes) (verifyPkLen : Nat) (currentPk : Bytes)
+    (p : RotationPayload) (ctx : Bytes) :
     Except CoreError Bytes := do
-  let payloadWire ← encodeRotationPayload p
-  let commitment := publicKeyCommitment rotateLabel currentPk
-  buildMPrime rotateLabel commitment ctx payloadWire
+  if currentPk.length ≠ verifyPkLen then
+    .error (.badLength verifyPkLen currentPk.length)
+  else
+    let payloadWire ← encodeRotationPayload p
+    let commitment := publicKeyCommitment suiteLabel currentPk
+    buildMPrime rotateLabel commitment ctx payloadWire
 
 /--
 Executable model of `rotation.rs::sign_rotation` (`IF-06`):
-1. Validates `currentCommitment` match, `nextPkValid p.nextClassicalPk`, and
-   `p.isInstallable` (`nextCommitment ≠ [0; 32]`) BEFORE charging budget.
-2. Frames `M'_rotation` inside a `withZeroizedSecret` bracket so `M'_rotation`
-   is always zeroized on exit.
+1. Validates `currentCommitment ≠ [0; 32]`, `currentCommitment` match,
+   `nextPkValid p.nextClassicalPk`, and `p.isInstallable` (`nextCommitment ≠ [0; 32]`)
+   BEFORE charging budget, matching `shrincs::bundle::verify_bundle` in `rotation.rs`.
+2. Frames `M'_rotation` (using `suiteLabel` for `C` and `rotateLabel` for `M'_rotation`)
+   inside a `withZeroizedSecret` bracket so `M'_rotation` is always zeroized on exit.
 3. Charges `spendStatelessBudget` before signing, then checks classical and
    stateless-rotation lengths.
 Returns `(result, newConsumed, mPrimePostCell)`.
 -/
 def signRotation
-    (rotateLabel currentPk currentCommitment : Bytes)
+    (suiteLabel rotateLabel : Bytes) (verifyPkLen : Nat)
+    (currentPk currentCommitment : Bytes)
     (p : RotationPayload) (ctx : Bytes)
     (nextPkValid : Bytes → Bool)
     (consumed budget : Nat) (readOk writeOk : Bool)
@@ -853,12 +864,12 @@ def signRotation
     (signStatelessRot : Bytes → Except CoreError Bytes)
     (statelessLen : Nat) :
     Except CoreError Bytes × Nat × SecretCell :=
-  if p.currentCommitment != currentCommitment then
+  if currentCommitment == zeroCommitment || p.currentCommitment != currentCommitment then
     (.error .componentFailure, consumed, SecretCell.wipe (SecretCell.load []))
   else if !nextPkValid p.nextClassicalPk || !p.isInstallable then
     (.error .componentFailure, consumed, SecretCell.wipe (SecretCell.load []))
   else
-    match mPrimeRotation rotateLabel currentPk p ctx with
+    match mPrimeRotation suiteLabel rotateLabel verifyPkLen currentPk p ctx with
     | .error e => (.error e, consumed, SecretCell.wipe (SecretCell.load []))
     | .ok mPrime =>
       let (res, cell) := withZeroizedSecret mPrime fun mCell =>
@@ -894,20 +905,21 @@ Attempting to sign a rotation with `nextCommitment = [0; 32]` fails with
 leaves the `M'_rotation` cell zeroized.
 -/
 theorem signRotation_rejects_zero_next_commitment
-    (rotateLabel currentPk currentCommitment : Bytes)
+    (suiteLabel rotateLabel : Bytes) (verifyPkLen : Nat)
+    (currentPk currentCommitment : Bytes)
     (p : RotationPayload) (ctx : Bytes)
     (nextPkValid : Bytes → Bool)
     (consumed budget : Nat) (readOk writeOk : Bool)
     (signClassical signStatelessRot : Bytes → Except CoreError Bytes)
     (statelessLen : Nat)
     (hzero : p.nextCommitment = zeroCommitment) :
-    let res := signRotation rotateLabel currentPk currentCommitment p ctx
+    let res := signRotation suiteLabel rotateLabel verifyPkLen currentPk currentCommitment p ctx
       nextPkValid consumed budget readOk writeOk signClassical signStatelessRot statelessLen
     res.1 = .error .componentFailure ∧
     res.2.1 = consumed ∧
     res.2.2.state = .zeroized := by
   unfold signRotation
-  by_cases hcurr : p.currentCommitment != currentCommitment
+  by_cases hcurr : (currentCommitment == zeroCommitment || p.currentCommitment != currentCommitment) = true
   · simp [hcurr, SecretCell.wipe]
   · have hni : p.isInstallable = false := by
       unfold RotationPayload.isInstallable
@@ -915,23 +927,45 @@ theorem signRotation_rejects_zero_next_commitment
     simp [hcurr, hni, SecretCell.wipe]
 
 /--
+**Theorem (IF-06 `signRotation` Rejects All-Zero `currentCommitment` With Zero Spend)**:
+Attempting to sign a rotation when `currentCommitment = [0; 32]` fails with
+`.componentFailure` and spends ZERO budget units, matching `shrincs::bundle::verify_bundle`.
+-/
+theorem signRotation_rejects_zero_current_commitment
+    (suiteLabel rotateLabel : Bytes) (verifyPkLen : Nat)
+    (currentPk : Bytes)
+    (p : RotationPayload) (ctx : Bytes)
+    (nextPkValid : Bytes → Bool)
+    (consumed budget : Nat) (readOk writeOk : Bool)
+    (signClassical signStatelessRot : Bytes → Except CoreError Bytes)
+    (statelessLen : Nat) :
+    let res := signRotation suiteLabel rotateLabel verifyPkLen currentPk zeroCommitment p ctx
+      nextPkValid consumed budget readOk writeOk signClassical signStatelessRot statelessLen
+    res.1 = .error .componentFailure ∧
+    res.2.1 = consumed ∧
+    res.2.2.state = .zeroized := by
+  unfold signRotation
+  simp [SecretCell.wipe]
+
+/--
 **Theorem (IF-06 `signRotation` Rejects Invalid `nextClassicalPk` With Zero Spend)**:
 -/
 theorem signRotation_rejects_invalid_next_classical_pk
-    (rotateLabel currentPk currentCommitment : Bytes)
+    (suiteLabel rotateLabel : Bytes) (verifyPkLen : Nat)
+    (currentPk currentCommitment : Bytes)
     (p : RotationPayload) (ctx : Bytes)
     (nextPkValid : Bytes → Bool)
     (consumed budget : Nat) (readOk writeOk : Bool)
     (signClassical signStatelessRot : Bytes → Except CoreError Bytes)
     (statelessLen : Nat)
     (hbad : nextPkValid p.nextClassicalPk = false) :
-    let res := signRotation rotateLabel currentPk currentCommitment p ctx
+    let res := signRotation suiteLabel rotateLabel verifyPkLen currentPk currentCommitment p ctx
       nextPkValid consumed budget readOk writeOk signClassical signStatelessRot statelessLen
     res.1 = .error .componentFailure ∧
     res.2.1 = consumed ∧
     res.2.2.state = .zeroized := by
   unfold signRotation
-  by_cases hcurr : p.currentCommitment != currentCommitment
+  by_cases hcurr : (currentCommitment == zeroCommitment || p.currentCommitment != currentCommitment) = true
   · simp [hcurr, SecretCell.wipe]
   · simp [hcurr, hbad, SecretCell.wipe]
 
@@ -939,14 +973,15 @@ theorem signRotation_rejects_invalid_next_classical_pk
 **Theorem (IF-06 `signRotation` Rejects `currentCommitment` Mismatch With Zero Spend)**:
 -/
 theorem signRotation_rejects_current_commitment_mismatch
-    (rotateLabel currentPk currentCommitment : Bytes)
+    (suiteLabel rotateLabel : Bytes) (verifyPkLen : Nat)
+    (currentPk currentCommitment : Bytes)
     (p : RotationPayload) (ctx : Bytes)
     (nextPkValid : Bytes → Bool)
     (consumed budget : Nat) (readOk writeOk : Bool)
     (signClassical signStatelessRot : Bytes → Except CoreError Bytes)
     (statelessLen : Nat)
     (hne : p.currentCommitment ≠ currentCommitment) :
-    let res := signRotation rotateLabel currentPk currentCommitment p ctx
+    let res := signRotation suiteLabel rotateLabel verifyPkLen currentPk currentCommitment p ctx
       nextPkValid consumed budget readOk writeOk signClassical signStatelessRot statelessLen
     res.1 = .error .componentFailure ∧
     res.2.1 = consumed ∧
@@ -957,13 +992,15 @@ theorem signRotation_rejects_current_commitment_mismatch
 
 /--
 Executable model of `rotation.rs::verify_rotation` (`IF-06`):
-Checks signature length and `currentCommitment`, frames `M'_rotation` under
-`rotateLabel`, evaluates all four gates (`classicalOk`, `statelessOk`,
-`nextKeyOk`, `nextCommitmentOk`) unconditionally under non-short-circuiting
-`Choice.and`, and atomically returns `some NextStoredPublicKey` iff all four hold.
+Checks signature length, non-zero `currentCommitment`, and `currentCommitment` match,
+frames `M'_rotation` using `suiteLabel` for `C` and `rotateLabel` for `M'_rotation`,
+evaluates all four gates (`classicalOk`, `statelessOk`, `nextKeyOk`, `nextCommitmentOk`)
+unconditionally under non-short-circuiting `Choice.and`, and atomically returns
+`some NextStoredPublicKey` iff all four hold.
 -/
 def verifyRotation
-    (rotateLabel currentPk currentCommitment : Bytes)
+    (suiteLabel rotateLabel : Bytes) (verifyPkLen : Nat)
+    (currentPk currentCommitment : Bytes)
     (p : RotationPayload) (ctx sig : Bytes)
     (statelessLen : Nat)
     (nextPkValid : Bytes → Bool)
@@ -972,10 +1009,10 @@ def verifyRotation
     Option NextStoredPublicKey :=
   if sig.length ≠ classicalSigLen + statelessLen then
     none
-  else if p.currentCommitment != currentCommitment then
+  else if currentCommitment == zeroCommitment || p.currentCommitment != currentCommitment then
     none
   else
-    match mPrimeRotation rotateLabel currentPk p ctx with
+    match mPrimeRotation suiteLabel rotateLabel verifyPkLen currentPk p ctx with
     | .error _ => none
     | .ok mPrime =>
       let classicalOk := verifyClassical mPrime (sig.take classicalSigLen)
@@ -990,24 +1027,27 @@ def verifyRotation
 
 /--
 **Theorem (IF-06 `verifyRotation` Soundness)**:
-Whenever `verifyRotation` returns `some next`, `p.currentCommitment = currentCommitment`,
-`p.nextCommitment ≠ zeroCommitment`, `nextPkValid p.nextClassicalPk = true`, both
-classical and stateless-rotation halves verified over `M'_rotation`, and `next`
-contains the exact validated fields of `p`.
+Whenever `verifyRotation` returns `some next`, `currentCommitment ≠ zeroCommitment`,
+`p.currentCommitment = currentCommitment`, `p.nextCommitment ≠ zeroCommitment`,
+`nextPkValid p.nextClassicalPk = true`, both classical and stateless-rotation halves
+verified over `M'_rotation` (built with `suiteLabel` for `C`, `rotateLabel` for framing,
+and `currentPk.length = verifyPkLen`), and `next` contains the exact validated fields of `p`.
 -/
 theorem verifyRotation_sound
-    (rotateLabel currentPk currentCommitment : Bytes)
+    (suiteLabel rotateLabel : Bytes) (verifyPkLen : Nat)
+    (currentPk currentCommitment : Bytes)
     (p : RotationPayload) (ctx sig : Bytes)
     (statelessLen : Nat)
     (nextPkValid : Bytes → Bool)
     (verifyClassical verifyStatelessRot : Bytes → Bytes → Choice)
     (next : NextStoredPublicKey)
-    (hok : verifyRotation rotateLabel currentPk currentCommitment p ctx sig
+    (hok : verifyRotation suiteLabel rotateLabel verifyPkLen currentPk currentCommitment p ctx sig
       statelessLen nextPkValid verifyClassical verifyStatelessRot = some next) :
+    currentCommitment ≠ zeroCommitment ∧
     p.currentCommitment = currentCommitment ∧
     p.nextCommitment ≠ zeroCommitment ∧
     nextPkValid p.nextClassicalPk = true ∧
-    (∃ mPrime, mPrimeRotation rotateLabel currentPk p ctx = .ok mPrime ∧
+    (∃ mPrime, mPrimeRotation suiteLabel rotateLabel verifyPkLen currentPk p ctx = .ok mPrime ∧
       (verifyClassical mPrime (sig.take classicalSigLen)).toBool = true ∧
       (verifyStatelessRot mPrime (sig.drop classicalSigLen)).toBool = true) ∧
     next = { nextClassicalPk := p.nextClassicalPk, nextCommitment := p.nextCommitment } := by
@@ -1015,10 +1055,10 @@ theorem verifyRotation_sound
   split at hok; · contradiction
   split at hok; · contradiction
   rename_i _ hcurr
-  have hcurrEq : p.currentCommitment = currentCommitment := by
-    simp only [bne_iff_ne, ne_eq] at hcurr
-    exact Classical.not_not.mp hcurr
-  cases hm : mPrimeRotation rotateLabel currentPk p ctx with
+  simp only [Bool.or_eq_true, beq_iff_eq, bne_iff_ne, not_or] at hcurr
+  have hcurNz : currentCommitment ≠ zeroCommitment := hcurr.1
+  have hcurrEq : p.currentCommitment = currentCommitment := Classical.not_not.mp hcurr.2
+  cases hm : mPrimeRotation suiteLabel rotateLabel verifyPkLen currentPk p ctx with
   | error e => simp [hm] at hok
   | ok mPrime =>
     simp only [hm] at hok
@@ -1030,28 +1070,46 @@ theorem verifyRotation_sound
         have hi : p.isInstallable = true := hcomb.2
         unfold RotationPayload.isInstallable at hi
         exact bne_iff_ne.mp hi
-      exact ⟨hcurrEq, hnz, hcomb.1.2, ⟨mPrime, rfl, hcomb.1.1.1, hcomb.1.1.2⟩, hok.symm⟩
+      exact ⟨hcurNz, hcurrEq, hnz, hcomb.1.2, ⟨mPrime, rfl, hcomb.1.1.1, hcomb.1.1.2⟩, hok.symm⟩
     · contradiction
 
 /--
 **Theorem (IF-06 `verifyRotation` Rejects All-Zero `nextCommitment`)**:
 -/
 theorem verifyRotation_rejects_zero_next_commitment
-    (rotateLabel currentPk currentCommitment : Bytes)
+    (suiteLabel rotateLabel : Bytes) (verifyPkLen : Nat)
+    (currentPk currentCommitment : Bytes)
     (p : RotationPayload) (ctx sig : Bytes)
     (statelessLen : Nat)
     (nextPkValid : Bytes → Bool)
     (verifyClassical verifyStatelessRot : Bytes → Bytes → Choice)
     (hzero : p.nextCommitment = zeroCommitment) :
-    verifyRotation rotateLabel currentPk currentCommitment p ctx sig
+    verifyRotation suiteLabel rotateLabel verifyPkLen currentPk currentCommitment p ctx sig
       statelessLen nextPkValid verifyClassical verifyStatelessRot = none := by
-  cases h : verifyRotation rotateLabel currentPk currentCommitment p ctx sig
+  cases h : verifyRotation suiteLabel rotateLabel verifyPkLen currentPk currentCommitment p ctx sig
       statelessLen nextPkValid verifyClassical verifyStatelessRot with
   | none => rfl
   | some next =>
-    have hs := verifyRotation_sound rotateLabel currentPk currentCommitment p ctx sig
+    have hs := verifyRotation_sound suiteLabel rotateLabel verifyPkLen currentPk currentCommitment p ctx sig
       statelessLen nextPkValid verifyClassical verifyStatelessRot next h
-    exact absurd hzero hs.2.1
+    exact absurd hzero hs.2.2.1
+
+/--
+**Theorem (IF-06 `verifyRotation` Rejects All-Zero `currentCommitment`)**:
+-/
+theorem verifyRotation_rejects_zero_current_commitment
+    (suiteLabel rotateLabel : Bytes) (verifyPkLen : Nat)
+    (currentPk : Bytes)
+    (p : RotationPayload) (ctx sig : Bytes)
+    (statelessLen : Nat)
+    (nextPkValid : Bytes → Bool)
+    (verifyClassical verifyStatelessRot : Bytes → Bytes → Choice) :
+    verifyRotation suiteLabel rotateLabel verifyPkLen currentPk zeroCommitment p ctx sig
+      statelessLen nextPkValid verifyClassical verifyStatelessRot = none := by
+  unfold verifyRotation
+  split
+  · rfl
+  · simp
 
 -- ===========================================================================
 -- 6. Composite Stateful/Stateless Signing, Path-Selector Enforcement, and
