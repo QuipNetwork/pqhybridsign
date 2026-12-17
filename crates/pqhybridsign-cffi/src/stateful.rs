@@ -413,6 +413,9 @@ pub unsafe extern "C" fn pqhs_key_identity(
         if let Err(e) = check_no_aliasing(&[(pk, pk_len)], &[(out, out_len)]) {
             return e;
         }
+        if !suite.is_stateful() {
+            return crate::error::PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE;
+        }
         let pk = match unsafe { borrow_slice(pk, pk_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -421,6 +424,9 @@ pub unsafe extern "C" fn pqhs_key_identity(
             Ok(s) => s,
             Err(e) => return e,
         };
+        if out.len() != KEY_IDENTITY_LEN {
+            return PQHS_ERR_BAD_LENGTH;
+        }
         write_identity(pqhybridsign_abi::key_identity(suite, pk), out)
     })
 }
@@ -464,6 +470,9 @@ pub unsafe extern "C" fn pqhs_key_identity_from_secret_key(
         if let Err(e) = check_no_aliasing(&[(sk, sk_len)], &[(out, out_len)]) {
             return e;
         }
+        if !suite.is_stateful() {
+            return crate::error::PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE;
+        }
         let sk = match unsafe { borrow_slice(sk, sk_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -472,6 +481,9 @@ pub unsafe extern "C" fn pqhs_key_identity_from_secret_key(
             Ok(s) => s,
             Err(e) => return e,
         };
+        if out.len() != KEY_IDENTITY_LEN {
+            return PQHS_ERR_BAD_LENGTH;
+        }
         write_identity(
             pqhybridsign_abi::key_identity_from_secret_key(suite, sk),
             out,
@@ -2114,6 +2126,32 @@ mod tests {
                     sk.len() - 1,
                     out.as_mut_ptr(),
                     out.len()
+                ),
+                PQHS_ERR_BAD_LENGTH
+            );
+            // Suite-family check precedes `out_len` validation, and `out_len`
+            // validation precedes `SecretKey::import`.
+            assert_eq!(
+                pqhs_key_identity(1, pk.as_ptr(), pk.len(), out.as_mut_ptr(), out.len() - 1),
+                crate::error::PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE
+            );
+            assert_eq!(
+                pqhs_key_identity_from_secret_key(
+                    1,
+                    sk.as_ptr(),
+                    sk.len(),
+                    out.as_mut_ptr(),
+                    out.len() - 1
+                ),
+                crate::error::PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE
+            );
+            assert_eq!(
+                pqhs_key_identity_from_secret_key(
+                    5,
+                    sk.as_ptr(),
+                    sk.len(),
+                    out.as_mut_ptr(),
+                    out.len() - 1
                 ),
                 PQHS_ERR_BAD_LENGTH
             );

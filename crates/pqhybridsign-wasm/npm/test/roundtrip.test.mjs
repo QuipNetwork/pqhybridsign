@@ -238,6 +238,7 @@ test("mnemonic seeds reach the core KATs and feed keygenFromComponentSeeds", asy
 test("mnemonic seeds refuse stateful suites, bad levels, paths and phrases", async () => {
   const root = await pqhs.bip39RootSeedFromMnemonic(LEGAL);
   await assert.rejects(() => pqhs.pqSeed("ED-SH", root), /does not accept this suite/);
+  await assert.rejects(() => pqhs.pqSeed("ED-SH", new Uint8Array(4)), /does not accept this suite/);
   await assert.rejects(() => pqhs.pqSeed("XX-YY", root), /unknown suite/);
   await assert.rejects(() => pqhs.pqSeed("SR-FN-512", root.subarray(0, 63)), /length/);
   for (const bad of [-1, 2 ** 31, 2 ** 32 + 1, 1.5, Number.NaN]) {

@@ -963,6 +963,8 @@ def test_mnemonic_seed_refusals():
     for suite in (phs.Suite.ED_SH, phs.Suite.SR_SH):
         with pytest.raises(phs.WrongEntryPointForSuiteError):
             phs.pq_seed(suite, root)
+        with pytest.raises(phs.WrongEntryPointForSuiteError):
+            phs.pq_seed(suite, root[:4])
     with pytest.raises(phs.InvalidMnemonicError):
         phs.bip39_root_seed_from_mnemonic(" ".join(["abandon"] * 12))
     with pytest.raises(phs.InvalidMnemonicError):

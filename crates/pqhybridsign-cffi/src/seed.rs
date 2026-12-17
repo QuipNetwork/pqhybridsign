@@ -242,6 +242,12 @@ pub unsafe extern "C" fn pqhs_pq_seed(
             Ok(s) => s,
             Err(e) => return e,
         };
+        if let Err(e) = check_no_aliasing(&[(root, root_len)], &[(out, out_len)]) {
+            return e;
+        }
+        if suite.is_stateful() {
+            return crate::error::PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE;
+        }
         // SAFETY: forwarded to the caller.
         match unsafe { leaf_args(root, root_len, out, out_len) } {
             Ok((root, out)) => status(pqhybridsign_abi::pq_seed(suite, root, account, index, out)),
@@ -298,6 +304,9 @@ unsafe fn substrate_seed(
     out: *mut u8,
     out_len: usize,
 ) -> c_int {
+    if mnemonic.is_null() || (out_len > 0 && out.is_null()) {
+        return crate::error::PQHS_ERR_NULL_POINTER;
+    }
     // SAFETY: forwarded to the caller.
     let path_opt = match unsafe { borrow_optional_c_str(path) } {
         Ok(p) => p,
@@ -872,5 +881,48 @@ mod tests {
             );
         }
         assert_eq!(stepwise, path);
+    }
+
+    #[test]
+    fn pq_seed_checks_suite_family_before_root_length_and_substrate_checks_null_before_path_utf8() {
+        let short_root = [0u8; 4];
+        let mut out = [0u8; ROOT_SEED_LEN];
+        let bad_utf8: [c_char; 2] = [-1, 0];
+        let mnemonic = cstr(PHRASE);
+        // SAFETY: all pointers are either null under test or live local arrays.
+        unsafe {
+            assert_eq!(
+                pqhs_pq_seed(
+                    5,
+                    short_root.as_ptr(),
+                    short_root.len(),
+                    0,
+                    0,
+                    out.as_mut_ptr(),
+                    out.len(),
+                ),
+                crate::error::PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE
+            );
+            assert_eq!(
+                pqhs_substrate_ed25519_seed(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    bad_utf8.as_ptr(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                ),
+                PQHS_ERR_NULL_POINTER
+            );
+            assert_eq!(
+                pqhs_substrate_sr25519_seed(
+                    mnemonic.as_ptr(),
+                    std::ptr::null(),
+                    bad_utf8.as_ptr(),
+                    std::ptr::null_mut(),
+                    out.len(),
+                ),
+                PQHS_ERR_NULL_POINTER
+            );
+        }
     }
 }

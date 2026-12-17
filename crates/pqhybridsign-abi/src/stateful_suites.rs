@@ -1410,4 +1410,16 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn keygen_stateful_checks_suite_family_before_seed_length() {
+        for suite in [Suite::EdMl44, Suite::EdFn512, Suite::SrMl44, Suite::SrFn512] {
+            let mut sk = [0u8; 4];
+            let mut pk = [0u8; 4];
+            assert_eq!(
+                keygen_stateful_from_seed(suite, &[], 4, &mut sk, &mut pk),
+                Err(AbiError::WrongEntryPointForSuite)
+            );
+        }
+    }
 }

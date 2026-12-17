@@ -508,6 +508,9 @@ fn derive_suite<S: StatefulSuite>(
 where
     S::Classical: ClassicalVrf,
 {
+    if pk_out.len() != S::VERIFY_PUBLIC_KEY_LEN {
+        return Err(AbiError::BadLength);
+    }
     let (key, pk) = vrf::derive_stateless_key::<S>(root)?;
     write_exact(pk_out, pk.as_ref())?;
     Ok(key)
@@ -1181,5 +1184,16 @@ mod tests {
             vrf_prove_stateless(&key, &mut budget, INPUT, &mut OsRng, &mut proof).unwrap_err(),
             AbiError::StatelessBudgetExhausted
         );
+    }
+
+    #[test]
+    fn vrf_stateless_key_derive_preflights_pk_out_length() {
+        for suite in [Suite::EdSh, Suite::SrSh] {
+            let mut wrong_pk = [0u8; 7];
+            assert_eq!(
+                VrfStatelessKey::derive(suite, &[0u8; ROOT_SEED_LEN], &mut wrong_pk).err(),
+                Some(AbiError::BadLength)
+            );
+        }
     }
 }

@@ -82,9 +82,13 @@ fn pq_seed(
     account: u32,
     index: u32,
 ) -> PyResult<Py<PyBytes>> {
+    let suite: pqhybridsign_abi::Suite = suite.into();
+    if suite.is_stateful() {
+        return Err(to_py_err(AbiError::WrongEntryPointForSuite));
+    }
     let root = bip39_root_seed(py, root)?;
     seed_bytes::<ROOT_SEED_LEN>(py, |out| {
-        pqhybridsign_abi::pq_seed(suite.into(), &root, account, index, out)
+        pqhybridsign_abi::pq_seed(suite, &root, account, index, out)
     })
 }
 

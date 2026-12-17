@@ -1512,14 +1512,13 @@ pub fn bip39_root_seed_from_mnemonic(
 
 /// Copy a 64-byte BIP-39 root seed. The argument is wiped on drop.
 fn bip39_root_seed(
-    root: Vec<u8>,
+    root: &[u8],
 ) -> Result<Zeroizing<[u8; pqhybridsign_abi::BIP39_ROOT_SEED_LEN]>, JsValue> {
-    let root = Zeroizing::new(root);
     let mut out = Zeroizing::new([0u8; pqhybridsign_abi::BIP39_ROOT_SEED_LEN]);
     if root.len() != out.len() {
         return Err(js_error(pqhybridsign_abi::AbiError::BadLength));
     }
-    out.copy_from_slice(&root);
+    out.copy_from_slice(root);
     Ok(out)
 }
 
@@ -1542,11 +1541,16 @@ pub fn pq_seed(
     account: Option<f64>,
     index: Option<f64>,
 ) -> Result<Uint8Array, JsValue> {
-    let root = bip39_root_seed(root)?;
-    // Every suite name parses; the ABI refuses ED-SH and SR-SH with its own
-    // `WrongEntryPointForSuite` text ("this entry point does not accept this
-    // suite"), not `stateless_suite`'s message about signing.
+    let root = Zeroizing::new(root);
+    // Every suite name parses; check suite family before `root` length so
+    // ED-SH and SR-SH always fail with `WrongEntryPointForSuite`.
     let suite = any_suite(suite).map_err(js_error)?;
+    if suite.is_stateful() {
+        return Err(js_error(
+            pqhybridsign_abi::AbiError::WrongEntryPointForSuite,
+        ));
+    }
+    let root = bip39_root_seed(&root)?;
     let account = hd_level(account, "account")?;
     let index = hd_level(index, "index")?;
     seed_array::<{ pqhybridsign_abi::ROOT_SEED_LEN }>(|out| {
@@ -1568,7 +1572,8 @@ pub fn ed25519_bip44_seed(
     account: Option<f64>,
     index: Option<f64>,
 ) -> Result<Uint8Array, JsValue> {
-    let root = bip39_root_seed(root)?;
+    let root = Zeroizing::new(root);
+    let root = bip39_root_seed(&root)?;
     let account = hd_level(account, "account")?;
     let index = hd_level(index, "index")?;
     seed_array::<{ pqhybridsign_abi::ROOT_SEED_LEN }>(|out| {
