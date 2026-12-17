@@ -393,6 +393,23 @@ private def handleCommand (line : String) : String :=
     match namedDomainConstants.find? (fun p => p.1 == name) with
     | some (_, bytes) => "OK " ++ toHex bytes
     | none => "ERR unknown-domain"
+  | ["SUITE_LABEL", profS, codeS] =>
+    match parseProfile profS, parseUInt8Exact codeS with
+    | some prof, some code =>
+      match suiteFromCode code with
+      | .error e => "ERR " ++ reprStr e
+      | .ok sid => "OK " ++ toHex (sid.label prof)
+    | _, _ => "ERR bad-args"
+  | ["ROTATE_LABEL", profS, codeS] =>
+    match parseProfile profS, parseUInt8Exact codeS with
+    | some prof, some code =>
+      match suiteFromCode code with
+      | .error e => "ERR " ++ reprStr e
+      | .ok sid =>
+        match sid.rotateLabel prof with
+        | some lbl => "OK " ++ toHex lbl
+        | none => "ERR no-rotate-label"
+    | _, _ => "ERR bad-args"
   | ["SUITE_SIZES", profS, codeS] =>
     match parseProfile profS, parseUInt8Exact codeS with
     | some prof, some code =>

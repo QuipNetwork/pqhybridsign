@@ -10,11 +10,11 @@ use crate::secret_sha512::SecretHkdfSha256;
 use zeroize::Zeroizing;
 
 /// HKDF salt from specification section 9.
-const SALT: &[u8] = b"hybrid-sig";
+pub(crate) const SALT: &[u8] = b"hybrid-sig";
 /// Info prefix for the classical component.
-const CLASSICAL_INFO_PREFIX: &[u8] = b"classical/";
+pub(crate) const CLASSICAL_INFO_PREFIX: &[u8] = b"classical/";
 /// Info prefix for the post-quantum component.
-const PQ_INFO_PREFIX: &[u8] = b"pq/";
+pub(crate) const PQ_INFO_PREFIX: &[u8] = b"pq/";
 
 /// HKDF-SHA256 keyed by `root` under [`SALT`].
 ///
@@ -50,7 +50,7 @@ pub fn derive_component_seeds(
 
 /// Info prefix for hard-junction derivation. Distinct from `classical/` and
 /// `pq/` above so a junction child can never collide with a component seed.
-const JUNCTION_INFO_PREFIX: &[u8] = b"junction/hard/";
+pub(crate) const JUNCTION_INFO_PREFIX: &[u8] = b"junction/hard/";
 /// Both fields have fixed widths: the prefix followed by a 32-byte chain code.
 const JUNCTION_INFO_LEN: usize = JUNCTION_INFO_PREFIX.len() + 32;
 
@@ -59,7 +59,7 @@ const JUNCTION_INFO_LEN: usize = JUNCTION_INFO_PREFIX.len() + 32;
 /// `junction/hard/` above in its very first byte, so no label of any length
 /// can make this info string equal one of theirs: the label follows the
 /// prefix, and the strings already differ at byte zero.
-const VRF_STATELESS_INFO_PREFIX: &[u8] = b"vrf-stateless/";
+pub(crate) const VRF_STATELESS_INFO_PREFIX: &[u8] = b"vrf-stateless/";
 
 /// Derives a root seed dedicated to one stateful suite's hybrid VRF
 /// stateless binding, specification section 20.3.

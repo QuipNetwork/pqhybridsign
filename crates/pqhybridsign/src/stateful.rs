@@ -32,7 +32,7 @@ pub const KEY_IDENTITY_LEN: usize = 32;
 /// Domain separator for the key-identity hash. Versioned, because changing
 /// the derivation orphans every journal record already written under the old
 /// one.
-const KEY_IDENTITY_DOMAIN: &[u8] = b"pqhybridsign/leaf-journal/key-identity/v1";
+pub(crate) const KEY_IDENTITY_DOMAIN: &[u8] = b"pqhybridsign/leaf-journal/key-identity/v1";
 
 /// A fixed-width, public name for one stateful key.
 ///

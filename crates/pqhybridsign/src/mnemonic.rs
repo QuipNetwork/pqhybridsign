@@ -95,7 +95,7 @@ pub fn bip39_root_seed_from_mnemonic(
     let mut seed = Zeroizing::new([0u8; BIP39_ROOT_SEED_LEN]);
     pbkdf2_hmac_sha512(
         mnemonic.as_bytes(),
-        &[b"mnemonic", passphrase.as_bytes()],
+        &[BIP39_SALT_PREFIX, passphrase.as_bytes()],
         PBKDF2_ROUNDS,
         &mut seed,
     );
@@ -229,7 +229,7 @@ fn mini_secret(mnemonic: &str, password: &str) -> Result<Zeroizing<[u8; 32]>> {
     let mut seed = Zeroizing::new([0u8; 64]);
     pbkdf2_hmac_sha512(
         &entropy[..len],
-        &[b"mnemonic", password.as_bytes()],
+        &[BIP39_SALT_PREFIX, password.as_bytes()],
         PBKDF2_ROUNDS,
         &mut seed,
     );
@@ -238,8 +238,14 @@ fn mini_secret(mnemonic: &str, password: &str) -> Result<Zeroizing<[u8; 32]>> {
     Ok(out)
 }
 
+pub(crate) const BIP39_SALT_PREFIX: &[u8] = b"mnemonic";
+
+pub(crate) const QUIP_SEED_KEY: &[u8] = b"QUIP seed";
+
+pub(crate) const BIP32_ED25519_KEY: &[u8] = b"ed25519 seed";
+
 /// The domain string of Substrate's ed25519 hard derivation.
-const ED25519_HDKD: &[u8] = b"Ed25519HDKD";
+pub(crate) const ED25519_HDKD: &[u8] = b"Ed25519HDKD";
 
 /// The 32-byte chain codes of a hard-only Substrate path, as `sp-core`'s
 /// `DeriveJunction` encodes them: a decimal number as a little-endian `u64`,
@@ -251,7 +257,7 @@ const ED25519_HDKD: &[u8] = b"Ed25519HDKD";
 /// polkadot.js as text, and a path not in NFC, which polkadot.js normalizes
 /// and `sp-core` does not. A hard path can be private, so the codes are
 /// wiped.
-fn chain_codes(path: &str) -> Result<Zeroizing<Vec<[u8; 32]>>> {
+pub(crate) fn chain_codes(path: &str) -> Result<Zeroizing<Vec<[u8; 32]>>> {
     if path.is_empty() {
         return Ok(Zeroizing::new(Vec::new()));
     }
@@ -325,7 +331,7 @@ fn check_levels(account: u32, index: u32) -> Result<()> {
 /// index'`. Every level must be below `2^31`.
 fn quip_leaf(seed: &[u8], algorithm: u32, account: u32, index: u32) -> Zeroizing<[u8; 32]> {
     let mut i = Zeroizing::new([0u8; 64]);
-    let mut mac = SecretHmacSha512::new(b"QUIP seed");
+    let mut mac = SecretHmacSha512::new(QUIP_SEED_KEY);
     mac.update(seed);
     mac.finalize_into(&mut i);
     for level in [QUIP_PURPOSE, algorithm, QUIP_NETWORK, account, index] {
@@ -343,9 +349,8 @@ fn quip_leaf(seed: &[u8], algorithm: u32, account: u32, index: u32) -> Zeroizing
 
 /// polkadot.js `ledgerMaster`: the extended key `kL || kR || chain code`.
 fn bip32_ed25519_root(seed: &[u8]) -> Zeroizing<[u8; 96]> {
-    const KEY: &[u8] = b"ed25519 seed";
     let mut node = Zeroizing::new([0u8; 96]);
-    let mut chain = SecretHmacSha256::new(KEY);
+    let mut chain = SecretHmacSha256::new(BIP32_ED25519_KEY);
     chain.update(&[1]);
     chain.update(seed);
     let mut chain_code = Zeroizing::new([0u8; 32]);
@@ -353,13 +358,13 @@ fn bip32_ed25519_root(seed: &[u8]) -> Zeroizing<[u8; 96]> {
     node[64..].copy_from_slice(&*chain_code);
 
     let mut k = Zeroizing::new([0u8; 64]);
-    let mut mac = SecretHmacSha512::new(KEY);
+    let mut mac = SecretHmacSha512::new(BIP32_ED25519_KEY);
     mac.update(seed);
     mac.finalize_into(&mut k);
     // Repeat until the third-highest bit of kL is clear, as BIP32-Ed25519
     // requires of a root key.
     while k[31] & 0b0010_0000 != 0 {
-        let mut mac = SecretHmacSha512::new(KEY);
+        let mut mac = SecretHmacSha512::new(BIP32_ED25519_KEY);
         mac.update(&k[..]);
         mac.finalize_into(&mut k);
     }

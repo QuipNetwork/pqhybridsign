@@ -113,3 +113,126 @@ pub use suites::{EdFn512, EdMl44, SrFn512, SrMl44, MIN_FALCON512_SIG_LEN};
     feature = "profile-128s-q20"
 ))]
 pub mod shrincs;
+
+/// Internal hooks for differential conformance tests (`tests/lean_conformance.rs`).
+/// Not part of the public API; subject to change without notice.
+#[doc(hidden)]
+pub mod __conformance {
+    #[cfg(all(feature = "mnemonic", not(feature = "std")))]
+    use alloc::vec::Vec;
+
+    use crate::error::Result;
+    use crate::seeded_rng::SeededRng;
+
+    /// Sign with `Sr25519` using a pre-derived 32-byte seed.
+    ///
+    /// # Errors
+    ///
+    /// Returns any error from the underlying `Sr25519` signer.
+    pub fn sr25519_sign_with_seed(
+        sk: &[u8],
+        msg: &[u8],
+        label: &'static [u8],
+        seed: &[u8; 32],
+        sig_out: &mut [u8],
+    ) -> Result<()> {
+        crate::classical::sr25519::sign_with_rng(
+            sk,
+            msg,
+            label,
+            &mut SeededRng::new(*seed),
+            sig_out,
+        )
+    }
+
+    /// Evaluate the `Sr25519` VRF using a pre-derived 32-byte seed.
+    ///
+    /// # Errors
+    ///
+    /// Returns any error from the underlying `Sr25519` VRF evaluator.
+    #[cfg(feature = "vrf")]
+    pub fn sr25519_vrf_eval_with_seed(
+        sk: &[u8],
+        label: &'static [u8],
+        input: &[u8],
+        seed: &[u8; 32],
+        pre_output_out: &mut [u8],
+        proof_out: &mut [u8],
+    ) -> Result<()> {
+        crate::classical::sr25519::vrf_impl::evaluate_with_rng(
+            sk,
+            label,
+            input,
+            &mut SeededRng::new(*seed),
+            pre_output_out,
+            proof_out,
+        )
+    }
+
+    /// Sign with `Falcon512` using a pre-derived 32-byte seed.
+    ///
+    /// # Errors
+    ///
+    /// Returns any error from the underlying `Falcon512` signer.
+    pub fn falcon512_sign_with_seed(
+        sk: &[u8],
+        msg: &[u8],
+        seed: &[u8; 32],
+        sig_out: &mut [u8],
+    ) -> Result<()> {
+        crate::pq::falcon::sign_with_seed(sk, msg, seed, sig_out)
+    }
+
+    /// Derive Substrate hard-junction chain codes for `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::InvalidDerivationPath`] if `path` is invalid.
+    #[cfg(feature = "mnemonic")]
+    pub fn chain_codes(path: &str) -> Result<zeroize::Zeroizing<Vec<[u8; 32]>>> {
+        crate::mnemonic::chain_codes(path)
+    }
+
+    /// Look up a compiled library domain constant by its Lean specification name.
+    #[must_use]
+    pub fn domain_constant(name: &str) -> Option<&'static [u8]> {
+        match name {
+            "keyCommitmentDomain" => Some(crate::message::KEY_COMMITMENT_DOMAIN),
+            "hkdfSalt" => Some(crate::derive::SALT),
+            "hkdfClassicalPrefix" => Some(crate::derive::CLASSICAL_INFO_PREFIX),
+            "hkdfPqPrefix" => Some(crate::derive::PQ_INFO_PREFIX),
+            "hkdfJunctionPrefix" => Some(crate::derive::JUNCTION_INFO_PREFIX),
+            "hkdfVrfStatelessPrefix" => Some(crate::derive::VRF_STATELESS_INFO_PREFIX),
+            "sr25519NonceSeedDomain" => Some(crate::classical::sr25519::NONCE_SEED_DOMAIN),
+            "sr25519HedgedSeedDomain" => Some(crate::classical::sr25519::HEDGED_SEED_DOMAIN),
+            #[cfg(feature = "vrf")]
+            "sr25519VrfNonceSeedDomain" => {
+                Some(crate::classical::sr25519::vrf_impl::VRF_NONCE_SEED_DOMAIN)
+            }
+            #[cfg(feature = "vrf")]
+            "sr25519VrfHedgedSeedDomain" => {
+                Some(crate::classical::sr25519::vrf_impl::VRF_HEDGED_SEED_DOMAIN)
+            }
+            "falconNonceSeedDomain" => Some(crate::pq::falcon::NONCE_SEED_DOMAIN),
+            "falconHedgedSeedDomain" => Some(crate::pq::falcon::HEDGED_SEED_DOMAIN),
+            #[cfg(feature = "vrf")]
+            "vrfBindingDomain" => Some(crate::vrf::BINDING_DOMAIN),
+            #[cfg(feature = "vrf")]
+            "vrfDomain" => Some(crate::vrf::VRF_DOMAIN),
+            #[cfg(feature = "vrf")]
+            "vrfInputDomain" => Some(crate::vrf::INPUT_DOMAIN),
+            #[cfg(feature = "vrf")]
+            "ed25519VrfHkdfSalt" => Some(crate::classical::ed25519::vrf_impl::MAKE_BYTES_SALT),
+            "keyIdentityDomain" => Some(crate::stateful::KEY_IDENTITY_DOMAIN),
+            #[cfg(feature = "mnemonic")]
+            "quipHdMasterKey" => Some(crate::mnemonic::QUIP_SEED_KEY),
+            #[cfg(feature = "mnemonic")]
+            "bip32Ed25519MasterKey" => Some(crate::mnemonic::BIP32_ED25519_KEY),
+            #[cfg(feature = "mnemonic")]
+            "substrateEd25519Hdkd" => Some(crate::mnemonic::ED25519_HDKD),
+            #[cfg(feature = "mnemonic")]
+            "bip39MnemonicSaltPrefix" => Some(crate::mnemonic::BIP39_SALT_PREFIX),
+            _ => None,
+        }
+    }
+}

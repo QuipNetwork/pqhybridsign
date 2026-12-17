@@ -175,7 +175,7 @@ pub const BINDING_MESSAGE_LEN: usize = 32;
 /// `the_binding_message_layout_is_pinned` known-answer test. The trailing null
 /// byte follows the suite-label convention. This is a fixed domain string;
 /// the `v1` in it is part of the bytes, not a version selector.
-const BINDING_DOMAIN: &[u8] = b"pqhybridsign/hybrid-vrf/v1\0";
+pub(crate) const BINDING_DOMAIN: &[u8] = b"pqhybridsign/hybrid-vrf/v1\0";
 
 /// Domain of the classical VRF and of the binding message.
 ///
@@ -187,7 +187,7 @@ pub const VRF_DOMAIN: &[u8] = b"pqhybridsign/hybrid-vrf/v2\0";
 
 // A fixed domain string. The `v2` in it is part of the bytes, not a version
 // selector.
-const INPUT_DOMAIN: &[u8] = b"pqhybridsign/hybrid-vrf-input/v2\0";
+pub(crate) const INPUT_DOMAIN: &[u8] = b"pqhybridsign/hybrid-vrf-input/v2\0";
 
 /// The classical VRF input: the caller's `input` bound to a complete
 /// composite public key.

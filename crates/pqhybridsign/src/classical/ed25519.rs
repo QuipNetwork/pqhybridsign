@@ -264,7 +264,7 @@ fn raw_sign(sk: &[u8], msg: &[u8], sig_out: &mut [u8]) -> Result<()> {
 /// verifiers can read differently is a chain split, and here nothing forces
 /// the looser rule.
 #[cfg(feature = "vrf")]
-mod vrf_impl {
+pub(crate) mod vrf_impl {
     use super::{check_len, decode_canonical_point, Ed25519, Error, Result};
     use crate::component::ClassicalScheme;
     use crate::secret_sha512::SecretSha512;
@@ -297,7 +297,7 @@ mod vrf_impl {
     /// HKDF salt for [`make_bytes`]. RFC 9381 stops at `beta_string`, a fixed
     /// 64 octets with no notion of an output context, so the expansion below
     /// is this crate's and is separated from every other use of HKDF here.
-    const MAKE_BYTES_SALT: &[u8] = b"pqhybridsign/ecvrf-ed25519/make-bytes/v1\0";
+    pub(crate) const MAKE_BYTES_SALT: &[u8] = b"pqhybridsign/ecvrf-ed25519/make-bytes/v1\0";
 
     /// RFC 9381 `string_to_point`, which for this suite is RFC 8032
     /// section 5.1.3.

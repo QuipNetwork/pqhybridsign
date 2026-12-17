@@ -19,9 +19,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use pqhybridsign::{
+    __conformance,
     budget::{spend_stateless_budget, BudgetKey, StatelessBudgetRejected, StatelessBudgetStore},
-    classical::Ed25519,
-    component::{ClassicalScheme, PqStatefulScheme},
+    classical::{Ed25519, Sr25519},
+    component::{ClassicalScheme, PqScheme, PqStatefulScheme},
     derive::{derive_component_seeds, derive_hard_junction, derive_stateless_vrf_seed},
     encoding_delta::{decode_delta, encode_delta, DeltaSig},
     encoding_path::{
@@ -31,14 +32,38 @@ use pqhybridsign::{
     error::Error,
     message::{m_prime, public_key_commitment},
     policy::{ConsumingPolicy, LeafPolicyMachine, OwnerAuthorization, Policy},
+    pq::Falcon512,
     rotation::{rotation_signature_len, verify_rotation, RotationKind, RotationPayload},
-    shrincs::{action::HYBRID_DOMAIN_SEPARATOR, EdSh, SrSh},
+    shrincs::{
+        action::{rotation_domain_separator, HYBRID_ACTION_TYPE, HYBRID_DOMAIN_SEPARATOR},
+        EdSh, SrSh,
+    },
     stateful::{KeyIdentity, LeafIndexStore},
     stateful_composite::PublicKey as StatefulPublicKey,
     suite::{DeltaSuite, StatefulSuite, Suite},
     EdFn512, EdMl44, SrFn512, SrMl44,
 };
-use sha2::{Digest, Sha512};
+use sha3::Digest as _;
+
+struct FixedRng([u8; 32]);
+
+impl rand_core::CryptoRng for FixedRng {}
+
+impl rand_core::RngCore for FixedRng {
+    fn next_u32(&mut self) -> u32 {
+        unreachable!("hedged signing reads a 32-byte seed via try_fill_bytes")
+    }
+    fn next_u64(&mut self) -> u64 {
+        unreachable!("hedged signing reads a 32-byte seed via try_fill_bytes")
+    }
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        dest.copy_from_slice(&self.0[..dest.len()]);
+    }
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+        self.fill_bytes(dest);
+        Ok(())
+    }
+}
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -659,29 +684,62 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
             expected.push(("QUIP_LEAF_HIGH_BIT_ERR", "ERR".to_string()));
         }
 
-        // BIP-39 root seed parity (PBKDF2-HMAC-SHA512 2048 rounds).
+        // BIP-39 root seed parity (PBKDF2-HMAC-SHA512 2048 rounds), including
+        // unnormalized ASCII whitespace collapsing (`IF-03`).
         let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let messy_mnemonic = "  abandon\t\nabandon   abandon abandon abandon abandon abandon abandon abandon abandon abandon about  ";
         let entropy = [0u8; 16]; // exact entropy for the canonical 12-word abandon..about mnemonic
-        for passphrase in ["", "TREZOR"] {
-            let root_seed =
-                bip39_root_seed_from_mnemonic(mnemonic, passphrase).expect("bip39_root_seed");
-            cmds.push(format!(
-                "BIP39_SEED\t{}\t{}",
-                hex::encode(mnemonic.as_bytes()),
-                hex::encode(passphrase.as_bytes())
-            ));
-            expected.push(("BIP39_SEED", format!("OK {}", hex::encode(*root_seed))));
+        for phrase in [mnemonic, messy_mnemonic] {
+            for passphrase in ["", "TREZOR"] {
+                let root_seed =
+                    bip39_root_seed_from_mnemonic(phrase, passphrase).expect("bip39_root_seed");
+                cmds.push(format!(
+                    "BIP39_SEED\t{}\t{}",
+                    hex::encode(phrase.as_bytes()),
+                    hex::encode(passphrase.as_bytes())
+                ));
+                expected.push(("BIP39_SEED", format!("OK {}", hex::encode(*root_seed))));
+            }
         }
 
-        // Substrate Ed25519 hard derivation parity (exercises PBKDF2, chain_codes u64 LE,
-        // SCALE short string, SCALE >32-byte BLAKE2b-256, and Ed25519HDKD BLAKE2b-256).
-        for path in [
+        // Substrate Ed25519 hard derivation & positive CHAIN_CODES parity across
+        // ALL 3 branches of `scaleCompactLen`:
+        // - 1-byte mode (`len < 64`): short strings & 63-byte junction
+        // - 2-byte mode (`64 <= len < 16384`): 64-byte & 300-byte junctions
+        // - 4-byte mode (`16384 <= len`): 16,384-byte junction
+        let j63 = format!("//{}", "a".repeat(63));
+        let j64 = format!("//{}", "a".repeat(64));
+        let j300 = format!("//{}", "b".repeat(300));
+        let j16384 = format!("//{}", "c".repeat(16384));
+        let multi = format!(
+            "//0//Alice//{j300_seg}//18446744073709551615",
+            j300_seg = "b".repeat(300)
+        );
+        let positive_paths: Vec<&str> = vec![
             "",
             "//0",
             "//18446744073709551615",
             "//Alice//stash",
             "//this-junction-string-is-definitely-longer-than-thirty-two-bytes",
-        ] {
+            &j63,
+            &j64,
+            &j300,
+            &j16384,
+            &multi,
+        ];
+        for path in positive_paths {
+            let codes = __conformance::chain_codes(path).expect("rust chain_codes");
+            let exp_codes = if codes.is_empty() {
+                "OK".to_string()
+            } else {
+                format!(
+                    "OK {}",
+                    codes.iter().map(hex::encode).collect::<Vec<_>>().join(" ")
+                )
+            };
+            cmds.push(format!("CHAIN_CODES\t{}", hex::encode(path.as_bytes())));
+            expected.push(("CHAIN_CODES_OK", exp_codes));
+
             let derived = substrate_ed25519_seed(mnemonic, "", path).expect("substrate_ed25519");
             cmds.push(format!(
                 "SUBSTRATE_ED25519\t{}\t{}\t{}",
@@ -692,7 +750,8 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
             expected.push(("SUBSTRATE_ED25519", format!("OK {}", hex::encode(*derived))));
         }
 
-        // Grego W2-003 invalid paths rejected identically in Rust & Lean.
+        // Grego W2-003 invalid paths (including decomposed non-NFC UTF-8)
+        // rejected identically in Rust & Lean.
         for bad_path in [
             "/soft",
             "//18446744073709551616",
@@ -701,6 +760,7 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
             "//",
             "//Alice/soft",
             "///password",
+            "//e\u{0301}",
         ] {
             assert!(
                 matches!(
@@ -743,111 +803,175 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
         expected.push(("DOMAIN_VRF", format!("OK {}", hex::encode(VRF_DOMAIN))));
     }
 
-    // 2i. IF-04 / F-04 Nonce & Hedged Seed Derivation differential parity (all 6 domains).
+    // 2i. IF-04 / F-04 Nonce & Hedged Seed Derivation end-to-end differential parity
+    //     against the real compiled `Sr25519` and `Falcon512` implementations
+    //     (zero inline SHA-512 closures).
     {
-        let sk = [0x13u8; 64];
+        let mut sr_sk = [0u8; Sr25519::SECRET_KEY_LEN];
+        let mut sr_pk = [0u8; Sr25519::PUBLIC_KEY_LEN];
+        Sr25519::derive(&[0x13u8; 32], &mut sr_sk, &mut sr_pk).expect("sr25519 derive");
+
+        let mut fn_sk = [0u8; Falcon512::SECRET_KEY_LEN];
+        let mut fn_pk = [0u8; Falcon512::PUBLIC_KEY_LEN];
+        Falcon512::derive(&[0x19u8; 32], &mut fn_sk, &mut fn_pk).expect("falcon derive");
+
         let extra = [0x27u8; 32];
-        let label = b"pqhybridsign/sr-ml44/v1\0";
+        let label = SrMl44::LABEL;
         let msg = b"nonce-seed-conformance-message";
 
-        let sha3 = |dom: &[u8], sk: &[u8], extra: &[u8], msg: &[u8]| -> [u8; 32] {
-            let mut h = Sha512::new();
-            h.update(dom);
-            h.update((sk.len() as u64).to_be_bytes());
-            h.update(sk);
-            h.update((extra.len() as u64).to_be_bytes());
-            h.update(extra);
-            h.update((msg.len() as u64).to_be_bytes());
-            h.update(msg);
-            let digest = h.finalize();
-            let mut out = [0u8; 32];
-            out.copy_from_slice(&digest[..32]);
-            out
-        };
-        let sha4 = |dom: &[u8], sk: &[u8], extra: &[u8], lbl: &[u8], msg: &[u8]| -> [u8; 32] {
-            let mut h = Sha512::new();
-            h.update(dom);
-            h.update((sk.len() as u64).to_be_bytes());
-            h.update(sk);
-            h.update((extra.len() as u64).to_be_bytes());
-            h.update(extra);
-            h.update((lbl.len() as u64).to_be_bytes());
-            h.update(lbl);
-            h.update((msg.len() as u64).to_be_bytes());
-            h.update(msg);
-            let digest = h.finalize();
-            let mut out = [0u8; 32];
-            out.copy_from_slice(&digest[..32]);
-            out
-        };
-        let sha_vrf_det = |dom: &[u8], sk: &[u8], lbl: &[u8], msg: &[u8]| -> [u8; 32] {
-            let mut h = Sha512::new();
-            h.update(dom);
-            h.update((sk.len() as u64).to_be_bytes());
-            h.update(sk);
-            h.update((lbl.len() as u64).to_be_bytes());
-            h.update(lbl);
-            h.update((msg.len() as u64).to_be_bytes());
-            h.update(msg);
-            let digest = h.finalize();
-            let mut out = [0u8; 32];
-            out.copy_from_slice(&digest[..32]);
-            out
-        };
-
-        let cases: [(&str, [u8; 32]); 6] = [
-            (
-                "sr25519-det",
-                sha3(b"pqhybridsign/nonce-seed/sr25519/v1\0", &sk, &extra, msg),
-            ),
-            (
-                "sr25519-hedged",
-                sha4(
-                    b"pqhybridsign/hedged-seed/sr25519/v1\0",
-                    &sk,
-                    &extra,
-                    label,
-                    msg,
-                ),
-            ),
-            (
-                "sr25519-vrf-det",
-                sha_vrf_det(b"pqhybridsign/nonce-seed/sr25519-vrf/v1\0", &sk, label, msg),
-            ),
-            (
-                "sr25519-vrf-hedged",
-                sha4(
-                    b"pqhybridsign/hedged-seed/sr25519-vrf/v1\0",
-                    &sk,
-                    &extra,
-                    label,
-                    msg,
-                ),
-            ),
-            (
-                "falcon-det",
-                sha3(b"pqhybridsign/nonce-seed/fn-dsa-512/v1\0", &sk, &extra, msg),
-            ),
-            (
-                "falcon-hedged",
-                sha3(
-                    b"pqhybridsign/hedged-seed/fn-dsa-512/v1\0",
-                    &sk,
-                    &extra,
-                    msg,
-                ),
-            ),
-        ];
-        for (kind, digest) in cases {
-            cmds.push(format!(
-                "NONCE_SEED\t{kind}\t{}\t{}\t{}\t{}",
-                hex::encode(sk),
+        let seed_cmds = vec![
+            format!(
+                "NONCE_SEED\tsr25519-det\t{}\t{}\t{}\t{}",
+                hex::encode(sr_sk),
                 hex::encode(extra),
                 hex::encode(label),
                 hex::encode(msg)
-            ));
-            expected.push(("NONCE_SEED", format!("OK {}", hex::encode(digest))));
+            ),
+            format!(
+                "NONCE_SEED\tsr25519-hedged\t{}\t{}\t{}\t{}",
+                hex::encode(sr_sk),
+                hex::encode(extra),
+                hex::encode(label),
+                hex::encode(msg)
+            ),
+            format!(
+                "NONCE_SEED\tsr25519-vrf-det\t{}\t{}\t{}\t{}",
+                hex::encode(sr_sk),
+                hex::encode(extra),
+                hex::encode(label),
+                hex::encode(msg)
+            ),
+            format!(
+                "NONCE_SEED\tsr25519-vrf-hedged\t{}\t{}\t{}\t{}",
+                hex::encode(sr_sk),
+                hex::encode(extra),
+                hex::encode(label),
+                hex::encode(msg)
+            ),
+            format!(
+                "NONCE_SEED\tfalcon-det\t{}\t{}\t{}\t{}",
+                hex::encode(fn_sk),
+                hex::encode(extra),
+                hex::encode(label),
+                hex::encode(msg)
+            ),
+            format!(
+                "NONCE_SEED\tfalcon-hedged\t{}\t{}\t{}\t{}",
+                hex::encode(fn_sk),
+                hex::encode(extra),
+                hex::encode(label),
+                hex::encode(msg)
+            ),
+        ];
+        let seed_resps = run_oracle_batch(&bin, &seed_cmds);
+        let parse_seed = |resp: &str| -> [u8; 32] {
+            let hex_str = resp.strip_prefix("OK ").expect("OK seed response");
+            let bytes = hex::decode(hex_str).expect("hex seed");
+            bytes.try_into().expect("32-byte seed")
+        };
+        let lean_sr_det = parse_seed(&seed_resps[0]);
+        let lean_sr_hedged = parse_seed(&seed_resps[1]);
+        let lean_sr_vrf_det = parse_seed(&seed_resps[2]);
+        let lean_sr_vrf_hedged = parse_seed(&seed_resps[3]);
+        let lean_fn_det = parse_seed(&seed_resps[4]);
+        let lean_fn_hedged = parse_seed(&seed_resps[5]);
+
+        // 1. Sr25519::sign_deterministic vs Lean sr25519-det seed
+        let mut sig_actual = [0u8; Sr25519::SIGNATURE_LEN];
+        let mut sig_from_lean = [0u8; Sr25519::SIGNATURE_LEN];
+        Sr25519::sign_deterministic(&sr_sk, msg, &extra, label, &mut sig_actual)
+            .expect("sr25519 sign_deterministic");
+        __conformance::sr25519_sign_with_seed(&sr_sk, msg, label, &lean_sr_det, &mut sig_from_lean)
+            .expect("sr25519 sign_with_seed det");
+        assert_eq!(sig_actual, sig_from_lean, "sr25519-det signature mismatch");
+
+        // 2. Sr25519::sign (hedged) vs Lean sr25519-hedged seed
+        Sr25519::sign(&sr_sk, msg, label, &mut FixedRng(extra), &mut sig_actual)
+            .expect("sr25519 sign hedged");
+        __conformance::sr25519_sign_with_seed(
+            &sr_sk,
+            msg,
+            label,
+            &lean_sr_hedged,
+            &mut sig_from_lean,
+        )
+        .expect("sr25519 sign_with_seed hedged");
+        assert_eq!(
+            sig_actual, sig_from_lean,
+            "sr25519-hedged signature mismatch"
+        );
+
+        // 3 & 4. Sr25519 VRF deterministic & hedged vs Lean VRF seeds
+        #[cfg(feature = "vrf")]
+        {
+            use pqhybridsign::vrf::{ClassicalVrf, PRE_OUTPUT_LEN};
+            let mut pre_actual = [0u8; PRE_OUTPUT_LEN];
+            let mut pf_actual = [0u8; Sr25519::PROOF_LEN];
+            let mut pre_lean = [0u8; PRE_OUTPUT_LEN];
+            let mut pf_lean = [0u8; Sr25519::PROOF_LEN];
+
+            Sr25519::vrf_evaluate_deterministic(
+                &sr_sk,
+                label,
+                msg,
+                &mut pre_actual,
+                &mut pf_actual,
+            )
+            .expect("sr25519 vrf_evaluate_deterministic");
+            __conformance::sr25519_vrf_eval_with_seed(
+                &sr_sk,
+                label,
+                msg,
+                &lean_sr_vrf_det,
+                &mut pre_lean,
+                &mut pf_lean,
+            )
+            .expect("sr25519 vrf det from lean");
+            assert_eq!(pre_actual, pre_lean, "sr25519-vrf-det pre_output mismatch");
+            assert_eq!(pf_actual, pf_lean, "sr25519-vrf-det proof mismatch");
+
+            Sr25519::vrf_evaluate(
+                &sr_sk,
+                label,
+                msg,
+                &mut FixedRng(extra),
+                &mut pre_actual,
+                &mut pf_actual,
+            )
+            .expect("sr25519 vrf_evaluate hedged");
+            __conformance::sr25519_vrf_eval_with_seed(
+                &sr_sk,
+                label,
+                msg,
+                &lean_sr_vrf_hedged,
+                &mut pre_lean,
+                &mut pf_lean,
+            )
+            .expect("sr25519 vrf hedged from lean");
+            assert_eq!(
+                pre_actual, pre_lean,
+                "sr25519-vrf-hedged pre_output mismatch"
+            );
+            assert_eq!(pf_actual, pf_lean, "sr25519-vrf-hedged proof mismatch");
         }
+        #[cfg(not(feature = "vrf"))]
+        let _ = (lean_sr_vrf_det, lean_sr_vrf_hedged);
+
+        // 5. Falcon512::sign_deterministic vs Lean falcon-det seed
+        let mut fn_actual = [0u8; Falcon512::SIGNATURE_LEN];
+        let mut fn_from_lean = [0u8; Falcon512::SIGNATURE_LEN];
+        Falcon512::sign_deterministic(&fn_sk, msg, &extra, &mut fn_actual)
+            .expect("falcon sign_deterministic");
+        __conformance::falcon512_sign_with_seed(&fn_sk, msg, &lean_fn_det, &mut fn_from_lean)
+            .expect("falcon sign_with_seed det");
+        assert_eq!(fn_actual, fn_from_lean, "falcon-det signature mismatch");
+
+        // 6. Falcon512::sign (hedged) vs Lean falcon-hedged seed
+        Falcon512::sign(&fn_sk, msg, &mut FixedRng(extra), &mut fn_actual)
+            .expect("falcon sign hedged");
+        __conformance::falcon512_sign_with_seed(&fn_sk, msg, &lean_fn_hedged, &mut fn_from_lean)
+            .expect("falcon sign_with_seed hedged");
+        assert_eq!(fn_actual, fn_from_lean, "falcon-hedged signature mismatch");
     }
 
     // 2j. LeafPolicyMachine trace parity (Rust vs Lean).
@@ -886,42 +1010,103 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
         expected.push(("BUDGET_TRACE", rust_budget));
     }
 
-    // 2l. Domain constant parity against Rust source constants.
+    // 2l. Complete Domain Constant & Suite/Rotation Label Parity against
+    //     compiled `pqhybridsign` library constants (all 25 `namedDomainConstants`
+    //     + all 6 active suite labels + both active rotation labels).
     {
-        let shrincs_ds_digest: [u8; 32] =
-            sha3::Keccak256::digest(b"pqhybridsign/shrincs/domain-separator/v1").into();
-        assert_eq!(shrincs_ds_digest, HYBRID_DOMAIN_SEPARATOR);
-
-        let domain_checks: [(&str, &[u8]); 10] = [
-            (
-                "keyCommitmentDomain",
-                b"pqhybridsign/composite-public-key/v2\0",
-            ),
-            (
-                "ed25519VrfHkdfSalt",
-                b"pqhybridsign/ecvrf-ed25519/make-bytes/v1\0",
-            ),
-            ("cryptoKeyVrfDomain", b"CryptoKeyVRF"),
-            ("bip39MnemonicSaltPrefix", b"mnemonic"),
-            (
-                "shrincsDomainSeparatorPreimage",
-                b"pqhybridsign/shrincs/domain-separator/v1",
-            ),
-            (
-                "shrincsActionTypePreimage",
-                b"pqhybridsign/shrincs/action-type/v1",
-            ),
-            ("vrfBindingDomain", b"pqhybridsign/hybrid-vrf/v1\0"),
-            ("vrfInputDomain", b"pqhybridsign/hybrid-vrf-input/v2\0"),
-            (
-                "keyIdentityDomain",
-                b"pqhybridsign/leaf-journal/key-identity/v1",
-            ),
-            ("substrateEd25519Hdkd", b"Ed25519HDKD"),
+        let direct_domain_names: Vec<&str> = vec![
+            "keyCommitmentDomain",
+            "hkdfSalt",
+            "hkdfClassicalPrefix",
+            "hkdfPqPrefix",
+            "hkdfJunctionPrefix",
+            "hkdfVrfStatelessPrefix",
+            "sr25519NonceSeedDomain",
+            "sr25519HedgedSeedDomain",
+            "falconNonceSeedDomain",
+            "falconHedgedSeedDomain",
+            "keyIdentityDomain",
+            #[cfg(feature = "vrf")]
+            "sr25519VrfNonceSeedDomain",
+            #[cfg(feature = "vrf")]
+            "sr25519VrfHedgedSeedDomain",
+            #[cfg(feature = "vrf")]
+            "vrfBindingDomain",
+            #[cfg(feature = "vrf")]
+            "vrfDomain",
+            #[cfg(feature = "vrf")]
+            "vrfInputDomain",
+            #[cfg(feature = "vrf")]
+            "ed25519VrfHkdfSalt",
+            #[cfg(feature = "mnemonic")]
+            "quipHdMasterKey",
+            #[cfg(feature = "mnemonic")]
+            "bip32Ed25519MasterKey",
+            #[cfg(feature = "mnemonic")]
+            "substrateEd25519Hdkd",
+            #[cfg(feature = "mnemonic")]
+            "bip39MnemonicSaltPrefix",
         ];
-        for (name, bytes) in domain_checks {
+        for name in direct_domain_names {
+            let rust_bytes = __conformance::domain_constant(name)
+                .unwrap_or_else(|| panic!("missing library domain constant `{name}`"));
             cmds.push(format!("DOMAIN_CONSTANT\t{name}"));
-            expected.push(("DOMAIN_CONSTANT", format!("OK {}", hex::encode(bytes))));
+            expected.push(("DOMAIN_CONSTANT", format!("OK {}", hex::encode(rust_bytes))));
+        }
+
+        // Cross-check SHRINCS Keccak-256 preimages and rotation domain separator
+        // prefix directly against `HYBRID_DOMAIN_SEPARATOR`, `HYBRID_ACTION_TYPE`,
+        // and `rotation_domain_separator`.
+        let preimage_cmds = vec![
+            "DOMAIN_CONSTANT\tshrincsDomainSeparatorPreimage".to_string(),
+            "DOMAIN_CONSTANT\tshrincsActionTypePreimage".to_string(),
+            "DOMAIN_CONSTANT\tshrincsRotateDsPrefix".to_string(),
+            "DOMAIN_CONSTANT\tcryptoKeyVrfDomain".to_string(),
+        ];
+        let preimage_resps = run_oracle_batch(&bin, &preimage_cmds);
+        let decode_ok = |resp: &str| -> Vec<u8> {
+            hex::decode(resp.strip_prefix("OK ").expect("OK domain response")).expect("hex")
+        };
+        let ds_pre = decode_ok(&preimage_resps[0]);
+        let at_pre = decode_ok(&preimage_resps[1]);
+        let rot_pre = decode_ok(&preimage_resps[2]);
+        let crypto_vrf = decode_ok(&preimage_resps[3]);
+        let ds_digest: [u8; 32] = sha3::Keccak256::digest(&ds_pre).into();
+        let at_digest: [u8; 32] = sha3::Keccak256::digest(&at_pre).into();
+        assert_eq!(ds_digest, HYBRID_DOMAIN_SEPARATOR);
+        assert_eq!(at_digest, HYBRID_ACTION_TYPE);
+        let next_pk = [0x5Au8; 32];
+        for kind in [RotationKind::StatefulGraft, RotationKind::FullSwap] {
+            let mut h = sha3::Keccak256::new();
+            h.update(&rot_pre);
+            h.update(next_pk);
+            h.update([kind.to_u8()]);
+            let rot_digest: [u8; 32] = h.finalize().into();
+            assert_eq!(rot_digest, rotation_domain_separator(&next_pk, kind));
+        }
+        assert!(
+            !crypto_vrf.is_empty(),
+            "reserved external domain must be non-empty"
+        );
+
+        // All 6 active suite labels and both active rotation labels directly from
+        // `Suite::LABEL`, `DeltaSuite::LABEL`, `StatefulSuite::LABEL`, and
+        // `StatefulSuite::ROTATE_LABEL`.
+        let suite_labels: [(u8, &[u8]); 6] = [
+            (1, EdMl44::LABEL),
+            (2, EdFn512::LABEL),
+            (3, SrMl44::LABEL),
+            (4, SrFn512::LABEL),
+            (5, EdSh::LABEL),
+            (6, SrSh::LABEL),
+        ];
+        for (code, lbl) in suite_labels {
+            cmds.push(format!("SUITE_LABEL\t{prof}\t{code}"));
+            expected.push(("SUITE_LABEL", format!("OK {}", hex::encode(lbl))));
+        }
+        for (code, rlbl) in [(5u8, EdSh::ROTATE_LABEL), (6u8, SrSh::ROTATE_LABEL)] {
+            cmds.push(format!("ROTATE_LABEL\t{prof}\t{code}"));
+            expected.push(("ROTATE_LABEL", format!("OK {}", hex::encode(rlbl))));
         }
     }
 

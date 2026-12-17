@@ -35,13 +35,13 @@ const EMPTY_DOMAIN: DomainContext<'static> = DOMAIN_NONE;
 /// sr25519 one so a seed derived for one component can never be mistaken
 /// for the other's. Trailing NUL follows the suite-label convention
 /// (`hybrid-<classical>-<pq>-v1\0`), matching `sr25519`'s domain constant.
-const NONCE_SEED_DOMAIN: &[u8] = b"pqhybridsign/nonce-seed/fn-dsa-512/v1\0";
+pub(crate) const NONCE_SEED_DOMAIN: &[u8] = b"pqhybridsign/nonce-seed/fn-dsa-512/v1\0";
 
 /// Domain separator for the hedged signing seed. Distinct from
 /// [`NONCE_SEED_DOMAIN`] so hedged signing and deterministic signing never
 /// share an expander seed even if a faulty caller RNG emits the same bytes
 /// as a deterministic nonce.
-const HEDGED_SEED_DOMAIN: &[u8] = b"pqhybridsign/hedged-seed/fn-dsa-512/v1\0";
+pub(crate) const HEDGED_SEED_DOMAIN: &[u8] = b"pqhybridsign/hedged-seed/fn-dsa-512/v1\0";
 
 impl PqScheme for Falcon512 {
     const NAME: &'static str = "falcon512";
@@ -121,7 +121,12 @@ impl PqScheme for Falcon512 {
     }
 }
 
-fn sign_with_seed(sk: &[u8], msg: &[u8], seed: &[u8; 32], sig_out: &mut [u8]) -> Result<()> {
+pub(crate) fn sign_with_seed(
+    sk: &[u8],
+    msg: &[u8],
+    seed: &[u8; 32],
+    sig_out: &mut [u8],
+) -> Result<()> {
     check_signing_lengths(sk, sig_out)?;
     let mut signing_key = SigningKey512::decode(sk).ok_or(Error::ComponentFailure)?;
     let mut rng = SeededRng::new(*seed);

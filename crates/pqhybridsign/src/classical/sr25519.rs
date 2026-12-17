@@ -29,13 +29,13 @@ pub struct Sr25519;
 /// (`hybrid-<classical>-<pq>-v1\0`), not `KeyIdentity::derive`'s domain,
 /// which omits it; harmless either way since a fixed-length domain is
 /// always followed by an explicit 8-byte length.
-const NONCE_SEED_DOMAIN: &[u8] = b"pqhybridsign/nonce-seed/sr25519/v1\0";
+pub(crate) const NONCE_SEED_DOMAIN: &[u8] = b"pqhybridsign/nonce-seed/sr25519/v1\0";
 
 /// Domain separator for wrapper-level hedged signing seed derivation.
 /// Mixes the secret key, caller randomness, signing label, and message via
 /// `SecretSha512` before seeding the ChaCha20 RNG handed to schnorrkel, so a
 /// stuck or rolled-back caller RNG never feeds raw predictable bytes directly.
-const HEDGED_SEED_DOMAIN: &[u8] = b"pqhybridsign/hedged-seed/sr25519/v1\0";
+pub(crate) const HEDGED_SEED_DOMAIN: &[u8] = b"pqhybridsign/hedged-seed/sr25519/v1\0";
 
 impl ClassicalScheme for Sr25519 {
     // Merlin encodes the length of each transcript field as a `u32` and
@@ -215,7 +215,7 @@ fn nonce_seed_in(domain: &[u8], sk: &[u8], nonce: &[u8], msg: &[u8]) -> Zeroizin
     seed
 }
 
-fn sign_with_rng(
+pub(crate) fn sign_with_rng(
     sk: &[u8],
     msg: &[u8],
     label: &'static [u8],
@@ -254,7 +254,7 @@ fn sign_with_rng(
 /// own way, so an integration has to feed the same bytes through this
 /// `input` parameter rather than assume the two transcripts already agree.
 #[cfg(feature = "vrf")]
-mod vrf_impl {
+pub(crate) mod vrf_impl {
     use super::{
         check_len, hedged_seed_in, nonce_seed_in, parse_public_key, SeededRng, Sr25519,
         {Error, Result},
@@ -276,11 +276,11 @@ mod vrf_impl {
     /// transcript into the nonce as well as this seed, and a signature
     /// transcript and a DLEQ transcript never agree, so the separation here is
     /// a second layer rather than the only one.
-    const VRF_NONCE_SEED_DOMAIN: &[u8] = b"pqhybridsign/nonce-seed/sr25519-vrf/v1\0";
+    pub(crate) const VRF_NONCE_SEED_DOMAIN: &[u8] = b"pqhybridsign/nonce-seed/sr25519-vrf/v1\0";
 
     /// Domain separator for wrapper-level hedged VRF proof nonce seed derivation.
     /// Distinct from both `VRF_NONCE_SEED_DOMAIN` and signing's `HEDGED_SEED_DOMAIN`.
-    const VRF_HEDGED_SEED_DOMAIN: &[u8] = b"pqhybridsign/hedged-seed/sr25519-vrf/v1\0";
+    pub(crate) const VRF_HEDGED_SEED_DOMAIN: &[u8] = b"pqhybridsign/hedged-seed/sr25519-vrf/v1\0";
 
     fn hedged_vrf_seed(
         sk: &[u8],
@@ -410,7 +410,7 @@ mod vrf_impl {
     /// no matter what `rng` yields. That is the uniqueness the construction
     /// rests on: a prover who re-runs this a million times moves the proof and
     /// never the output.
-    fn evaluate_with_rng(
+    pub(crate) fn evaluate_with_rng(
         sk: &[u8],
         label: &'static [u8],
         input: &[u8],
