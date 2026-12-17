@@ -27,8 +27,13 @@ pkg_tmp="$(mktemp)"
 sed "s/\"version\": \"[^\"]*\"/\"version\": \"$workspace_version\"/" npm/package.json > "$pkg_tmp"
 mv -f "$pkg_tmp" npm/package.json
 
-wasm-pack build --release --target web --out-dir npm/web --out-name pqhybridsign_wasm --no-pack
-wasm-pack build --release --target nodejs --out-dir npm/node --out-name pqhybridsign_wasm --no-pack
+# wasm-pack resolves the workspace with its own unlocked `cargo metadata`
+# before it builds, so `-- --locked` alone would come too late: a stale
+# Cargo.lock is rewritten first. This check fails on one instead.
+cargo metadata --locked --format-version 1 >/dev/null
+
+wasm-pack build --release --target web --out-dir npm/web --out-name pqhybridsign_wasm --no-pack -- --locked
+wasm-pack build --release --target nodejs --out-dir npm/node --out-name pqhybridsign_wasm --no-pack -- --locked
 
 # wasm-pack writes its own package.json into each --out-dir; npm/package.json
 # (the hand-authored template, checked into git) is the one that ships. Each

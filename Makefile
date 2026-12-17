@@ -49,7 +49,7 @@ check-python-dist:
 	mkdir -p dist/python
 	python3 -m venv target/python-dist-venv
 	target/python-dist-venv/bin/pip install --quiet --upgrade pip maturin twine
-	target/python-dist-venv/bin/maturin build --release \
+	target/python-dist-venv/bin/maturin build --locked --release \
 		-m crates/pqhybridsign-py/Cargo.toml -o dist/python
 	target/python-dist-venv/bin/maturin sdist \
 		-m crates/pqhybridsign-py/Cargo.toml -o dist/python

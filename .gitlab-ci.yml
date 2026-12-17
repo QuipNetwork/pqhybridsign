@@ -268,8 +268,8 @@ deny:
   extends: .everywhere
   stage: check
   script:
-    - cargo install cargo-deny --version 0.20.2
-    - cargo deny check
+    - cargo install --locked cargo-deny --version 0.20.2
+    - cargo deny --locked check
 
 doc:
   extends: .everywhere
@@ -292,7 +292,7 @@ msrv:
       rustup toolchain install "$msrv" --profile minimal
       # Prove the override took effect before trusting the check below.
       cargo "+$msrv" --version
-      cargo "+$msrv" check --workspace --all-targets
+      cargo "+$msrv" check --locked --workspace --all-targets
 
 test-debug:
   extends: .everywhere
@@ -373,7 +373,7 @@ mutants:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
     - cargo install cargo-mutants --locked --version 27.1.0
-    - cargo mutants -- --workspace --locked
+    - cargo mutants --cargo-arg=--locked -- --workspace
   artifacts:
     when: always
     paths:
@@ -521,7 +521,7 @@ python:
       . /tmp/pqhs-py/bin/activate
       pip install 'maturin>=1.7,<2.0' pytest
       cd crates/pqhybridsign-py
-      maturin develop
+      maturin develop --locked
       pytest
 
 # ---------------------------------------------------------------------------
