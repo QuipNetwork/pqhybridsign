@@ -585,3 +585,188 @@ test("wrapper invokes secret-key getters once and wipes intermediate Uint8Array 
   );
   assert.equal(s1.freed, true);
 });
+
+// Stored public key helper matching SHRINCS layout: ClassicalPK(32) || commitment(32 at bundle offset 68).
+function splitStoredPublicKey(publicKey) {
+  const classicalPk = publicKey.subarray(0, 32);
+  const bundle = publicKey.subarray(32);
+  const stored = new Uint8Array(64);
+  stored.set(classicalPk, 0);
+  stored.set(bundle.subarray(68, 100), 32);
+  return { stored, bundle };
+}
+
+for (const suite of STATEFUL_SUITES) {
+  test(`${suite}: path-separated verifiers accept matching path, reject cross-path and foreign bundles`, async () => {
+    const { secretKey, publicKey } = await pqhs.keygenStatefulFromSeed(suite, seed(0x61), 4);
+    const { publicKey: otherPublicKey } = await pqhs.keygenStatefulFromSeed(suite, seed(0x62), 4);
+    const { stored, bundle } = splitStoredPublicKey(publicKey);
+    const { bundle: foreignBundle } = splitStoredPublicKey(otherPublicKey);
+
+    const journal = new MemoryLeafJournal();
+    await pqhs.adoptKey(journal, await pqhs.keyIdentity(suite, publicKey));
+    const { signature: statefulSig } = await pqhs.signStateful(suite, secretKey, journal, MSG, CTX);
+
+    const budget = new MemoryStatelessBudget();
+    const statelessSig = await pqhs.signStateless(suite, secretKey, budget, MSG, CTX);
+
+    // Matching path succeeds.
+    assert.equal(await pqhs.verifyStateful(suite, publicKey, MSG, CTX, statefulSig), true);
+    assert.equal(await pqhs.verifyStateless(suite, publicKey, MSG, CTX, statelessSig), true);
+    assert.equal(
+      await pqhs.verifyWithStoredPublicKeyStateful(suite, stored, bundle, MSG, CTX, statefulSig),
+      true,
+    );
+    assert.equal(
+      await pqhs.verifyWithStoredPublicKeyStateless(suite, stored, bundle, MSG, CTX, statelessSig),
+      true,
+    );
+
+    // Cross-path signatures are rejected.
+    assert.equal(await pqhs.verifyStateful(suite, publicKey, MSG, CTX, statelessSig), false);
+    assert.equal(await pqhs.verifyStateless(suite, publicKey, MSG, CTX, statefulSig), false);
+    assert.equal(
+      await pqhs.verifyWithStoredPublicKeyStateful(suite, stored, bundle, MSG, CTX, statelessSig),
+      false,
+    );
+    assert.equal(
+      await pqhs.verifyWithStoredPublicKeyStateless(suite, stored, bundle, MSG, CTX, statefulSig),
+      false,
+    );
+
+    // Foreign bundle is rejected even with valid signature and stored key.
+    assert.equal(
+      await pqhs.verifyWithStoredPublicKeyStateful(
+        suite,
+        stored,
+        foreignBundle,
+        MSG,
+        CTX,
+        statefulSig,
+      ),
+      false,
+    );
+    assert.equal(
+      await pqhs.verifyWithStoredPublicKeyStateless(
+        suite,
+        stored,
+        foreignBundle,
+        MSG,
+        CTX,
+        statelessSig,
+      ),
+      false,
+    );
+  });
+}
+
+test("all entry points and handles refuse non-Uint8Array byte inputs, non-string suites, and invalid u32 bounds", async () => {
+  const bytes = new Uint8Array(32);
+  const journal = new MemoryLeafJournal();
+  const budget = new MemoryStatelessBudget();
+
+  // Non-Uint8Array byte parameters across signing, verification, VRF, and stateful APIs.
+  await assert.rejects(() => pqhs.sign("ED-ML-44", bytes, "ALLOW", CTX), TypeError);
+  await assert.rejects(() => pqhs.sign("ED-ML-44", bytes, MSG, "prod"), TypeError);
+  await assert.rejects(() => pqhs.sign("ED-ML-44", "secret", MSG, CTX), TypeError);
+  await assert.rejects(() => pqhs.signDeterministic("ED-ML-44", bytes, MSG, CTX, "nonce"), TypeError);
+  await assert.rejects(() => pqhs.verify("ED-ML-44", "pk", MSG, CTX, bytes), TypeError);
+  await assert.rejects(() => pqhs.verify("ED-ML-44", bytes, "BLOCK", CTX, bytes), TypeError);
+  await assert.rejects(() => pqhs.verify("ED-ML-44", bytes, MSG, "test", bytes), TypeError);
+  await assert.rejects(() => pqhs.verify("ED-ML-44", bytes, MSG, CTX, "sig"), TypeError);
+  await assert.rejects(() => pqhs.verifyStateful("ED-SH", bytes, "msg", CTX, bytes), TypeError);
+  await assert.rejects(() => pqhs.verifyStateless("ED-SH", bytes, MSG, "ctx", bytes), TypeError);
+  await assert.rejects(
+    () => pqhs.verifyWithStoredPublicKeyStateful("ED-SH", "stored", bytes, MSG, CTX, bytes),
+    TypeError,
+  );
+  await assert.rejects(
+    () => pqhs.verifyWithStoredPublicKeyStateless("ED-SH", bytes, "bundle", MSG, CTX, bytes),
+    TypeError,
+  );
+  await assert.rejects(() => pqhs.vrfProve("ED-ML-44", bytes, "input"), TypeError);
+  await assert.rejects(() => pqhs.vrfProveDeterministic("ED-ML-44", "sk", bytes), TypeError);
+  await assert.rejects(() => pqhs.vrfVerify("ED-ML-44", bytes, bytes, "proof"), TypeError);
+  await assert.rejects(() => pqhs.vrfMakeBytes("ED-ML-44", bytes, bytes, bytes, "leader__"), TypeError);
+  await assert.rejects(() => pqhs.openStatefulKey("ED-SH", "secret"), TypeError);
+  await assert.rejects(() => pqhs.keyIdentity("ED-SH", "pk"), TypeError);
+  await assert.rejects(() => pqhs.keyIdentityFromSecretKey("ED-SH", "sk"), TypeError);
+  await assert.rejects(() => pqhs.adoptKey(journal, "a".repeat(32)), TypeError);
+  await assert.rejects(() => pqhs.signStateful("ED-SH", bytes, journal, "msg", CTX), TypeError);
+  await assert.rejects(() => pqhs.signStateless("ED-SH", bytes, budget, MSG, "ctx"), TypeError);
+
+  // Handle methods reject string inputs.
+  const { secretKey } = await pqhs.keygenStatefulFromSeed("ED-SH", seed(0x63), 4);
+  const handle = await pqhs.openStatefulKey("ED-SH", secretKey);
+  const { key: vrfKey } = await pqhs.deriveVrfStatelessKey("ED-SH", seed(0x63));
+  try {
+    await assert.rejects(() => handle.signStateful(journal, "msg", CTX), TypeError);
+    await assert.rejects(() => handle.signStateful(journal, MSG, "ctx"), TypeError);
+    await assert.rejects(() => handle.signStateless(budget, "msg", CTX), TypeError);
+    await assert.rejects(() => vrfKey.prove(budget, "input"), TypeError);
+  } finally {
+    handle.free();
+    vrfKey.free();
+  }
+
+  // Non-string suite is rejected cleanly without trapping WASM.
+  for (const call of [
+    () => pqhs.publicKeyLen(42),
+    () => pqhs.secretKeyLen(null),
+    () => pqhs.signatureLen(undefined),
+    () => pqhs.storedPublicKeyLen({}),
+    () => pqhs.vrfProofLen(123),
+    () => pqhs.verify(42, bytes, MSG, CTX, bytes),
+    () => pqhs.verifyStateful(42, bytes, MSG, CTX, bytes),
+    () => pqhs.verifyStateless(42, bytes, MSG, CTX, bytes),
+    () => pqhs.verifyWithStoredPublicKeyStateful(42, bytes, bytes, MSG, CTX, bytes),
+    () => pqhs.verifyWithStoredPublicKeyStateless(42, bytes, bytes, MSG, CTX, bytes),
+    () => pqhs.openStatefulKey(42, bytes),
+    () => pqhs.sign(42, bytes, MSG, CTX),
+  ]) {
+    await assert.rejects(call, TypeError);
+  }
+  assert.equal(typeof (await pqhs.profileName()), "string");
+
+  // maxStatefulSignatures rejects non-numbers with TypeError and non-u32 integers with RangeError.
+  for (const badType of ["4", true, null, undefined]) {
+    await assert.rejects(() => pqhs.keygenStatefulFromSeed("ED-SH", bytes, badType), TypeError);
+  }
+  for (const badRange of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 32 + 1]) {
+    await assert.rejects(() => pqhs.keygenStatefulFromSeed("ED-SH", bytes, badRange), RangeError);
+  }
+
+  // account / index reject non-u32 integers with RangeError.
+  const root = await pqhs.bip39RootSeedFromMnemonic(LEGAL);
+  for (const badRange of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 32 + 1]) {
+    await assert.rejects(() => pqhs.pqSeed("SR-FN-512", root, badRange), RangeError);
+    await assert.rejects(() => pqhs.ed25519Bip44Seed(root, 0, badRange), RangeError);
+  }
+});
+
+test("journal boundKey() returning undefined fails closed and never calls bindKey()", async () => {
+  let bindCalls = 0;
+  const brokenJournal = {
+    commit() {},
+    nextLeaf() {
+      return 0;
+    },
+    boundKey() {
+      return undefined;
+    },
+    bindKey() {
+      bindCalls += 1;
+    },
+  };
+  const { publicKey, secretKey } = await pqhs.keygenStatefulFromSeed("ED-SH", seed(0x64), 4);
+  const id = await pqhs.keyIdentity("ED-SH", publicKey);
+  await assert.rejects(
+    () => pqhs.adoptKey(brokenJournal, id),
+    /boundKey\(\) must return a 32-byte Uint8Array or null/,
+  );
+  assert.equal(bindCalls, 0, "bindKey must not run when boundKey returns undefined");
+  await assert.rejects(
+    () => pqhs.signStateful("ED-SH", secretKey, brokenJournal, MSG, CTX),
+    /boundKey\(\) must return a 32-byte Uint8Array or null/,
+  );
+});

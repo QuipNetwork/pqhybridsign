@@ -925,7 +925,7 @@ impl LeafJournal for JsJournal<'_> {
             return cached;
         }
         let result = match call0(self.obj, "boundKey") {
-            Ok(value) if value.is_null() || value.is_undefined() => None,
+            Ok(value) if value.is_null() => None,
             Ok(value) => match js_to_key_identity(&value) {
                 Some(identity) => Some(identity),
                 None => {
