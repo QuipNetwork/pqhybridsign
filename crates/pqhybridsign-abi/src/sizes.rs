@@ -102,7 +102,7 @@ pub fn signature_len(suite: Suite) -> usize {
 /// 1-byte path selector, and the larger of the stateful body at the
 /// component's largest allowed leaf budget or the fixed-length stateless
 /// body.
-fn stateful_signature_max_len<S: StatefulSuite>() -> usize {
+pub(crate) fn stateful_signature_max_len<S: StatefulSuite>() -> usize {
     let stateful_body = LEAF_COUNT_LEN
         + <S::Pq as PqStatefulScheme>::max_stateful_sig_len(
             <S::Pq as PqStatefulScheme>::LEAF_CAPACITY_LIMIT,

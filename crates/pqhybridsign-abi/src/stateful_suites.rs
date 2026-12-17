@@ -19,7 +19,9 @@
 use pqhybridsign::budget::StatelessBudgetStore;
 use pqhybridsign::shrincs::{EdSh, SrSh};
 use pqhybridsign::stateful::{KeyIdentity, LeafJournal, StatefulHybridSignatureScheme};
-use pqhybridsign::stateful_composite::{keygen, CommittedVerifyKey, PublicKey, SecretKey};
+use pqhybridsign::stateful_composite::{
+    keygen, verify_stateful_slice, verify_stateless_slice, CommittedVerifyKey, PublicKey, SecretKey,
+};
 use pqhybridsign::suite::StatefulSuite;
 
 use crate::error::AbiError;
@@ -530,7 +532,7 @@ pub fn verify_with_stored_public_key_stateful(
             msg,
             ctx,
             sig,
-            <EdSh as StatefulHybridSignatureScheme>::verify_stateful,
+            verify_stateful_slice::<EdSh>,
         )),
         Suite::SrSh => Ok(verify_stored::<SrSh>(
             stored_public_key,
@@ -538,7 +540,7 @@ pub fn verify_with_stored_public_key_stateful(
             msg,
             ctx,
             sig,
-            <SrSh as StatefulHybridSignatureScheme>::verify_stateful,
+            verify_stateful_slice::<SrSh>,
         )),
         Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
             Err(AbiError::WrongEntryPointForSuite)
@@ -574,7 +576,7 @@ pub fn verify_with_stored_public_key_stateless(
             msg,
             ctx,
             sig,
-            <EdSh as StatefulHybridSignatureScheme>::verify_stateless,
+            verify_stateless_slice::<EdSh>,
         )),
         Suite::SrSh => Ok(verify_stored::<SrSh>(
             stored_public_key,
@@ -582,7 +584,7 @@ pub fn verify_with_stored_public_key_stateless(
             msg,
             ctx,
             sig,
-            <SrSh as StatefulHybridSignatureScheme>::verify_stateless,
+            verify_stateless_slice::<SrSh>,
         )),
         Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
             Err(AbiError::WrongEntryPointForSuite)
@@ -596,17 +598,20 @@ fn verify_stored<S: StatefulSuite>(
     msg: &[u8],
     ctx: &[u8],
     sig: &[u8],
-    verify: impl FnOnce(&PublicKey<S>, &[u8], &[u8], &Vec<u8>) -> bool,
+    verify: impl FnOnce(&PublicKey<S>, &[u8], &[u8], &[u8]) -> bool,
 ) -> bool
 where
     S::Pq: CommittedVerifyKey,
 {
+    if sig.len() > crate::sizes::stateful_signature_max_len::<S>() {
+        return false;
+    }
     let Ok(pk) =
         PublicKey::<S>::from_stored_commitment_and_bundle(stored_public_key, pq_verify_key)
     else {
         return false;
     };
-    verify(&pk, msg, ctx, &sig.to_vec())
+    verify(&pk, msg, ctx, sig)
 }
 
 /// Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
@@ -681,18 +686,24 @@ pub(crate) fn verify_stateful_pk<S: StatefulSuite>(
     ctx: &[u8],
     sig: &[u8],
 ) -> bool {
+    if sig.len() > crate::sizes::stateful_signature_max_len::<S>() {
+        return false;
+    }
     let Ok(pk) = PublicKey::<S>::from_bytes(pk) else {
         return false;
     };
-    <S as StatefulHybridSignatureScheme>::verify_stateful(&pk, msg, ctx, &sig.to_vec())
+    verify_stateful_slice::<S>(&pk, msg, ctx, sig)
 }
 
 /// The stateless-path counterpart of [`verify_stateful_pk`].
 fn verify_stateless_pk<S: StatefulSuite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
+    if sig.len() > crate::sizes::stateful_signature_max_len::<S>() {
+        return false;
+    }
     let Ok(pk) = PublicKey::<S>::from_bytes(pk) else {
         return false;
     };
-    <S as StatefulHybridSignatureScheme>::verify_stateless(&pk, msg, ctx, &sig.to_vec())
+    verify_stateless_slice::<S>(&pk, msg, ctx, sig)
 }
 
 fn write_exact(out: &mut [u8], src: &[u8]) -> Result<(), AbiError> {
@@ -1336,6 +1347,37 @@ mod tests {
             assert_eq!(
                 sign_stateless(suite, &[], &mut budget, b"m", b"", &mut short_sig),
                 Err(AbiError::OutputBufferTooSmall)
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_signatures_reject_without_copying() {
+        for suite in [Suite::EdSh, Suite::SrSh] {
+            let max_len = crate::signature_len(suite);
+            let oversized = vec![0u8; max_len + 1];
+            let pk = vec![0u8; crate::public_key_len(suite)];
+            let stored = vec![0u8; crate::stored_public_key_len(suite)];
+            let bundle = vec![0u8; pk.len() - 32];
+            assert_eq!(
+                verify_stateful(suite, &pk, b"m", b"", &oversized),
+                Ok(false)
+            );
+            assert_eq!(
+                verify_stateless(suite, &pk, b"m", b"", &oversized),
+                Ok(false)
+            );
+            assert_eq!(
+                verify_with_stored_public_key_stateful(
+                    suite, &stored, &bundle, b"m", b"", &oversized
+                ),
+                Ok(false)
+            );
+            assert_eq!(
+                verify_with_stored_public_key_stateless(
+                    suite, &stored, &bundle, b"m", b"", &oversized
+                ),
+                Ok(false)
             );
         }
     }

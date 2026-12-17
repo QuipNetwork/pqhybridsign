@@ -881,29 +881,7 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
         ctx: &[u8],
         sig: &Self::Signature,
     ) -> bool {
-        let Some(decoded) = decode_for_verify::<S>(pk, sig) else {
-            return false;
-        };
-        // Step 3 of `encoding_path`'s decode order, seen from the caller
-        // that has already committed to one path: a selector naming the
-        // other path is refused here, before `M'` is built or either
-        // component signature is checked, and the refusal does not depend
-        // on whether `signature` below would itself have verified. This is
-        // what keeps the
-        // stateless path out of reach of a caller who asked for the
-        // stateful one, as specification section 20.2 requires for ordinary
-        // application messages.
-        let PathBody::Stateful { signature, .. } = decoded.body else {
-            return false;
-        };
-        verify_components::<S>(
-            pk,
-            msg,
-            ctx,
-            &decoded,
-            signature,
-            <S::Pq as PqStatefulScheme>::verify_stateful,
-        )
+        verify_stateful_slice::<S>(pk, msg, ctx, sig.as_slice())
     }
 
     fn verify_stateless(
@@ -912,23 +890,75 @@ impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
         ctx: &[u8],
         sig: &Self::Signature,
     ) -> bool {
-        let Some(decoded) = decode_for_verify::<S>(pk, sig) else {
-            return false;
-        };
-        // The mirror image of the check in `verify_stateful`: a selector
-        // naming the stateful path is refused before `M'` is built.
-        let PathBody::Stateless { signature } = decoded.body else {
-            return false;
-        };
-        verify_components::<S>(
-            pk,
-            msg,
-            ctx,
-            &decoded,
-            signature,
-            <S::Pq as PqStatefulScheme>::verify_stateless,
-        )
+        verify_stateless_slice::<S>(pk, msg, ctx, sig.as_slice())
     }
+}
+
+/// Verify a borrowed stateful-path signature `sig` over `msg` under `ctx`
+/// against `pk`, without cloning `sig` into a `Vec`.
+///
+/// Mirrors [`StatefulHybridSignatureScheme::verify_stateful`] so byte-buffer
+/// bindings can reject malformed or oversized signatures with zero heap
+/// allocation.
+#[must_use]
+pub fn verify_stateful_slice<S: StatefulSuite>(
+    pk: &PublicKey<S>,
+    msg: &[u8],
+    ctx: &[u8],
+    sig: &[u8],
+) -> bool {
+    let Some(decoded) = decode_for_verify::<S>(pk, sig) else {
+        return false;
+    };
+    // Step 3 of `encoding_path`'s decode order, seen from the caller that has
+    // already committed to one path: a selector naming the other path is
+    // refused here, before `M'` is built or either component signature is
+    // checked, and the refusal does not depend on whether `signature` below
+    // would itself have verified. This is what keeps the stateless path out of
+    // reach of a caller who asked for the stateful one, as specification
+    // section 20.2 requires for ordinary application messages.
+    let PathBody::Stateful { signature, .. } = decoded.body else {
+        return false;
+    };
+    verify_components::<S>(
+        pk,
+        msg,
+        ctx,
+        &decoded,
+        signature,
+        <S::Pq as PqStatefulScheme>::verify_stateful,
+    )
+}
+
+/// Verify a borrowed stateless-path signature `sig` over `msg` under `ctx`
+/// against `pk`, without cloning `sig` into a `Vec`.
+///
+/// Mirrors [`StatefulHybridSignatureScheme::verify_stateless`] so byte-buffer
+/// bindings can reject malformed or oversized signatures with zero heap
+/// allocation.
+#[must_use]
+pub fn verify_stateless_slice<S: StatefulSuite>(
+    pk: &PublicKey<S>,
+    msg: &[u8],
+    ctx: &[u8],
+    sig: &[u8],
+) -> bool {
+    let Some(decoded) = decode_for_verify::<S>(pk, sig) else {
+        return false;
+    };
+    // The mirror image of the check in `verify_stateful_slice`: a selector
+    // naming the stateful path is refused before `M'` is built.
+    let PathBody::Stateless { signature } = decoded.body else {
+        return false;
+    };
+    verify_components::<S>(
+        pk,
+        msg,
+        ctx,
+        &decoded,
+        signature,
+        <S::Pq as PqStatefulScheme>::verify_stateless,
+    )
 }
 
 /// The structural checks shared by
