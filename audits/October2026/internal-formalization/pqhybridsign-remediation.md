@@ -1,6 +1,6 @@
 # Internal formalization audit remediation record (`pqhybridsign`)
 
-Branch `internal-formalization` fixes all 11 violations (`IF-01` through `IF-11`), all 12 Round 1 review findings (`R1-01` through `R1-12`), all 10 Round 2 review findings (`R2-01` through `R2-10`), and all 10 Round 3 review findings (`R3-01` through `R3-10`) with atomic commits, regression tests, a machine-checked Lean 4 formal specification, and CI-enforced differential conformance.
+Branch `internal-formalization` fixes all 11 violations (`IF-01` through `IF-11`), all 12 Round 1 review findings (`R1-01` through `R1-12`), all 10 Round 2 review findings (`R2-01` through `R2-10`), all 10 Round 3 review findings (`R3-01` through `R3-10`), and all 3 Round 4 review findings (`R4-01` through `R4-03`) with atomic commits, regression tests, a machine-checked Lean 4 formal specification, and CI-enforced differential conformance.
 
 ## Commit map
 
@@ -62,7 +62,16 @@ Branch `internal-formalization` fixes all 11 violations (`IF-01` through `IF-11`
 | R3-08 | `2f46776`, `d958c8a` | Added single-pass `StatefulKeyHandle::keygen_from_seed` and `STATEFUL_LEAF_CAPACITY_LIMIT` in `pqhybridsign-abi`, rejected Python `bool` in `PyJournal::next_leaf`, `Suite.from_code`, `keygen_stateful_from_seed`, `pq_seed`, and `ed25519_bip44_seed`, detached the GIL via `py.detach` in `keygen_stateful_from_seed` and `load_stateful_secret_key`, pre-checked `journal.bound_key()`, and added pytest cases | `cargo test --locked -p pqhybridsign-abi`, `maturin develop && pytest` |
 | R3-09 | `f1000e4` | Moved `check_no_aliasing` before the suite-family check in `pqhs_vrf_key_derive` (`crates/pqhybridsign-cffi/src/vrf.rs`) with regression tests. Updated the `cbindgen.toml` output-zeroing contract for pre-aliasing rejections and regenerated `include/pqhybridsign.h` | `header_up_to_date`, `cargo test --locked -p pqhybridsign-cffi`, `bash crates/pqhybridsign-cffi/tests/c/run.sh` |
 
-Round 3 documentation finding `R3-10` is synchronized directly in this remediation record, `formal-specification-report.md`, and `pqhybridsign-applicable.md`, with exact commit hashes for `R2-06`, `R2-10`, and `R3-01` through `R3-09`.
+Round 3 documentation finding `R3-10` is synchronized directly in commit `a0aeb08` across this remediation record, `formal-specification-report.md`, and `pqhybridsign-applicable.md`, with exact commit hashes for `R2-06`, `R2-10`, and `R3-01` through `R3-09`.
+
+### Round 4 review hardenings (`R4-01` through `R4-03`)
+
+| Finding | Commit | Summary | Verification |
+|---|---|---|---|
+| R4-01 | `22eaae8` | Updated `Stateful.lean::mPrimeRotation` to check `currentPk.length = verifyPkLen` and hash `currentPk` under `suiteLabel` (not `rotateLabel`) before calling `buildMPrime` with `rotateLabel`. Rejected all-zero `currentCommitment` before budget spend in `signRotation` and before acceptance in `verifyRotation`. Strengthened `IF-06` witnesses in `Audit/Requirements.lean`, added `M_PRIME_ROTATION` to `SpecCheck.lean`, and cross-checked `EdSh` and `SrSh` `m_prime_rotation` across all four SHRINCS profiles in `crates/pqhybridsign/tests/lean_conformance.rs` | `bash scripts/check-formal.sh`, `PQHS_REQUIRE_LEAN_CONFORMANCE=1 cargo test` |
+| R4-02 | `63585c8` | Updated `strip_lean_comments_and_strings` in `scripts/check-formal.sh` to recognize zero-hash Lean 4 raw strings (`r"..."`) with `?` and `!` in the preceding identifier-character guard, and changed `ENV_AUDIT_HEADER` and `ownModIdxs` to discover and audit every `*.lean` module under `formal/` (excluding `.lake/`) | `shellcheck scripts/check-formal.sh`, `bash scripts/check-formal.sh` |
+
+Round 4 documentation finding `R4-03` updates the workspace root `README.md` (`ED-SH` and `SR-SH` WebAssembly signing callbacks and path-separated verification APIs, removing the stale `verifyWithStoredPublicKey` reference) and synchronizes this remediation record and `formal-specification-report.md` with exact commit hashes for `R4-01` and `R4-02`.
 
 ## Zero-dependency supply chain policy
 
