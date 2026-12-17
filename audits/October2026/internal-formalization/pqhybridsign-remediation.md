@@ -1,6 +1,6 @@
 # Internal formalization audit remediation record (`pqhybridsign`)
 
-Branch `internal-formalization` fixes all 11 violations (`IF-01` through `IF-11`) and all 12 Round 1 review findings (`R1-01` through `R1-12`) with atomic commits, regression tests, a machine-checked Lean 4 formal specification, and CI-enforced differential conformance.
+Branch `internal-formalization` fixes all 11 violations (`IF-01` through `IF-11`), all 12 Round 1 review findings (`R1-01` through `R1-12`), and all 10 Round 2 review findings (`R2-01` through `R2-10`) with atomic commits, regression tests, a machine-checked Lean 4 formal specification, and CI-enforced differential conformance.
 
 ## Commit map
 
@@ -34,6 +34,21 @@ Branch `internal-formalization` fixes all 11 violations (`IF-01` through `IF-11`
 | R1-09 | `7b73470` | Aligned `ROTATION_ENCODE` / `ROTATION_DECODE` with Rust raw wire behavior, added `ROTATION_INSTALLABLE`, gated `QUIP_LEAF` with `checkHdLevels`, checked `UInt8` / `UInt32` bounds before `ofNat`, added `PATH_*`, `BIP39_SEED`, `SUBSTRATE_ED25519`, `CHAIN_CODES`, `NONCE_SEED`, `POLICY_TRACE`, `BUDGET_TRACE`, `DOMAIN_CONSTANT`, `SUITE_FROM_NAME`, and `ABI_ERROR_CODES` to `SpecCheck.lean`, fixed `SUITE_SIZES` to exact 5-field equality, and added `crates/pqhybridsign-abi/tests/lean_conformance.rs` | `pqhs-spec-check --self-test`, `pqhybridsign` and `pqhybridsign-abi` `lean_conformance` tests |
 | R1-03 | `ffb6d5a` | Added executable `scripts/check-formal.sh` with a `Makefile` `check-formal` target and a pinned Lean 4 `v4.37.0` `formal` job (SHA-256 verified) in `.gitlab-ci.yml` and `release:validate` | `shellcheck scripts/check-formal.sh`, `bash scripts/check-formal.sh` |
 
+### Round 2 review hardenings (`R2-01` through `R2-10`)
+
+| Finding | Commit | Summary | Verification |
+|---|---|---|---|
+| R2-01 | `c3d12a2` | Armed `guard_output` in `crates/pqhybridsign-cffi/src/ffi.rs` only after `check_no_aliasing` succeeds so pre-aliasing errors never zero an aliased buffer. Added `valid_out` aliasing checks across all 6 verify functions, included `PqhsStatefulKey`, `PqhsVrfKey`, `PqhsLeafJournal`, and `PqhsStatelessBudget` struct ranges in `check_no_aliasing` before dereference, and regenerated `include/pqhybridsign.h` | `cargo test --locked -p pqhybridsign-cffi`, `header_up_to_date`, `bash crates/pqhybridsign-cffi/tests/c/run.sh` |
+| R2-02 | `1432fd7` | Added `checkSeeds` and array validation to `keygenFromSeed`, `keygenStatefulFromSeed`, `keygenFromComponentSeeds`, `deriveHardJunction`, `deriveHardJunctionPath`, and `deriveVrfStatelessKey` in `crates/pqhybridsign-wasm/npm/src/api.ts`. Read each secret-key getter once and wiped the intermediate `Uint8Array` in `finally` | `cd crates/pqhybridsign-wasm/npm && npm run build && npm test` |
+| R2-03 | `5ee2332` | Replaced the unconstrained `isDeterministic` flag in `PqNonceStrategy.primitiveInternal` with `signWithInternalRnd`, fixed zero-nonce determinism proofs, added `deriveVerifyKey` and `verify*` correctness and soundness obligations to `StatefulPqSchemeTemplate`, and removed dead `StatelessSuiteSpec.minPqSigLen` | `lake build`, `#print axioms PQHybridSign.Audit.masterConformanceWitness` |
+| R2-04 | `4f4e866` | Exposed slice-based `verify_stateful_slice` and `verify_stateless_slice` in `crates/pqhybridsign/src/stateful_composite.rs` and removed `sig.to_vec()` allocations from `crates/pqhybridsign-abi/src/stateful_suites.rs` with an upfront max-length fast path | `oversized_signatures_reject_without_copying`, `cargo test --locked -p pqhybridsign-abi` |
+| R2-05 | `54cfe72` | Checked `sk_out` and `pk_out` lengths before `keygen::<S>` in `crates/pqhybridsign-abi/src/stateful_suites.rs` and zeroized `sk_out` on error | `keygen_stateful_preflights_pk_out_and_leaves_sk_out_clean`, `stateful_keygen_with_wrong_pk_out_leaves_sk_out_untouched` |
+| R2-06 | `d772fc8` | Enforced suite-family, preflight buffer-length, and null-before-UTF-8 error ordering across `pqhybridsign-abi`, `pqhybridsign-cffi`, `pqhybridsign-py`, and `pqhybridsign-wasm`. Refreshed `npm/types/source.stamp` | `cargo test --locked --workspace`, `types_up_to_date`, `npm test` |
+| R2-07 | `15c8fa6` | Modeled `normalizeMnemonic` and ASCII/NFC rejection in `Derive.lean` and `SpecCheck.lean`. Proved lockstep `grindAbort` counter advancement and `verifyShrincsBundle` commitment checks in `Stateful.lean`, with distinct `IF-08`, `IF-09`, and `IF-10` proof witnesses in `Zeroize.lean`, `Abi.lean`, and `Requirements.lean` | `lake build`, `pqhs-spec-check --self-test` |
+| R2-08 | `732e07f` | Verified `NONCE_SEED` end-to-end against compiled `Sr25519` and `Falcon512` sign and VRF routines and checked all `namedDomainConstants` plus suite/rotation labels against library constants. Added 1-byte, 2-byte, and 4-byte SCALE compact `CHAIN_CODES` and `SUBSTRATE_ED25519` vectors | `PQHS_REQUIRE_LEAN_CONFORMANCE=1 cargo test --locked -p pqhybridsign --features vrf --test lean_conformance` |
+| R2-09 | `7fd4dae` | Enabled `warningAsError = true` in `formal/lakefile.toml` and pinned Lean `v4.36.0` (published 2026-11-16, satisfying the 7-day cooldown) in `formal/lean-toolchain` and `.gitlab-ci.yml`. Hardened `scripts/check-formal.sh` with full `formal/**/*.lean` scanning, Lean character-literal skipping, toolchain version checks, and blocking of `sorryAx`, `admit`, `unsafe`, `implemented_by`, and `extern` | `shellcheck scripts/check-formal.sh`, `bash scripts/check-formal.sh` |
+| R2-10 | Current commit | Synchronized `audits/October2026/internal-formalization/*.md` with the Lean `v4.36.0` pin, `warningAsError = true`, hardened templates, end-to-end conformance tests, and Round 2 commit table | `vale --minAlertLevel=error audits/October2026/internal-formalization/` |
+
 ## Zero-dependency supply chain policy
 
 All remediations added zero new crates to `Cargo.toml` or `Cargo.lock`. `SecretSha256`, `SecretHmacSha256`, and `SecretHkdfSha256` reuse the existing `sha2::compress256` entry point already enabled under the `compress` feature. `SecretBlake2b256` is a self-contained RFC 7693 hasher cross-checked against `blake2::Blake2b<U32>` in tests.
@@ -44,6 +59,7 @@ Run these commands from the repository root to verify every formal proof, bindin
 
 ```bash
 bash scripts/check-formal.sh
+shellcheck scripts/check-formal.sh
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p pqhybridsign --all-targets --features vrf -- -D warnings
@@ -52,6 +68,7 @@ PQHS_REQUIRE_LEAN_CONFORMANCE=1 cargo test --locked -p pqhybridsign --features v
 cargo test --locked -p pqhybridsign-cffi --test header_up_to_date
 bash crates/pqhybridsign-cffi/tests/c/run.sh
 cargo test --locked -p pqhybridsign-wasm --test types_up_to_date
+(cd crates/pqhybridsign-wasm/npm && npm run build && npm test)
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 vale --minAlertLevel=error audits/October2026/internal-formalization/
 ```

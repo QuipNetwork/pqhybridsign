@@ -1,6 +1,6 @@
 # Internal formalization audit applicable findings (`pqhybridsign`)
 
-This document records the 11 specification violations (`IF-01` through `IF-11`) discovered by formalizing the `pqhybridsign` workspace in Lean 4 (`formal/`), including all Round 1 review hardenings.
+This document records the 11 specification violations (`IF-01` through `IF-11`) discovered by formalizing the `pqhybridsign` workspace in Lean 4 (`formal/`), including all Round 1 and Round 2 review hardenings.
 
 ## Scope
 
@@ -25,10 +25,10 @@ Baseline commit before remediation: `cbd6f8e` (unified October 2026 post-audit b
 | IF-05 | Medium | `pqhybridsign` | `ShrincsScheme::max_signatures_from_vk` did not check the `1..=4096` leaf capacity bound | `Component.lean` (`validateMaxSignaturesFromVk_in_range`) | Fixed (`105e563`) |
 | IF-06 | Medium | `pqhybridsign` | `rotation::sign_rotation` and `verify_rotation` accepted an all-zero `next_commitment` | `Stateful.lean` (`zero_next_commitment_rejected`) | Fixed (`ec4c5fa`) |
 | IF-07 | Medium | `pqhybridsign` | Unzeroized stateful `M'` buffers, classical sign after stateless budget charge, missing `precheck` in `verify_stateless_bound`, and missing action check in stateless SHRINCS signing | `Vrf.lean` (`verifyHybridVrf_enforces_precheck`), `Zeroize.lean` (`Z-12`) | Fixed (`273b035`) |
-| IF-08 | Medium | `pqhybridsign-py` | Reallocating `Vec<[u8; 32]>` growth buffers and stack element copies in `derive_hard_junction_path`, plus unzeroized stack `out` array in `vrf_make_bytes` | `Zeroize.lean` (`Z-14`) | Fixed (`7452446`, `681d133`) |
-| IF-09 | Medium | `pqhybridsign-wasm` | `derive_hard_junction`, `derive_hard_junction_path`, and `derive_vrf_stateless_key` took borrowed `&[u8]` without zeroizing linear-memory copies, and `vrf_make_bytes` used an unzeroized stack `out` array | `Zeroize.lean` (`Z-15`) | Fixed (`0cf8caa`, `681d133`) |
-| IF-10 | Medium | `pqhybridsign-cffi` | Unzeroized `chain_codes.to_vec()` copy and incomplete `ranges_overlap` aliasing guards across output-writing CFFI entry points | `Bindings/Abi.lean` (`rangesOverlap_symm`), `Zeroize.lean` (`Z-16`) | Fixed (`099fb07`, `7d94f7f`) |
-| IF-11 | Medium | `pqhybridsign-abi` | Short `sig_out` spent a one-time leaf or permanent FORS-C stateless budget unit, `sign_stateless_suite` imported `sk` before checking `sig_out`, and stateless keygen checked seed length before suite family | `Bindings/Abi.lean` (`abiStatefulSignPreflight_preserves_spend_on_grindAbort`) | Fixed (`bcccee2`, `f50e668`) |
+| IF-08 | Medium | `pqhybridsign-py` | Reallocating `Vec<[u8; 32]>` growth buffers and stack element copies in `derive_hard_junction_path`, plus unzeroized stack `out` array in `vrf_make_bytes` | `Zeroize.lean` (`preAllocatedSecretVec_zero_realloc_and_wipes`, `Z-14`) | Fixed (`7452446`, `681d133`, `d772fc8`) |
+| IF-09 | Medium | `pqhybridsign-wasm` | `derive_hard_junction`, `derive_hard_junction_path`, and `derive_vrf_stateless_key` took borrowed `&[u8]` without zeroizing linear-memory copies, `vrf_make_bytes` used an unzeroized stack `out` array, and the npm wrapper omitted `checkSeeds` on five seed entry points and left unwiped intermediate secret-key copies | `Zeroize.lean` (`withOwnedWasmSecret_wipes_linear_memory`, `Z-15`) | Fixed (`0cf8caa`, `681d133`, `1432fd7`, `d772fc8`) |
+| IF-10 | Medium | `pqhybridsign-cffi` | Unzeroized `chain_codes.to_vec()` copy, pre-overlap output clearing in `guard_output`, and incomplete aliasing guards across output-writing, verify, and handle/vtable CFFI entry points | `Bindings/Abi.lean` (`checkNoAliasing_null_precedes_overlap`, `checkNoAliasing_rejects_overlap`), `Zeroize.lean` (`Z-16`) | Fixed (`099fb07`, `7d94f7f`, `c3d12a2`, `d772fc8`) |
+| IF-11 | Medium | `pqhybridsign-abi` | Short `sig_out` spent a one-time leaf or permanent FORS-C stateless budget unit, `sign_stateless_suite` imported `sk` before checking `sig_out`, `keygen_stateful_from_seed` and `VrfStatelessKey::derive` ran keygen before checking output lengths, and stateful verification cloned untrusted `sig` slices with `sig.to_vec()` | `Bindings/Abi.lean` (`abiStatefulSignPreflight_preserves_spend_on_grindAbort`) | Fixed (`bcccee2`, `f50e668`, `4f4e866`, `54cfe72`, `d772fc8`) |
 
 ## Finding details
 
