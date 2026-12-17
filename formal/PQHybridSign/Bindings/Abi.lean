@@ -412,4 +412,103 @@ theorem rangesOverlap_empty_false (aBase bBase bLen : Nat) :
   unfold rangesOverlap
   simp
 
+/-- A raw C pointer/length pair passed to `cffi::check_no_aliasing`. -/
+structure CffiBufferRange where
+  ptr : Nat
+  len : Nat
+  isNull : Bool
+  deriving DecidableEq, Repr
+
+/-- Upper bound `isize::MAX` on 64-bit platforms (`2^63 - 1`). -/
+def cffiMaxSliceLen : Nat := (1 <<< 63) - 1
+
+private def anyNullNonEmpty (rs : List CffiBufferRange) : Bool :=
+  rs.any (fun r => r.len > 0 && r.isNull)
+
+private def anyOversized (rs : List CffiBufferRange) : Bool :=
+  rs.any (fun r => r.len > cffiMaxSliceLen)
+
+private def outputsOverlapAux : List CffiBufferRange → List CffiBufferRange → Bool
+  | [], _ => false
+  | o :: rest, inputs =>
+    rest.any (fun other => rangesOverlap o.ptr o.len other.ptr other.len) ||
+    inputs.any (fun inp => rangesOverlap o.ptr o.len inp.ptr inp.len) ||
+    outputsOverlapAux rest inputs
+
+/--
+Exact model of `crates/pqhybridsign-cffi/src/ffi.rs::check_no_aliasing` (`IF-10`):
+1. Null-with-nonzero-length across ALL inputs and outputs returns `nullPointer` first.
+2. Any length exceeding `isize::MAX` returns `badLength`.
+3. Any overlap between an output and another output or any input returns `aliasedBuffers`.
+-/
+def checkNoAliasing (inputs outputs : List CffiBufferRange) : Except CffiErrorCode Unit :=
+  if anyNullNonEmpty inputs || anyNullNonEmpty outputs then
+    .error .nullPointer
+  else if anyOversized inputs || anyOversized outputs then
+    .error (.abi .badLength)
+  else if outputsOverlapAux outputs inputs then
+    .error .aliasedBuffers
+  else
+    .ok ()
+
+/--
+**Theorem (IF-10 Null-First Precedence in `checkNoAliasing`)**:
+Whenever ANY input or output range is null with nonzero length, `checkNoAliasing`
+ALWAYS returns `.error .nullPointer` — never `.error .aliasedBuffers` or
+`.error .badLength` — even if two null pointers share address `0` or lengths
+exceed `isize::MAX`.
+-/
+theorem checkNoAliasing_null_precedes_overlap
+    (inputs outputs : List CffiBufferRange)
+    (hnull : (∃ r ∈ inputs, r.len > 0 ∧ r.isNull = true) ∨
+             (∃ r ∈ outputs, r.len > 0 ∧ r.isNull = true)) :
+    checkNoAliasing inputs outputs = .error .nullPointer := by
+  unfold checkNoAliasing
+  have hcond : (anyNullNonEmpty inputs || anyNullNonEmpty outputs) = true := by
+    rcases hnull with ⟨r, hmem, hpos, hisNull⟩ | ⟨r, hmem, hpos, hisNull⟩
+    · have h1 : anyNullNonEmpty inputs = true := by
+        unfold anyNullNonEmpty
+        exact List.any_eq_true.mpr ⟨r, hmem, by simp [hpos, hisNull]⟩
+      simp [h1]
+    · have h2 : anyNullNonEmpty outputs = true := by
+        unfold anyNullNonEmpty
+        exact List.any_eq_true.mpr ⟨r, hmem, by simp [hpos, hisNull]⟩
+      simp [h2]
+  simp [hcond]
+
+private theorem outputsOverlapAux_true_of_input_overlap
+    (inputs outputs : List CffiBufferRange) (o inp : CffiBufferRange)
+    (ho : o ∈ outputs) (hin : inp ∈ inputs)
+    (hov : rangesOverlap o.ptr o.len inp.ptr inp.len = true) :
+    outputsOverlapAux outputs inputs = true := by
+  induction outputs with
+  | nil => simp at ho
+  | cons hd tl ih =>
+    unfold outputsOverlapAux
+    rcases List.mem_cons.mp ho with rfl | htl
+    · have h1 : inputs.any (fun i => rangesOverlap o.ptr o.len i.ptr i.len) = true :=
+        List.any_eq_true.mpr ⟨inp, hin, hov⟩
+      simp [h1]
+    · have hrec := ih htl
+      simp [hrec]
+
+/--
+**Theorem (IF-10 Overlap Rejection in `checkNoAliasing`)**:
+When all inputs and outputs are non-null (or zero-length) and within `isize::MAX`,
+any overlapping `(output, input)` pair causes `checkNoAliasing` to return
+`.error .aliasedBuffers`.
+-/
+theorem checkNoAliasing_rejects_overlap
+    (inputs outputs : List CffiBufferRange) (o inp : CffiBufferRange)
+    (hNoNullIn : anyNullNonEmpty inputs = false)
+    (hNoNullOut : anyNullNonEmpty outputs = false)
+    (hNoOverIn : anyOversized inputs = false)
+    (hNoOverOut : anyOversized outputs = false)
+    (ho : o ∈ outputs) (hin : inp ∈ inputs)
+    (hov : rangesOverlap o.ptr o.len inp.ptr inp.len = true) :
+    checkNoAliasing inputs outputs = .error .aliasedBuffers := by
+  unfold checkNoAliasing
+  have h1 := outputsOverlapAux_true_of_input_overlap inputs outputs o inp ho hin hov
+  simp [hNoNullIn, hNoNullOut, hNoOverIn, hNoOverOut, h1]
+
 end PQHybridSign.Bindings

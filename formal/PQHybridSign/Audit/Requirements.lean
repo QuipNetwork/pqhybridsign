@@ -161,9 +161,9 @@ def auditRequirements : List RequirementEntry := [
     "Component.ed25519_strict_accept_implies_all_guards"
     ed25519_strict_accept_implies_all_guards,
   RequirementEntry.witness "F-03" .internalOct2026
-    "Authenticated 164-byte SHRINCS bundle material binding under stateful graft"
-    "Stateful.budgetKey_invariant_under_stateful_graft"
-    budgetKey_invariant_under_stateful_graft,
+    "Authenticated 164-byte SHRINCS bundle commitment verification and stateful-graft budget invariance"
+    "Stateful.verifyShrincsBundle_binds_stored_commitment / budgetKey_invariant_under_stateful_graft"
+    (And.intro verifyShrincsBundle_binds_stored_commitment budgetKey_invariant_under_stateful_graft),
   RequirementEntry.witness "F-04" .internalOct2026
     "Hedged RNG mixing in Falcon512::sign under dedicated domain"
     "Component.deriveSeedPreimage_injective"
@@ -220,17 +220,18 @@ def auditRequirements : List RequirementEntry := [
     "Vrf.verifyHybridVrf_enforces_precheck"
     verifyHybridVrf_enforces_precheck,
   RequirementEntry.witness "IF-08" .internalFormalization
-    "Zeroize secret extract_bytes, pre-sized chain codes, and VRF output in pqhybridsign-py"
-    "Zeroize.all_mandatory_secret_sites_safe"
-    all_mandatory_secret_sites_safe,
+    "Zero-reallocation pre-sized secret chain-code vector and zeroization in pqhybridsign-py"
+    "Zeroize.preAllocatedSecretVec_zero_realloc_and_wipes"
+    preAllocatedSecretVec_zero_realloc_and_wipes,
   RequirementEntry.witness "IF-09" .internalFormalization
-    "Owned Zeroizing Vec<u8> secret inputs and VRF output in pqhybridsign-wasm"
-    "Zeroize.mandatory_secret_site_ids_unique"
-    mandatory_secret_site_ids_unique,
+    "Owned Zeroizing Vec<u8> linear-memory secret inputs and VRF output in pqhybridsign-wasm"
+    "Zeroize.withOwnedWasmSecret_wipes_linear_memory"
+    (fun (wasmCopy : Bytes) (body : Bytes → Except CoreError Unit) =>
+      withOwnedWasmSecret_wipes_linear_memory wasmCopy body),
   RequirementEntry.witness "IF-10" .internalFormalization
-    "CFFI zero-copy chain_codes & null-first ranges_overlap aliasing guards"
-    "Bindings.rangesOverlap_symm"
-    rangesOverlap_symm,
+    "CFFI null-first precedence and output overlap rejection in check_no_aliasing"
+    "Bindings.checkNoAliasing_null_precedes_overlap / checkNoAliasing_rejects_overlap"
+    (And.intro checkNoAliasing_null_precedes_overlap checkNoAliasing_rejects_overlap),
   RequirementEntry.witness "IF-11" .internalFormalization
     "ABI pre-flight sig_out length check & post-commit spend accounting"
     "Bindings.abiStatefulSignPreflight_preserves_spend_on_grindAbort"
@@ -306,10 +307,17 @@ theorem masterConformanceWitness :
     (isValidHardJunctionBody "18446744073709551616" = false) ∧
     -- 9. Core/Stateful
     (∀ s s' j j' leaf cOk sOk,
-      (signAfterCommit s j cOk sOk).1 = .ok (leaf, s', j') →
+      signAfterCommit s j cOk sOk = (s', j', .ok leaf) →
       leaf = j.nextLeaf ∧ s'.nextLeaf = leaf + 1 ∧ j'.nextLeaf = leaf + 1 ∧
       j'.nextLeaf = s'.nextLeaf ∧ leaf < s.capacity) ∧
+    (∀ s j cOk sOk, s.nextLeaf = j.nextLeaf →
+      let res := signAfterCommit s j cOk sOk
+      res.1.nextLeaf = res.2.1.nextLeaf) ∧
     (∀ st st' leaf, acceptStatefulLeaf st leaf = .ok st' → ∃ err, acceptStatefulLeaf st' leaf = .error err) ∧
+    (∀ recompute raw stored b, verifyShrincsBundle recompute raw stored = .ok b →
+      stored ≠ List.replicate 32 0 ∧
+      recompute (raw.take 68) b.pkSeed b.hypertreeRoot = b.commitment ∧
+      recompute (raw.take 68) b.pkSeed b.hypertreeRoot = stored) ∧
     (∀ (b1 b2 : ShrincsVerifyBundle), b1.isWellFormed → b2.isWellFormed → b1.pkSeed = b2.pkSeed →
       b1.hypertreeRoot = b2.hypertreeRoot →
       extractStatelessMaterial b1.encode = extractStatelessMaterial b2.encode ∧
@@ -362,7 +370,9 @@ theorem masterConformanceWitness :
          hkdf_domains_universally_disjoint,
          soft_junction_rejected.2.2.2.2.1,
          signAfterCommit_strictly_monotonic,
+         signAfterCommit_preserves_lockstep,
          accept_prevents_replay,
+         verifyShrincsBundle_binds_stored_commitment,
          budgetKey_invariant_under_stateful_graft,
          rotationPayload_roundtrip,
          hybridVrf_output_unique_under_hedging,

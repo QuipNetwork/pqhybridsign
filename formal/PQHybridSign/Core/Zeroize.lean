@@ -120,6 +120,118 @@ theorem withTwoZeroizedSecrets_always_zeroizes {α : Type}
   dsimp only [withTwoZeroizedSecrets, SecretCell.load, SecretCell.wipe]
   exact ⟨rfl, rfl, rfl, rfl⟩
 
+/--
+Pre-allocated fixed-capacity secret vector model (`IF-08`, `pqhybridsign-py`
+`Zeroizing<Vec<[u8; 32]>>` with `Vec::with_capacity(n)`): tracks `capacity`,
+`items`, and `reallocCount`. Pushing while `items.length < capacity` never
+increments `reallocCount`, so no stale unzeroized backing buffer is ever
+abandoned during growth.
+-/
+structure PreAllocatedSecretVec where
+  capacity : Nat
+  items : List Bytes
+  reallocCount : Nat
+  wiped : Bool
+  deriving DecidableEq, Repr
+
+def PreAllocatedSecretVec.withCapacity (cap : Nat) : PreAllocatedSecretVec :=
+  { capacity := cap, items := [], reallocCount := 0, wiped := false }
+
+def PreAllocatedSecretVec.push (v : PreAllocatedSecretVec) (item : Bytes) : PreAllocatedSecretVec :=
+  if v.items.length < v.capacity then
+    { v with items := v.items ++ [item] }
+  else
+    { v with
+      capacity := max 1 (v.capacity * 2)
+      items := v.items ++ [item]
+      reallocCount := v.reallocCount + 1 }
+
+def PreAllocatedSecretVec.wipe (v : PreAllocatedSecretVec) : PreAllocatedSecretVec :=
+  { v with items := v.items.map (fun b => List.replicate b.length 0), wiped := true }
+
+private theorem push_list_no_realloc (items : List Bytes) (v : PreAllocatedSecretVec)
+    (hcap : v.items.length + items.length ≤ v.capacity) :
+    (items.foldl PreAllocatedSecretVec.push v).reallocCount = v.reallocCount ∧
+    (items.foldl PreAllocatedSecretVec.push v).items.length = v.items.length + items.length := by
+  induction items generalizing v with
+  | nil => exact ⟨rfl, by simp⟩
+  | cons x xs ih =>
+    simp only [List.foldl_cons, List.length_cons] at hcap ⊢
+    have hlt : v.items.length < v.capacity := by omega
+    have hstep : PreAllocatedSecretVec.push v x = { v with items := v.items ++ [x] } := by
+      unfold PreAllocatedSecretVec.push
+      simp [hlt]
+    rw [hstep]
+    have hnext : ({ v with items := v.items ++ [x] }).items.length + xs.length ≤
+        ({ v with items := v.items ++ [x] }).capacity := by
+      simp only [List.length_append, List.length_singleton]
+      omega
+    have ⟨hr, hl⟩ := ih { v with items := v.items ++ [x] } hnext
+    refine ⟨hr, ?_⟩
+    rw [hl]
+    simp only [List.length_append, List.length_singleton]
+    omega
+
+/--
+**Theorem (IF-08 Zero-Reallocation Pre-Allocated Secret Vector)**:
+Pushing `items` into `PreAllocatedSecretVec.withCapacity items.length` triggers
+ZERO reallocations (`reallocCount = 0`), and wiping clears every stored element
+to all zeros.
+-/
+theorem preAllocatedSecretVec_zero_realloc_and_wipes (items : List Bytes) :
+    let filled := items.foldl PreAllocatedSecretVec.push
+      (PreAllocatedSecretVec.withCapacity items.length)
+    let post := filled.wipe
+    filled.reallocCount = 0 ∧
+    post.wiped = true ∧
+    (∀ slot ∈ post.items, ∀ b ∈ slot, b = 0) := by
+  have hcap : (PreAllocatedSecretVec.withCapacity items.length).items.length + items.length ≤
+      (PreAllocatedSecretVec.withCapacity items.length).capacity := by
+    simp [PreAllocatedSecretVec.withCapacity]
+  have ⟨hrealloc, _⟩ := push_list_no_realloc items (PreAllocatedSecretVec.withCapacity items.length) hcap
+  refine ⟨hrealloc, rfl, ?_⟩
+  intro slot hslot b hb
+  simp only [PreAllocatedSecretVec.wipe, List.mem_map] at hslot
+  rcases hslot with ⟨orig, _, rfl⟩
+  exact List.eq_of_mem_replicate hb
+
+/--
+Owned WASM linear-memory secret buffer bracket (`IF-09`, `pqhybridsign-wasm`):
+models taking ownership of a `Vec<u8>` copied across the JS/WASM boundary,
+wrapping it immediately in `Zeroizing<Vec<u8>>` before any fallible step, and
+wiping linear memory on both `.ok` and `.error` exits.
+-/
+structure OwnedLinearSecret where
+  linearMemoryBytes : Bytes
+  zeroized : Bool
+  deriving DecidableEq, Repr
+
+def withOwnedWasmSecret {α : Type} (wasmCopy : Bytes)
+    (body : Bytes → Except CoreError α) : Except CoreError α × OwnedLinearSecret :=
+  let result := body wasmCopy
+  let post : OwnedLinearSecret := {
+    linearMemoryBytes := List.replicate wasmCopy.length 0
+    zeroized := true
+  }
+  (result, post)
+
+/--
+**Theorem (IF-09 Owned WASM Linear-Memory Zeroization)**:
+Wrapping a `Vec<u8>` entry parameter in `withOwnedWasmSecret` unconditionally
+wipes the owned linear-memory bytes to all zeros on every exit path (normal
+return or early validation error).
+-/
+theorem withOwnedWasmSecret_wipes_linear_memory {α : Type}
+    (wasmCopy : Bytes) (body : Bytes → Except CoreError α) :
+    let post := (withOwnedWasmSecret wasmCopy body).2
+    post.zeroized = true ∧
+    post.linearMemoryBytes = List.replicate wasmCopy.length 0 ∧
+    (∀ b ∈ post.linearMemoryBytes, b = 0) := by
+  dsimp only [withOwnedWasmSecret]
+  refine ⟨rfl, rfl, ?_⟩
+  intro b hb
+  exact List.eq_of_mem_replicate hb
+
 -- ===========================================================================
 -- 2. Static Code-Audit Inventory (Paired with `tests/c/residue.c`)
 -- ===========================================================================

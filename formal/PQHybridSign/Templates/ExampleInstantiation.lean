@@ -519,12 +519,12 @@ private def exDeriveVerifyKey (sk : Bytes) : Option Bytes :=
 private def exSignStateful (sk : Bytes) (s : SignerState) (j : JournalState)
     (commitOk signOk : Bool) (_msg : Bytes) :
     Except StatefulSignError (Nat × SignerState × JournalState × Bytes) × JournalState :=
-  let (res, j') := signAfterCommit s j commitOk signOk
+  let (s', j', res) := signAfterCommit s j commitOk signOk
   match res with
   | .error e => (.error e, j')
-  | .ok (leaf, s', jOut) =>
+  | .ok leaf =>
     if sk.length != 264 then (.error .signingFailed, j')
-    else (.ok (leaf, s', jOut, sk.take 32 ++ List.replicate 160 1), j')
+    else (.ok (leaf, s', j', sk.take 32 ++ List.replicate 160 1), j')
 
 private def exVerifyStateful (vk _msg sig : Bytes) : Choice :=
   if vk.length == 164 &&
@@ -641,32 +641,35 @@ def exampleStatefulPqTemplate : StatefulPqSchemeTemplate := {
     unfold exSignStateful
     have hnc := signAfterCommit_no_commit_no_sig s j signOk
     cases h : signAfterCommit s j false signOk with
-    | mk r j' =>
-      cases r with
-      | error e =>
-        have hj := (hnc (0, s, j')).2
-        rw [h] at hj
-        exact ⟨by simp, hj⟩
-      | ok val =>
-        have hne := (hnc val).1
-        rw [h] at hne
-        exact absurd rfl hne
+    | mk s' rest =>
+      cases rest with
+      | mk j' r =>
+        cases r with
+        | error e =>
+          have hj := (hnc 0).2.2
+          rw [h] at hj
+          exact ⟨by simp, hj⟩
+        | ok leaf =>
+          have hne := (hnc leaf).1
+          rw [h] at hne
+          exact absurd rfl hne
   signStateful_strictly_monotonic := by
     intro sk s s' j j' leaf commitOk signOk msg sig hok
     unfold exSignStateful at hok
     cases h : signAfterCommit s j commitOk signOk with
-    | mk r jPost =>
-      rw [h] at hok
-      cases r with
-      | error e => simp at hok
-      | ok val =>
-        rcases val with ⟨l0, s0, j0⟩
-        simp only at hok
-        split at hok; · simp at hok
-        simp only [Except.ok.injEq, Prod.mk.injEq] at hok
-        rcases hok with ⟨rfl, rfl, rfl, _⟩
-        have hm := signAfterCommit_strictly_monotonic s s0 j j0 l0 commitOk signOk (by rw [h])
-        exact ⟨hm.1, hm.2.1, hm.2.2.1, hm.2.2.2.2⟩
+    | mk s0 rest =>
+      cases rest with
+      | mk j0 r =>
+        rw [h] at hok
+        cases r with
+        | error e => simp at hok
+        | ok l0 =>
+          simp only at hok
+          split at hok; · simp at hok
+          simp only [Except.ok.injEq, Prod.mk.injEq] at hok
+          rcases hok with ⟨rfl, rfl, rfl, _⟩
+          have hm := signAfterCommit_strictly_monotonic s s0 j j0 l0 commitOk signOk h
+          exact ⟨hm.1, hm.2.1, hm.2.2.1, hm.2.2.2.2⟩
   signStateful_verify_correct := by
     intro sk vk s s' j j' leaf commitOk signOk msg sig hvk hok
     unfold exDeriveVerifyKey at hvk
@@ -677,28 +680,29 @@ def exampleStatefulPqTemplate : StatefulPqSchemeTemplate := {
       subst hvk
       unfold exSignStateful at hok
       cases h : signAfterCommit s j commitOk signOk with
-      | mk r jPost =>
-        rw [h] at hok
-        cases r with
-        | error e => simp at hok
-        | ok val =>
-          rcases val with ⟨l0, s0, j0⟩
-          simp only [hskLen, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte,
-            Except.ok.injEq, Prod.mk.injEq] at hok
-          rcases hok with ⟨_, _, _, rfl⟩
-          unfold exVerifyStateful Choice.toBool
-          have hvkLen : (sk.take 164).length = 164 := by rw [List.length_take, hskLen]; decide
-          have h32 : (sk.take 32).length = 32 := by rw [List.length_take, hskLen]; decide
-          have hsigLen : (sk.take 32 ++ List.replicate 160 (1 : UInt8)).length = 192 := by
-            simp only [List.length_append, List.length_replicate, h32]
-          have htakeSig : (sk.take 32 ++ List.replicate 160 (1 : UInt8)).take 32 = sk.take 32 :=
-            List.take_left' h32
-          have htakeVk : (sk.take 164).take 32 = sk.take 32 := by
-            rw [List.take_take]; rfl
-          have hprof : exStatefulPathProfile.fixedStatefulLen ≤ 192 ∧
-              192 ≤ exStatefulPathProfile.statefulLen 1024 := by decide
-          simp only [hvkLen, hsigLen, htakeSig, htakeVk, beq_self_eq_true, hprof.1, hprof.2,
-            decide_true, Bool.and_self, ↓reduceIte, Choice.mkTrue]
+      | mk s0 rest =>
+        cases rest with
+        | mk j0 r =>
+          rw [h] at hok
+          cases r with
+          | error e => simp at hok
+          | ok l0 =>
+            simp only [hskLen, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte,
+              Except.ok.injEq, Prod.mk.injEq] at hok
+            rcases hok with ⟨_, _, _, rfl⟩
+            unfold exVerifyStateful Choice.toBool
+            have hvkLen : (sk.take 164).length = 164 := by rw [List.length_take, hskLen]; decide
+            have h32 : (sk.take 32).length = 32 := by rw [List.length_take, hskLen]; decide
+            have hsigLen : (sk.take 32 ++ List.replicate 160 (1 : UInt8)).length = 192 := by
+              simp only [List.length_append, List.length_replicate, h32]
+            have htakeSig : (sk.take 32 ++ List.replicate 160 (1 : UInt8)).take 32 = sk.take 32 :=
+              List.take_left' h32
+            have htakeVk : (sk.take 164).take 32 = sk.take 32 := by
+              rw [List.take_take]; rfl
+            have hprof : exStatefulPathProfile.fixedStatefulLen ≤ 192 ∧
+                192 ≤ exStatefulPathProfile.statefulLen 1024 := by decide
+            simp only [hvkLen, hsigLen, htakeSig, htakeVk, beq_self_eq_true, hprof.1, hprof.2,
+              decide_true, Bool.and_self, ↓reduceIte, Choice.mkTrue]
     · contradiction
   verifyStateful_rejects_bad_vk_len := by
     intro vk msg sig hne

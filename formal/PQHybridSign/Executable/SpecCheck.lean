@@ -201,6 +201,10 @@ private def runBudgetTrace (cap : Nat) (opsCsv : String) : String :=
   go 0 ops []
 
 private def substrateEd25519Derive (entropy password : Bytes) (path : String) : Except CoreError Bytes := do
+  -- Explicit ASCII/NFC precondition: reject non-ASCII password bytes rather
+  -- than silently succeeding on decomposed UTF-8 that Rust rejects.
+  if password.any (fun b => b.toNat ≥ 128) then
+    throw .invalidMnemonic
   let codes ← deriveChainCodes path
   let fullSeed := pbkdf2HmacSha512 entropy (bip39MnemonicSaltPrefix ++ password) 2048 64
   let seed0 := fullSeed.take 32
@@ -257,10 +261,13 @@ private def handleCommand (line : String) : String :=
   | ["BIP39_SEED", mnemH, passH] =>
     match parseHex mnemH, parseHex passH with
     | some mnemBytes, some passBytes =>
-      match String.fromUTF8? (ByteArray.mk mnemBytes.toArray),
-            String.fromUTF8? (ByteArray.mk passBytes.toArray) with
-      | some mnem, some pass => "OK " ++ toHex (bip39RootSeed mnem pass)
-      | _, _ => "ERR bad-utf8"
+      if passBytes.any (fun b => b.toNat ≥ 128) then
+        "ERR non-ascii-passphrase"
+      else
+        match String.fromUTF8? (ByteArray.mk mnemBytes.toArray),
+              String.fromUTF8? (ByteArray.mk passBytes.toArray) with
+        | some mnem, some pass => "OK " ++ toHex (bip39RootSeed mnem pass)
+        | _, _ => "ERR bad-utf8"
     | _, _ => "ERR bad-hex"
   | ["CHAIN_CODES", pathH] =>
     match parseHex pathH with

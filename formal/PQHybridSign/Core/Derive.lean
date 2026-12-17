@@ -105,8 +105,40 @@ def pqSeed (rootSeed : Bytes) (suite : SuiteId) (account index : UInt32) :
 -- 3. BIP-39 Root Seed & Substrate Hard-Only Derivation Path (`mnemonic.rs`)
 -- ===========================================================================
 
-def bip39RootSeed (normalizedMnemonic passphrase : String) : Bytes :=
-  pbkdf2HmacSha512 normalizedMnemonic.toUTF8.toList
+private def isAsciiSpace (c : Char) : Bool :=
+  c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+private def splitAsciiWordsAux : List Char → List Char → List String → List String
+  | [], [], acc => acc.reverse
+  | [], cur, acc => (String.ofList cur.reverse :: acc).reverse
+  | c :: rest, cur, acc =>
+    if isAsciiSpace c then
+      match cur with
+      | [] => splitAsciiWordsAux rest [] acc
+      | _ => splitAsciiWordsAux rest [] (String.ofList cur.reverse :: acc)
+    else
+      splitAsciiWordsAux rest (c :: cur) acc
+
+/--
+Normalize a BIP-39 mnemonic by trimming leading/trailing ASCII whitespace and
+collapsing internal ASCII whitespace runs to a single space (`' '`), matching
+`mnemonic.rs::normalize_mnemonic` (`IF-03`).
+-/
+def normalizeMnemonic (mnemonic : String) : String :=
+  String.intercalate " " (splitAsciiWordsAux mnemonic.toList [] [])
+
+/--
+Explicit Unicode NFC/NFKD precondition guard: every ASCII string is already
+canonically normalized under both NFC and NFKD, whereas non-ASCII inputs (such
+as decomposed `"e\u{0301}"`) are rejected by the pure-Lean oracle rather than
+silently diverging from Rust's `unicode-normalization::is_nfc` / NFKD checks.
+-/
+def isAsciiOnly (s : String) : Bool :=
+  s.toList.all (fun c => c.toNat < 128)
+
+def bip39RootSeed (mnemonic passphrase : String) : Bytes :=
+  let normalized := normalizeMnemonic mnemonic
+  pbkdf2HmacSha512 normalized.toUTF8.toList
     (bip39MnemonicSaltPrefix ++ passphrase.toUTF8.toList) 2048 64
 
 def u64MaxNat : Nat := 18446744073709551615
@@ -188,9 +220,15 @@ def junctionChainCode (body : String) : Except CoreError Bytes :=
       else
         .ok (encoded ++ List.replicate (32 - encoded.length) 0)
 
-/-- Parse a full Substrate hard-only derivation path into 32-byte chain codes. -/
+/--
+Parse a full Substrate hard-only derivation path into 32-byte chain codes.
+Enforces `isAsciiOnly path` as an explicit NFC precondition so decomposed
+non-NFC UTF-8 strings (e.g., `"//e\u{0301}"`) never silently return `.ok`.
+-/
 def deriveChainCodes (path : String) : Except CoreError (List Bytes) :=
-  if path.isEmpty then
+  if !isAsciiOnly path then
+    .error .invalidDerivationPath
+  else if path.isEmpty then
     .ok []
   else if !path.startsWith "//" then
     .error .invalidDerivationPath
@@ -303,5 +341,13 @@ theorem soft_junction_rejected :
     isValidHardJunctionBody "18446744073709551616" = false ∧
     isValidHardJunctionBody "18446744073709551615" = true := by
   decide +kernel
+
+theorem normalizeMnemonic_collapses_whitespace :
+    normalizeMnemonic "  abandon\t\nabandon   about \r\n" = "abandon abandon about" := by
+  decide +kernel
+
+theorem deriveChainCodes_rejects_non_nfc :
+    deriveChainCodes ("//e" ++ String.ofList [Char.ofNat 0x0301]) = .error .invalidDerivationPath := by
+  rfl
 
 end PQHybridSign.Derive

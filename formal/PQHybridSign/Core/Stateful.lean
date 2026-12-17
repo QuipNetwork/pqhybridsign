@@ -129,42 +129,46 @@ One step of `sign_after_commit`:
 2. Check counter lockstep (`j.nextLeaf = s.nextLeaf`)
 3. Check capacity (`s.nextLeaf < s.capacity`)
 4. Commit `leaf = s.nextLeaf` durably to journal BEFORE signing
-5. Run component signing; even if signing fails, the leaf remains durably consumed.
+5. Run component signing; even on post-commit `grindAbort` (`commitOk = true ∧ signOk = false`),
+   BOTH the signer state `s'` and durable journal `j'` advance in lockstep to `leaf + 1`,
+   while all pre-commit errors leave `(s, j)` completely unchanged.
 -/
 def signAfterCommit (s : SignerState) (j : JournalState)
     (commitOk : Bool) (signOk : Bool) :
-    Except StatefulSignError (Nat × SignerState × JournalState) × JournalState :=
+    SignerState × JournalState × Except StatefulSignError Nat :=
   match requireBoundKey j s.keyId with
-  | .error e => (.error e, j)
+  | .error e => (s, j, .error e)
   | .ok () =>
     if j.nextLeaf ≠ s.nextLeaf then
-      (.error .countersDiverged, j)
+      (s, j, .error .countersDiverged)
     else if s.nextLeaf ≥ s.capacity then
-      (.error .leavesExhausted, j)
+      (s, j, .error .leavesExhausted)
     else if !commitOk then
-      (.error .journalFailed, j)
+      (s, j, .error .journalFailed)
     else
       let leaf := s.nextLeaf
+      let s' : SignerState := { s with nextLeaf := leaf + 1 }
       let j' : JournalState := {
         j with
         nextLeaf := leaf + 1
         committedLeaves := leaf :: j.committedLeaves
       }
       if !signOk then
-        (.error .signingFailed, j')
+        (s', j', .error .grindAbort)
       else
-        let s' : SignerState := { s with nextLeaf := leaf + 1 }
-        (.ok (leaf, s', j'), j')
+        (s', j', .ok leaf)
 
 /--
 **Theorem (No-Commit-No-Signature)**:
 If `commitOk = false`, `signAfterCommit` NEVER releases a signature and leaves
-the durable journal untouched.
+both signer state and durable journal untouched.
 -/
 theorem signAfterCommit_no_commit_no_sig (s : SignerState) (j : JournalState) (signOk : Bool) :
-    ∀ res, (signAfterCommit s j false signOk).1 ≠ .ok res ∧
-           (signAfterCommit s j false signOk).2 = j := by
-  intro res
+    ∀ leaf,
+      (signAfterCommit s j false signOk).2.2 ≠ .ok leaf ∧
+      (signAfterCommit s j false signOk).1 = s ∧
+      (signAfterCommit s j false signOk).2.1 = j := by
+  intro leaf
   unfold signAfterCommit
   cases h : requireBoundKey j s.keyId with
   | error e => simp
@@ -174,18 +178,45 @@ theorem signAfterCommit_no_commit_no_sig (s : SignerState) (j : JournalState) (s
     split <;> simp
 
 /--
-**Theorem (Commit-Before-Sign / No Leaf Reuse After Sign Failure)**:
-Whenever `signAfterCommit` reaches component signing and fails (`signOk = false`),
-the journal has ALREADY durably advanced `nextLeaf` to `leaf + 1` and recorded `leaf`.
+**Theorem (Lockstep Counter Preservation Across ALL Outcomes Including `grindAbort`)**:
+Whenever signer and journal start in lockstep (`s.nextLeaf = j.nextLeaf`), EVERY
+outcome of `signAfterCommit` — pre-commit rejection, post-commit `grindAbort`,
+or success — preserves `s'.nextLeaf = j'.nextLeaf`.
+-/
+theorem signAfterCommit_preserves_lockstep
+    (s : SignerState) (j : JournalState) (commitOk signOk : Bool)
+    (hsync : s.nextLeaf = j.nextLeaf) :
+    let res := signAfterCommit s j commitOk signOk
+    res.1.nextLeaf = res.2.1.nextLeaf := by
+  unfold signAfterCommit
+  cases h : requireBoundKey j s.keyId with
+  | error e => exact hsync
+  | ok u =>
+    simp only
+    split
+    · exact hsync
+    · split
+      · exact hsync
+      · split
+        · exact hsync
+        · split <;> rfl
+
+/--
+**Theorem (Commit-Before-Sign / Lockstep Leaf Consumption on `grindAbort`)**:
+Whenever `signAfterCommit` reaches component signing and hits `grindAbort`
+(`commitOk = true ∧ signOk = false`), BOTH signer `s'` and journal `j'` have
+already advanced `nextLeaf` to `leaf + 1` in lockstep and recorded `leaf`.
 -/
 theorem signAfterCommit_consumes_leaf_on_sign_failure
     (s : SignerState) (j : JournalState)
     (hbound : j.boundKey = some s.keyId)
     (hsync : j.nextLeaf = s.nextLeaf)
     (hcap : s.nextLeaf < s.capacity) :
-    (signAfterCommit s j true false).1 = .error .signingFailed ∧
-    (signAfterCommit s j true false).2.nextLeaf = s.nextLeaf + 1 ∧
-    s.nextLeaf ∈ (signAfterCommit s j true false).2.committedLeaves := by
+    let res := signAfterCommit s j true false
+    res.2.2 = .error .grindAbort ∧
+    res.1.nextLeaf = s.nextLeaf + 1 ∧
+    res.2.1.nextLeaf = s.nextLeaf + 1 ∧
+    s.nextLeaf ∈ res.2.1.committedLeaves := by
   unfold signAfterCommit requireBoundKey
   have hnotge : ¬(s.nextLeaf ≥ s.capacity) := by omega
   simp [hbound, hsync, hnotge]
@@ -197,7 +228,7 @@ signer and journal to `leaf + 1`, and preserves counter lockstep.
 -/
 theorem signAfterCommit_strictly_monotonic
     (s s' : SignerState) (j j' : JournalState) (leaf : Nat) (commitOk signOk : Bool)
-    (hok : (signAfterCommit s j commitOk signOk).1 = .ok (leaf, s', j')) :
+    (hok : signAfterCommit s j commitOk signOk = (s', j', .ok leaf)) :
     leaf = j.nextLeaf ∧
     s'.nextLeaf = leaf + 1 ∧
     j'.nextLeaf = leaf + 1 ∧
@@ -208,13 +239,13 @@ theorem signAfterCommit_strictly_monotonic
   | error e => simp [hb] at hok
   | ok u =>
     simp only [hb] at hok
-    split at hok; · contradiction
-    split at hok; · contradiction
-    split at hok; · contradiction
-    split at hok; · contradiction
+    split at hok; · simp at hok
+    split at hok; · simp at hok
+    split at hok; · simp at hok
+    split at hok; · simp at hok
     rename_i hsync hcap _ _
     have hsync' : j.nextLeaf = s.nextLeaf := Classical.not_not.mp hsync
-    simp only [Except.ok.injEq, Prod.mk.injEq] at hok
+    simp only [Prod.mk.injEq, Except.ok.injEq] at hok
     rcases hok with ⟨rfl, rfl, rfl⟩
     refine ⟨hsync'.symm, rfl, rfl, rfl, by omega⟩
 
@@ -497,6 +528,106 @@ theorem budgetKey_invariant_under_stateful_graft
   refine ⟨hmat, ?_⟩
   unfold budgetKeyFromBundle
   rw [hmat]
+
+/-- Errors returned by `verifyShrincsBundle`, matching `shrincs/bundle.rs::BundleError`. -/
+inductive BundleError where
+  | invalidLength
+  | zeroCommitment
+  | commitmentMismatch
+  deriving DecidableEq, Repr
+
+/--
+Authenticated 164-byte SHRINCS verify-key bundle verification matching
+`shrincs/bundle.rs::verify_bundle` (`F-03`):
+1. Rejects wrong lengths (`raw.length ≠ 164 ∨ storedCommitment.length ≠ 32`).
+2. Rejects an all-zero stored commitment (`storedCommitment == [0; 32]`).
+3. Recomputes the commitment from `(statefulPk, pkSeed, hypertreeRoot)` and
+   requires BOTH `recomputed == carriedCommitment` AND `recomputed == storedCommitment`,
+   never trusting an unauthenticated `carriedCommitment`.
+-/
+def verifyShrincsBundle
+    (recompute : Bytes → Bytes → Bytes → Bytes)
+    (raw storedCommitment : Bytes) : Except BundleError ShrincsVerifyBundle :=
+  if raw.length ≠ 164 ∨ storedCommitment.length ≠ 32 then
+    .error .invalidLength
+  else if storedCommitment == List.replicate 32 0 then
+    .error .zeroCommitment
+  else
+    let statefulPk := raw.take 68
+    let statefulTreePart := raw.take 64
+    let maxSigBytes := (raw.drop 64).take 4
+    let carried := (raw.drop 68).take 32
+    let pkSeed := (raw.drop 100).take 32
+    let hypertreeRoot := (raw.drop 132).take 32
+    let expected := recompute statefulPk pkSeed hypertreeRoot
+    if expected != carried then
+      .error .commitmentMismatch
+    else if expected != storedCommitment then
+      .error .commitmentMismatch
+    else
+      match u32FromBeBytes maxSigBytes with
+      | none => .error .invalidLength
+      | some maxSigs =>
+        .ok {
+          statefulTreePart := statefulTreePart
+          maxSignatures := maxSigs
+          commitment := carried
+          pkSeed := pkSeed
+          hypertreeRoot := hypertreeRoot
+        }
+
+/--
+**Theorem (F-03 Zero-Commitment Rejection)**:
+`verifyShrincsBundle` ALWAYS rejects an all-zero stored commitment (`List.replicate 32 0`)
+for any 164-byte bundle, regardless of what `carriedCommitment` or `recompute` produces.
+-/
+theorem verifyShrincsBundle_rejects_zero_commitment
+    (recompute : Bytes → Bytes → Bytes → Bytes) (raw : Bytes) (hraw : raw.length = 164) :
+    verifyShrincsBundle recompute raw (List.replicate 32 0) = .error .zeroCommitment := by
+  unfold verifyShrincsBundle
+  have hlen : ¬(raw.length ≠ 164 ∨ (List.replicate 32 (0 : UInt8)).length ≠ 32) := by
+    simp only [hraw, List.length_replicate, ne_eq, not_true_eq_false, or_self, not_false_eq_true]
+  simp only [hlen, ↓reduceIte, beq_self_eq_true]
+
+/--
+**Theorem (F-03 Dual Commitment Binding — Never Trusts Unauthenticated Carried Commitment)**:
+Whenever `verifyShrincsBundle` accepts a bundle `b`, `storedCommitment` is non-zero,
+and `recompute (raw.take 68) b.pkSeed b.hypertreeRoot` equals BOTH the bundle's
+`carried` commitment AND the caller's trusted `storedCommitment`.
+-/
+theorem verifyShrincsBundle_binds_stored_commitment
+    (recompute : Bytes → Bytes → Bytes → Bytes)
+    (raw storedCommitment : Bytes) (b : ShrincsVerifyBundle)
+    (hok : verifyShrincsBundle recompute raw storedCommitment = .ok b) :
+    storedCommitment ≠ List.replicate 32 0 ∧
+    recompute (raw.take 68) b.pkSeed b.hypertreeRoot = b.commitment ∧
+    recompute (raw.take 68) b.pkSeed b.hypertreeRoot = storedCommitment := by
+  unfold verifyShrincsBundle at hok
+  split at hok; · contradiction
+  split at hok; · contradiction
+  rename_i _ hnotZero
+  dsimp only at hok
+  split at hok; · contradiction
+  split at hok; · contradiction
+  rename_i hcarry hstored
+  cases hu : u32FromBeBytes ((raw.drop 64).take 4) with
+  | none => simp [hu] at hok
+  | some maxSigs =>
+    simp only [hu, Except.ok.injEq] at hok
+    subst hok
+    have hnz : storedCommitment ≠ List.replicate 32 0 := by
+      intro heq
+      rw [heq] at hnotZero
+      exact hnotZero (by simp only [beq_self_eq_true])
+    have hc : recompute (raw.take 68) ((raw.drop 100).take 32) ((raw.drop 132).take 32) =
+        (raw.drop 68).take 32 := by
+      simp only [bne_iff_ne, ne_eq] at hcarry
+      exact Classical.not_not.mp hcarry
+    have hs : recompute (raw.take 68) ((raw.drop 100).take 32) ((raw.drop 132).take 32) =
+        storedCommitment := by
+      simp only [bne_iff_ne, ne_eq] at hstored
+      exact Classical.not_not.mp hstored
+    exact ⟨hnz, hc, hs⟩
 
 -- ===========================================================================
 -- 4. Key Rotation & Recovery Payload (`rotation.rs`, IF-06)
