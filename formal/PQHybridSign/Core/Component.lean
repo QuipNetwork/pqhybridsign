@@ -408,7 +408,6 @@ structure PqSpec where
   maxSignatureLen : Nat
   sig_len_bounds_valid : minSignatureLen ≤ maxSignatureLen
   seedLen : Nat
-  isDeterministic : Bool
   derive : Bytes → Except CoreError (Bytes × Bytes)
   publicKeyFromSecret : Bytes → Except CoreError Bytes
   signHedged : Bytes → Bytes → Option Bytes → Except CoreError Bytes

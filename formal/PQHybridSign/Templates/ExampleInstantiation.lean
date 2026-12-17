@@ -278,6 +278,12 @@ def exampleDeterministicClassicalTemplate : ClassicalSchemeTemplate := {
 -- 3. Fixed-Length Stateless PQ Scheme Inhabitant (ML-DSA-65-shaped, FIPS internal)
 -- ===========================================================================
 
+private def toyInternalPrfSign (sk msg rnd : Bytes) : Except CoreError Bytes :=
+  if sk.length ≠ 4032 then .error (.badLength 4032 sk.length)
+  else
+    let tag := (Crypto.sha256 (sk ++ rnd ++ msg)).headD 0
+    .ok (tag :: List.replicate 3308 3)
+
 private def toyPqSpec : PqSpec := {
   name := "ToyMlDsa65"
   publicKeyLen := 1952
@@ -286,21 +292,19 @@ private def toyPqSpec : PqSpec := {
   maxSignatureLen := 3309
   sig_len_bounds_valid := by decide
   seedLen := 32
-  isDeterministic := true
   derive := fun seed =>
     if seed.length ≠ 32 then .error (.badLength 32 seed.length)
     else .ok (List.replicate 4032 7, List.replicate 1952 9)
   publicKeyFromSecret := fun sk =>
     if sk.length ≠ 4032 then .error (.badLength 4032 sk.length)
     else .ok (List.replicate 1952 9)
-  signHedged := fun sk _ rng =>
+  signHedged := fun sk msg rng =>
     if sk.length ≠ 4032 then .error (.badLength 4032 sk.length)
     else match rng with
       | none => .error .entropyFailure
-      | some _ => .ok (List.replicate 3309 3)
-  signDeterministic := fun sk _ _ =>
-    if sk.length ≠ 4032 then .error (.badLength 4032 sk.length)
-    else .ok (List.replicate 3309 4)
+      | some rnd => toyInternalPrfSign sk msg rnd
+  signDeterministic := fun sk msg _ =>
+    toyInternalPrfSign sk msg (List.replicate 32 0)
   verify := fun pk _ sig =>
     if pk.length == 1952 && sig.length == 3309 then Choice.mkTrue else Choice.mkFalse
   verify_requires_pk_len := by
@@ -327,25 +331,39 @@ private def toyPqSpec : PqSpec := {
   correctness_deterministic := by
     intro sk pk m n sig hpk hsign
     split at hpk; · contradiction
+    rename_i hsk
+    have hsk' : sk.length = 4032 := Classical.not_not.mp hsk
     simp only [Except.ok.injEq] at hpk; subst hpk
-    split at hsign; · contradiction
-    simp only [Except.ok.injEq] at hsign; subst hsign
-    simp only [List.length_replicate, beq_self_eq_true, Bool.and_self, ↓reduceIte,
-      Choice.mkTrue, Choice.toBool]
+    unfold toyInternalPrfSign at hsign
+    simp only [hsk', ne_eq, not_true_eq_false, ↓reduceIte, Except.ok.injEq] at hsign
+    subst hsign
+    simp only [List.length_cons, List.length_replicate, beq_self_eq_true, Bool.and_self,
+      ↓reduceIte, Choice.mkTrue, Choice.toBool]
   correctness_hedged := by
     intro sk pk m rnd sig hpk hsign
     split at hpk; · contradiction
+    rename_i hsk
+    have hsk' : sk.length = 4032 := Classical.not_not.mp hsk
     simp only [Except.ok.injEq] at hpk; subst hpk
-    split at hsign; · contradiction
-    simp only [Except.ok.injEq] at hsign; subst hsign
-    simp only [List.length_replicate, beq_self_eq_true, Bool.and_self, ↓reduceIte,
-      Choice.mkTrue, Choice.toBool]
+    simp only [hsk', ne_eq, not_true_eq_false, ↓reduceIte] at hsign
+    unfold toyInternalPrfSign at hsign
+    simp only [hsk', ne_eq, not_true_eq_false, ↓reduceIte, Except.ok.injEq] at hsign
+    subst hsign
+    simp only [List.length_cons, List.length_replicate, beq_self_eq_true, Bool.and_self,
+      ↓reduceIte, Choice.mkTrue, Choice.toBool]
 }
 
 def examplePqTemplate : PqSchemeTemplate := {
   spec := toyPqSpec
   encoding := .fixed 3309
-  nonceStrategy := .primitiveInternal rfl
+  nonceStrategy := .primitiveInternal
+    toyInternalPrfSign
+    (by intro _ _ _ _; rfl)
+    (by intro sk msg rnd hlen
+        change sk.length = 4032 at hlen
+        change (if sk.length ≠ 4032 then _ else _) = _
+        simp only [hlen, ne_eq, not_true_eq_false, ↓reduceIte])
+    (by intro _ _ _ _; rfl)
   encoding_matches_spec := ⟨rfl, rfl⟩
 }
 
@@ -378,7 +396,6 @@ private def toyDeltaPqSpec : PqSpec := {
   maxSignatureLen := 666
   sig_len_bounds_valid := by decide
   seedLen := 32
-  isDeterministic := false
   derive := fun seed =>
     if seed.length ≠ 32 then .error (.badLength 32 seed.length)
     else .ok (List.replicate 1345 7, List.replicate 897 9)
@@ -494,31 +511,63 @@ theorem exampleDeltaPq_accepts_short_600_byte_sig :
 -- ===========================================================================
 
 private def exStatefulBudgetCap : Nat := 1 <<< 18
+private def exStatefulPathProfile : PathProfile := { fixedStatefulLen := 192, statelessLen := 4160 }
 
-private def exSignStateful (s : SignerState) (j : JournalState) (commitOk signOk : Bool) (_msg : Bytes) :
+private def exDeriveVerifyKey (sk : Bytes) : Option Bytes :=
+  if sk.length == 264 then some (sk.take 164) else none
+
+private def exSignStateful (sk : Bytes) (s : SignerState) (j : JournalState)
+    (commitOk signOk : Bool) (_msg : Bytes) :
     Except StatefulSignError (Nat × SignerState × JournalState × Bytes) × JournalState :=
   let (res, j') := signAfterCommit s j commitOk signOk
   match res with
   | .error e => (.error e, j')
-  | .ok (leaf, s', jOut) => (.ok (leaf, s', jOut, List.replicate 192 1), j')
+  | .ok (leaf, s', jOut) =>
+    if sk.length != 264 then (.error .signingFailed, j')
+    else (.ok (leaf, s', jOut, sk.take 32 ++ List.replicate 160 1), j')
 
-private def exSignStateless (consumed : Nat) (readOk writeOk : Bool) (msg : Bytes) :
+private def exVerifyStateful (vk _msg sig : Bytes) : Choice :=
+  if vk.length == 164 &&
+     exStatefulPathProfile.fixedStatefulLen ≤ sig.length &&
+     sig.length ≤ exStatefulPathProfile.statefulLen 1024 &&
+     sig.take 32 == vk.take 32 then
+    Choice.mkTrue
+  else
+    Choice.mkFalse
+
+private def exSignStateless (sk : Bytes) (consumed : Nat) (readOk writeOk : Bool) (msg : Bytes) :
     Except CoreError (Nat × Bytes) :=
   if msg.length != 32 then
     .error .componentFailure
-  else
-    match spendStatelessBudget consumed exStatefulBudgetCap readOk writeOk with
-    | .error _ => .error .componentFailure
-    | .ok next => .ok (next, List.replicate 4160 2)
-
-private def exSignRotation (consumed : Nat) (readOk writeOk : Bool) (p : RotationPayload) :
-    Except CoreError (Nat × Bytes) :=
-  if !p.isInstallable then
+  else if sk.length != 264 then
     .error .componentFailure
   else
     match spendStatelessBudget consumed exStatefulBudgetCap readOk writeOk with
     | .error _ => .error .componentFailure
-    | .ok next => .ok (next, List.replicate 4160 3)
+    | .ok next => .ok (next, sk.take 32 ++ List.replicate 4128 2)
+
+private def exVerifyStateless (vk msg sig : Bytes) : Choice :=
+  if msg.length == 32 && vk.length == 164 && sig.length == 4160 && sig.take 32 == vk.take 32 then
+    Choice.mkTrue
+  else
+    Choice.mkFalse
+
+private def exSignRotation (sk : Bytes) (consumed : Nat) (readOk writeOk : Bool) (p : RotationPayload) :
+    Except CoreError (Nat × Bytes) :=
+  if !p.isInstallable then
+    .error .componentFailure
+  else if sk.length != 264 then
+    .error .componentFailure
+  else
+    match spendStatelessBudget consumed exStatefulBudgetCap readOk writeOk with
+    | .error _ => .error .componentFailure
+    | .ok next => .ok (next, sk.take 32 ++ List.replicate 4128 3)
+
+private def exVerifyRotation (vk : Bytes) (p : RotationPayload) (sig : Bytes) : Choice :=
+  if p.isInstallable && vk.length == 164 && sig.length == 4160 && sig.take 32 == vk.take 32 then
+    Choice.mkTrue
+  else
+    Choice.mkFalse
 
 def exampleStatefulPqTemplate : StatefulPqSchemeTemplate := {
   name := "ExampleStatefulXmss"
@@ -528,7 +577,7 @@ def exampleStatefulPqTemplate : StatefulPqSchemeTemplate := {
   statelessMaterialLen := 64
   maxStatefulLeafCapacity := 1024
   statelessBudgetCap := exStatefulBudgetCap
-  pathProfile := { fixedStatefulLen := 192, statelessLen := 4160 }
+  pathProfile := exStatefulPathProfile
   maxSignaturesFromVk := fun vk =>
     if vk.length ≠ 164 then .error (.badLength 164 vk.length)
     else match u32FromBeBytes ((vk.drop 64).take 4) with
@@ -541,17 +590,26 @@ def exampleStatefulPqTemplate : StatefulPqSchemeTemplate := {
     else .ok ((vk.drop 100).take 64)
   precheck := fun msg => msg.length == 32
   schemeDomain := asciiBytes "pqhybridsign/example-stateful-xmss/v1" ++ [0]
+  deriveVerifyKey := exDeriveVerifyKey
   signStateful := exSignStateful
-  verifyStateful := fun vk _ sig =>
-    if vk.length == 164 && sig.length == 192 then Choice.mkTrue else Choice.mkFalse
+  verifyStateful := exVerifyStateful
   signStateless := exSignStateless
-  verifyStateless := fun vk msg sig =>
-    if msg.length == 32 && vk.length == 164 && sig.length == 4160 then Choice.mkTrue else Choice.mkFalse
+  verifyStateless := exVerifyStateless
   signRotation := exSignRotation
-  verifyRotation := fun vk p sig =>
-    if p.isInstallable && vk.length == 164 && sig.length == 4160 then Choice.mkTrue else Choice.mkFalse
+  verifyRotation := exVerifyRotation
   commitment_is_32 := rfl
   capacity_in_bounds := by decide
+  deriveVerifyKey_len := by
+    intro sk vk h
+    unfold exDeriveVerifyKey at h
+    split at h
+    · rename_i hlen
+      simp only [beq_iff_eq] at hlen
+      simp only [Option.some.injEq] at h
+      subst h
+      rw [List.length_take, hlen]
+      decide
+    · contradiction
   vk_max_sigs_bounded := by
     intro vk m h
     split at h; · contradiction
@@ -579,7 +637,7 @@ def exampleStatefulPqTemplate : StatefulPqSchemeTemplate := {
   domain_valid := by decide
   domain_prefix_free := by decide
   signStateful_no_commit_no_sig := by
-    intro s j signOk msg res
+    intro sk s j signOk msg res
     unfold exSignStateful
     have hnc := signAfterCommit_no_commit_no_sig s j signOk
     cases h : signAfterCommit s j false signOk with
@@ -594,7 +652,7 @@ def exampleStatefulPqTemplate : StatefulPqSchemeTemplate := {
         rw [h] at hne
         exact absurd rfl hne
   signStateful_strictly_monotonic := by
-    intro s s' j j' leaf commitOk signOk msg sig hok
+    intro sk s s' j j' leaf commitOk signOk msg sig hok
     unfold exSignStateful at hok
     cases h : signAfterCommit s j commitOk signOk with
     | mk r jPost =>
@@ -603,12 +661,62 @@ def exampleStatefulPqTemplate : StatefulPqSchemeTemplate := {
       | error e => simp at hok
       | ok val =>
         rcases val with ⟨l0, s0, j0⟩
+        simp only at hok
+        split at hok; · simp at hok
         simp only [Except.ok.injEq, Prod.mk.injEq] at hok
         rcases hok with ⟨rfl, rfl, rfl, _⟩
         have hm := signAfterCommit_strictly_monotonic s s0 j j0 l0 commitOk signOk (by rw [h])
         exact ⟨hm.1, hm.2.1, hm.2.2.1, hm.2.2.2.2⟩
+  signStateful_verify_correct := by
+    intro sk vk s s' j j' leaf commitOk signOk msg sig hvk hok
+    unfold exDeriveVerifyKey at hvk
+    split at hvk
+    · rename_i hskLen
+      simp only [beq_iff_eq] at hskLen
+      simp only [Option.some.injEq] at hvk
+      subst hvk
+      unfold exSignStateful at hok
+      cases h : signAfterCommit s j commitOk signOk with
+      | mk r jPost =>
+        rw [h] at hok
+        cases r with
+        | error e => simp at hok
+        | ok val =>
+          rcases val with ⟨l0, s0, j0⟩
+          simp only [hskLen, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte,
+            Except.ok.injEq, Prod.mk.injEq] at hok
+          rcases hok with ⟨_, _, _, rfl⟩
+          unfold exVerifyStateful Choice.toBool
+          have hvkLen : (sk.take 164).length = 164 := by rw [List.length_take, hskLen]; decide
+          have h32 : (sk.take 32).length = 32 := by rw [List.length_take, hskLen]; decide
+          have hsigLen : (sk.take 32 ++ List.replicate 160 (1 : UInt8)).length = 192 := by
+            simp only [List.length_append, List.length_replicate, h32]
+          have htakeSig : (sk.take 32 ++ List.replicate 160 (1 : UInt8)).take 32 = sk.take 32 :=
+            List.take_left' h32
+          have htakeVk : (sk.take 164).take 32 = sk.take 32 := by
+            rw [List.take_take]; rfl
+          have hprof : exStatefulPathProfile.fixedStatefulLen ≤ 192 ∧
+              192 ≤ exStatefulPathProfile.statefulLen 1024 := by decide
+          simp only [hvkLen, hsigLen, htakeSig, htakeVk, beq_self_eq_true, hprof.1, hprof.2,
+            decide_true, Bool.and_self, ↓reduceIte, Choice.mkTrue]
+    · contradiction
+  verifyStateful_rejects_bad_vk_len := by
+    intro vk msg sig hne
+    unfold exVerifyStateful
+    have hfalse : (vk.length == 164) = false := beq_false_of_ne hne
+    simp [hfalse]
+  verifyStateful_rejects_bad_sig_len := by
+    intro vk msg sig hbad
+    unfold exVerifyStateful
+    rcases hbad with hlt | hgt
+    · have hf : decide (exStatefulPathProfile.fixedStatefulLen ≤ sig.length) = false := by
+        simp only [decide_eq_false_iff_not]; omega
+      simp [hf]
+    · have hf : decide (sig.length ≤ exStatefulPathProfile.statefulLen 1024) = false := by
+        simp only [decide_eq_false_iff_not]; omega
+      simp [hf]
   signStateless_enforces_precheck := by
-    intro consumed readOk writeOk msg hpre
+    intro sk consumed readOk writeOk msg hpre
     unfold exSignStateless
     have hne : (msg.length != 32) = true := by
       simp only [bne_iff_ne, ne_eq]
@@ -616,8 +724,9 @@ def exampleStatefulPqTemplate : StatefulPqSchemeTemplate := {
       simp [heq] at hpre
     simp [hne]
   signStateless_respects_budget := by
-    intro consumed readOk writeOk msg next sig hok
+    intro sk consumed readOk writeOk msg next sig hok
     unfold exSignStateless at hok
+    split at hok; · contradiction
     split at hok; · contradiction
     cases hsp : spendStatelessBudget consumed exStatefulBudgetCap readOk writeOk with
     | error e => simp [hsp] at hok
@@ -635,18 +744,107 @@ def exampleStatefulPqTemplate : StatefulPqSchemeTemplate := {
           split at hsp <;> contradiction
         · rfl
       exact ⟨hr, hw, hb.1, hb.2⟩
+  signStateless_verify_correct := by
+    intro sk vk consumed readOk writeOk msg next sig hvk hok
+    unfold exDeriveVerifyKey at hvk
+    split at hvk
+    · rename_i hskLen
+      simp only [beq_iff_eq] at hskLen
+      simp only [Option.some.injEq] at hvk
+      subst hvk
+      unfold exSignStateless at hok
+      split at hok; · contradiction
+      rename_i hmsgNe
+      have hmsgLen : msg.length = 32 := by
+        simp only [bne_iff_ne, ne_eq] at hmsgNe
+        exact Classical.not_not.mp hmsgNe
+      simp only [hskLen, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hok
+      cases hsp : spendStatelessBudget consumed exStatefulBudgetCap readOk writeOk with
+      | error e => simp [hsp] at hok
+      | ok n =>
+        simp only [hsp, Except.ok.injEq, Prod.mk.injEq] at hok
+        rcases hok with ⟨_, rfl⟩
+        unfold exVerifyStateless Choice.toBool
+        have hvkLen : (sk.take 164).length = 164 := by rw [List.length_take, hskLen]; decide
+        have h32 : (sk.take 32).length = 32 := by rw [List.length_take, hskLen]; decide
+        have hsigLen : (sk.take 32 ++ List.replicate 4128 (2 : UInt8)).length = 4160 := by
+          simp only [List.length_append, List.length_replicate, h32]
+        have htakeSig : (sk.take 32 ++ List.replicate 4128 (2 : UInt8)).take 32 = sk.take 32 :=
+          List.take_left' h32
+        have htakeVk : (sk.take 164).take 32 = sk.take 32 := by
+          rw [List.take_take]; rfl
+        simp only [hmsgLen, hvkLen, hsigLen, htakeSig, htakeVk, beq_self_eq_true, Bool.and_self,
+          ↓reduceIte, Choice.mkTrue]
+    · contradiction
   verifyStateless_enforces_precheck := by
     intro vk msg sig hpre
-    unfold Choice.toBool
-    simp [hpre, Choice.mkFalse]
+    unfold exVerifyStateless
+    simp [hpre]
+  verifyStateless_rejects_bad_vk_len := by
+    intro vk msg sig hne
+    unfold exVerifyStateless
+    have hfalse : (vk.length == 164) = false := beq_false_of_ne hne
+    simp [hfalse]
+  verifyStateless_rejects_bad_sig_len := by
+    intro vk msg sig hne
+    unfold exVerifyStateless
+    have hfalse : (sig.length == 4160) = false := beq_false_of_ne hne
+    simp [hfalse]
   signRotation_rejects_zero_target := by
-    intro consumed readOk writeOk p hbad
+    intro sk consumed readOk writeOk p hbad
     unfold exSignRotation
     simp [hbad]
+  signRotation_verify_correct := by
+    intro sk vk consumed readOk writeOk p next sig hvk hok
+    unfold exDeriveVerifyKey at hvk
+    split at hvk
+    · rename_i hskLen
+      simp only [beq_iff_eq] at hskLen
+      simp only [Option.some.injEq] at hvk
+      subst hvk
+      unfold exSignRotation at hok
+      split at hok; · contradiction
+      rename_i hinst
+      have hinst' : p.isInstallable = true := by
+        cases hi : p.isInstallable
+        · simp only [hi, Bool.not_false] at hinst
+          exact absurd True.intro hinst
+        · rfl
+      simp only [hskLen, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hok
+      cases hsp : spendStatelessBudget consumed exStatefulBudgetCap readOk writeOk with
+      | error e => simp [hsp] at hok
+      | ok n =>
+        simp only [hsp, Except.ok.injEq, Prod.mk.injEq] at hok
+        rcases hok with ⟨_, rfl⟩
+        unfold exVerifyRotation Choice.toBool
+        have hvkLen : (sk.take 164).length = 164 := by rw [List.length_take, hskLen]; decide
+        have h32 : (sk.take 32).length = 32 := by rw [List.length_take, hskLen]; decide
+        have hsigLen : (sk.take 32 ++ List.replicate 4128 (3 : UInt8)).length = 4160 := by
+          simp only [List.length_append, List.length_replicate, h32]
+        have htakeSig : (sk.take 32 ++ List.replicate 4128 (3 : UInt8)).take 32 = sk.take 32 :=
+          List.take_left' h32
+        have htakeVk : (sk.take 164).take 32 = sk.take 32 := by
+          rw [List.take_take]; rfl
+        simp only [hinst', hvkLen, hsigLen, htakeSig, htakeVk, beq_self_eq_true, Bool.and_self,
+          ↓reduceIte, Choice.mkTrue]
+    · contradiction
   verifyRotation_rejects_zero_target := by
-    intro vk p sig hbad
-    unfold Choice.toBool
-    simp [hbad, Choice.mkFalse]
+    intro vk p sig hzero
+    unfold exVerifyRotation
+    have hni : p.isInstallable = false := by
+      unfold RotationPayload.isInstallable zeroCommitment rotationFieldLen
+      simp only [bne, hzero, Bool.not_true]
+    simp only [hni, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  verifyRotation_rejects_bad_vk_len := by
+    intro vk p sig hne
+    unfold exVerifyRotation
+    have hfalse : (vk.length == 164) = false := beq_false_of_ne hne
+    simp [hfalse]
+  verifyRotation_rejects_bad_sig_len := by
+    intro vk p sig hne
+    unfold exVerifyRotation
+    have hfalse : (sig.length == 4160) = false := beq_false_of_ne hne
+    simp [hfalse]
 }
 
 -- ===========================================================================

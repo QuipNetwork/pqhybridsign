@@ -42,7 +42,6 @@ structure StatelessSuiteSpec where
   classical : ClassicalSpec
   pq : PqSpec
   classical_sig_is_64 : classical.signatureLen = 64
-  minPqSigLen : Option Nat -- `none` for fixed-length, `some minLen` for delta-length
 
 def StatelessSuiteSpec.publicKeyLen (s : StatelessSuiteSpec) : Nat :=
   s.classical.publicKeyLen + s.pq.publicKeyLen
@@ -98,10 +97,11 @@ def signFixed (s : StatelessSuiteSpec) (sk pk ctx msg : Bytes)
 /--
 Delta-length composite sign (matching `composite_delta::sign_with_scratch` /
 `composite_delta.rs:146`): signs `mPrime` with both components, encodes the
-variable-length PQ signature via `encodeDelta` (checking `minLen ≤ sigP.length ≤ minLen + 255`
+variable-length PQ signature via `encodeDelta` bound directly to
+`s.pq.minSignatureLen` (checking `s.pq.minSignatureLen ≤ sigP.length ≤ s.pq.minSignatureLen + 255`
 and emitting `sigC(64) || deltaByte(1) || sigP`), and fails closed on any error.
 -/
-def signDelta (s : StatelessSuiteSpec) (minLen : Nat) (sk pk ctx msg : Bytes)
+def signDelta (s : StatelessSuiteSpec) (sk pk ctx msg : Bytes)
     (rngC rngPq : Option Bytes) : Except CoreError Bytes :=
   if sk.length ≠ s.secretKeyLen then
     .error (.badLength s.secretKeyLen sk.length)
@@ -120,7 +120,7 @@ def signDelta (s : StatelessSuiteSpec) (minLen : Nat) (sk pk ctx msg : Bytes)
         match s.pq.signHedged skP mPrime rngPq with
         | .error e => .error e
         | .ok sigP =>
-          encodeDelta { classical := sigC, pq := sigP } minLen
+          encodeDelta { classical := sigC, pq := sigP } s.pq.minSignatureLen
 
 /--
 Fixed-length composite verify (matching `composite::verify_fixed` / `composite.rs:434`):
@@ -146,12 +146,12 @@ def verifyFixed (s : StatelessSuiteSpec) (pk ctx msg sig : Bytes) : Except CoreE
       .ok (Choice.and cOk pOk)
 
 /-- Delta-length composite verify (matching `composite_delta::verify` / `composite_delta.rs:286`). -/
-def verifyDelta (s : StatelessSuiteSpec) (minLen : Nat) (pk ctx msg sig : Bytes) :
+def verifyDelta (s : StatelessSuiteSpec) (pk ctx msg sig : Bytes) :
     Except CoreError Choice :=
   if pk.length ≠ s.publicKeyLen then
     .error (.badLength s.publicKeyLen pk.length)
   else
-    match decodeDelta sig minLen with
+    match decodeDelta sig s.pq.minSignatureLen with
     | .error e => .error e
     | .ok decoded =>
       let comm := publicKeyCommitment s.label pk
@@ -198,17 +198,17 @@ AND both the classical verifier (invoked on `(pkC, mPrime, s.label, decoded.clas
 and PQ verifier accepted on the exact same `M'` frame.
 -/
 theorem verifyDelta_requires_both_components
-    (s : StatelessSuiteSpec) (minLen : Nat) (pk ctx msg sig : Bytes) (ch : Choice)
-    (hv : verifyDelta s minLen pk ctx msg sig = .ok ch)
+    (s : StatelessSuiteSpec) (pk ctx msg sig : Bytes) (ch : Choice)
+    (hv : verifyDelta s pk ctx msg sig = .ok ch)
     (hacc : ch.toBool = true) :
     ∃ decoded mPrime,
-      decodeDelta sig minLen = .ok decoded ∧
+      decodeDelta sig s.pq.minSignatureLen = .ok decoded ∧
       buildMPrime s.label (publicKeyCommitment s.label pk) ctx msg = .ok mPrime ∧
       (s.classical.verify (pk.take s.classical.publicKeyLen) mPrime s.label decoded.classical).toBool = true ∧
       (s.pq.verify (pk.drop s.classical.publicKeyLen) mPrime decoded.pq).toBool = true := by
   unfold verifyDelta at hv
   split at hv; · contradiction
-  cases hd : decodeDelta sig minLen with
+  cases hd : decodeDelta sig s.pq.minSignatureLen with
   | error e => simp [hd] at hv
   | ok decoded =>
     simp only [hd] at hv
@@ -286,14 +286,14 @@ Signing with a well-formed composite keypair under the delta-length pipeline
 always succeeds and returns `Choice.mkTrue`.
 -/
 theorem signDelta_verify_correct
-    (s : StatelessSuiteSpec) (minLen : Nat) (sk pk ctx msg wire : Bytes) (rngC rngPq : Bytes)
+    (s : StatelessSuiteSpec) (sk pk ctx msg wire : Bytes) (rngC rngPq : Bytes)
     (hpkC : s.classical.publicKeyFromSecret (sk.take s.classical.secretKeyLen) =
             .ok (pk.take s.classical.publicKeyLen))
     (hpkValid : s.classical.publicKeyIsValid (pk.take s.classical.publicKeyLen) = true)
     (hpkP : s.pq.publicKeyFromSecret (sk.drop s.classical.secretKeyLen) =
             .ok (pk.drop s.classical.publicKeyLen))
-    (hsign : signDelta s minLen sk pk ctx msg (some rngC) (some rngPq) = .ok wire) :
-    verifyDelta s minLen pk ctx msg wire = .ok Choice.mkTrue := by
+    (hsign : signDelta s sk pk ctx msg (some rngC) (some rngPq) = .ok wire) :
+    verifyDelta s pk ctx msg wire = .ok Choice.mkTrue := by
   unfold signDelta at hsign
   split at hsign; · contradiction
   split at hsign; · contradiction
@@ -310,8 +310,8 @@ theorem signDelta_verify_correct
       | error e => simp [hsp] at hsign
       | ok sigP =>
         simp only [hsp] at hsign
-        have hdec : decodeDelta wire minLen = .ok { classical := sigC, pq := sigP } :=
-          delta_roundtrip { classical := sigC, pq := sigP } minLen wire hsign
+        have hdec : decodeDelta wire s.pq.minSignatureLen = .ok { classical := sigC, pq := sigP } :=
+          delta_roundtrip { classical := sigC, pq := sigP } s.pq.minSignatureLen wire hsign
         have hcOk := s.classical.correctness_hedged _ _ mPrime s.label rngC sigC hpkC hpkValid hsc
         have hpOk := s.pq.correctness_hedged _ _ mPrime rngPq sigP hpkP hsp
         unfold verifyDelta
@@ -360,10 +360,10 @@ with the exact `decodeDelta` error even if `ctx.length > 255`, proving framing d
 allocate or build `M'` on invalid wire input.
 -/
 theorem verifyDelta_decodes_before_framing
-    (s : StatelessSuiteSpec) (minLen : Nat) (pk ctx msg sig : Bytes) (err : CoreError)
+    (s : StatelessSuiteSpec) (pk ctx msg sig : Bytes) (err : CoreError)
     (hpk : pk.length = s.publicKeyLen)
-    (hbad : decodeDelta sig minLen = .error err) :
-    verifyDelta s minLen pk ctx msg sig = .error err := by
+    (hbad : decodeDelta sig s.pq.minSignatureLen = .error err) :
+    verifyDelta s pk ctx msg sig = .error err := by
   unfold verifyDelta
   simp [hpk, hbad]
 

@@ -59,7 +59,20 @@ inductive PqNonceStrategy (spec : PqSpec) where
           spec.signDeterministic sk msg nonce =
             signFromSeed sk msg (deriveComponentSeed deterministicNonceDomain sk nonce msg))
   | primitiveInternal
-      (det_flag : spec.isDeterministic = true)
+      (signWithInternalRnd : Bytes → Bytes → Bytes → Except CoreError Bytes)
+      (det_uses_zero_rnd :
+        ∀ sk msg nonce,
+          sk.length = spec.secretKeyLen →
+          spec.signDeterministic sk msg nonce =
+            signWithInternalRnd sk msg (List.replicate 32 0))
+      (hedged_uses_internal_prf :
+        ∀ sk msg rnd,
+          sk.length = spec.secretKeyLen →
+          spec.signHedged sk msg (some rnd) =
+            signWithInternalRnd sk msg rnd)
+      (det_ignores_nonce :
+        ∀ sk msg n1 n2,
+          spec.signDeterministic sk msg n1 = spec.signDeterministic sk msg n2)
 
 structure PqSchemeTemplate where
   /-- Concrete `PqSpec` behavior and correctness proofs. -/
@@ -88,5 +101,14 @@ theorem PqSchemeTemplate.wrapperHedged_preimages_disjoint
     deriveSeedPreimage detDom sk1 e1 m1 ≠
     deriveSeedPreimage hedgedDom sk2 e2 m2 :=
   hedged_vs_deterministic_seed_disjoint detDom hedgedDom sk1 sk2 e1 e2 m1 m2 hdv hhv hdisj
+
+theorem PqSchemeTemplate.primitiveInternal_det_matches_zero_hedged
+    (t : PqSchemeTemplate)
+    {signWithInternalRnd hdet hhedged hign}
+    (_h : t.nonceStrategy = .primitiveInternal signWithInternalRnd hdet hhedged hign)
+    (sk msg nonce : Bytes) (hsk : sk.length = t.spec.secretKeyLen) :
+    t.spec.signDeterministic sk msg nonce =
+      t.spec.signHedged sk msg (some (List.replicate 32 0)) := by
+  rw [hdet sk msg nonce hsk, hhedged sk msg (List.replicate 32 0) hsk]
 
 end PQHybridSign.Templates

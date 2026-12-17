@@ -293,12 +293,12 @@ theorem masterConformanceWitness :
       s.pq.publicKeyFromSecret (sk.drop s.classical.secretKeyLen) = .ok (pk.drop s.classical.publicKeyLen) →
       signFixed s sk pk ctx msg (some rC) (some rP) = .ok wire →
       verifyFixed s pk ctx msg wire = .ok Choice.mkTrue) ∧
-    (∀ s minL sk pk ctx msg wire rC rP,
+    (∀ s sk pk ctx msg wire rC rP,
       s.classical.publicKeyFromSecret (sk.take s.classical.secretKeyLen) = .ok (pk.take s.classical.publicKeyLen) →
       s.classical.publicKeyIsValid (pk.take s.classical.publicKeyLen) = true →
       s.pq.publicKeyFromSecret (sk.drop s.classical.secretKeyLen) = .ok (pk.drop s.classical.publicKeyLen) →
-      signDelta s minL sk pk ctx msg (some rC) (some rP) = .ok wire →
-      verifyDelta s minL pk ctx msg wire = .ok Choice.mkTrue) ∧
+      signDelta s sk pk ctx msg (some rC) (some rP) = .ok wire →
+      verifyDelta s pk ctx msg wire = .ok Choice.mkTrue) ∧
     -- 8. Core/Derive
     (∀ l1 l2 cc, classicalInfo l1 ≠ pqInfo l2 ∧ classicalInfo l1 ≠ junctionInfo cc ∧
       classicalInfo l1 ≠ vrfStatelessInfo l2 ∧ pqInfo l1 ≠ junctionInfo cc ∧
