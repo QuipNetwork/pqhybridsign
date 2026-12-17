@@ -278,11 +278,23 @@ def exampleDeterministicClassicalTemplate : ClassicalSchemeTemplate := {
 -- 3. Fixed-Length Stateless PQ Scheme Inhabitant (ML-DSA-65-shaped, FIPS internal)
 -- ===========================================================================
 
-private def toyInternalPrfSign (sk msg rnd : Bytes) : Except CoreError Bytes :=
+private def toyExtractPrfKey (sk : Bytes) : Bytes :=
+  sk.take 32
+
+private def toyInternalPrfPreimage (k rnd msg : Bytes) : Bytes :=
+  k ++ rnd ++ msg
+
+private def toyInternalPrf (preimage : Bytes) : Bytes :=
+  Crypto.sha256 preimage
+
+private def toySignFromInternalSeed (sk _msg seed : Bytes) : Except CoreError Bytes :=
   if sk.length ≠ 4032 then .error (.badLength 4032 sk.length)
   else
-    let tag := (Crypto.sha256 (sk ++ rnd ++ msg)).headD 0
-    .ok (tag :: List.replicate 3308 3)
+    .ok ((seed.headD 0) :: List.replicate 3308 3)
+
+private def toyInternalPrfSign (sk msg rnd : Bytes) : Except CoreError Bytes :=
+  toySignFromInternalSeed sk msg
+    (toyInternalPrf (toyInternalPrfPreimage (toyExtractPrfKey sk) rnd msg))
 
 private def toyPqSpec : PqSpec := {
   name := "ToyMlDsa65"
@@ -334,7 +346,7 @@ private def toyPqSpec : PqSpec := {
     rename_i hsk
     have hsk' : sk.length = 4032 := Classical.not_not.mp hsk
     simp only [Except.ok.injEq] at hpk; subst hpk
-    unfold toyInternalPrfSign at hsign
+    unfold toyInternalPrfSign toySignFromInternalSeed at hsign
     simp only [hsk', ne_eq, not_true_eq_false, ↓reduceIte, Except.ok.injEq] at hsign
     subst hsign
     simp only [List.length_cons, List.length_replicate, beq_self_eq_true, Bool.and_self,
@@ -346,18 +358,50 @@ private def toyPqSpec : PqSpec := {
     have hsk' : sk.length = 4032 := Classical.not_not.mp hsk
     simp only [Except.ok.injEq] at hpk; subst hpk
     simp only [hsk', ne_eq, not_true_eq_false, ↓reduceIte] at hsign
-    unfold toyInternalPrfSign at hsign
+    unfold toyInternalPrfSign toySignFromInternalSeed at hsign
     simp only [hsk', ne_eq, not_true_eq_false, ↓reduceIte, Except.ok.injEq] at hsign
     subst hsign
     simp only [List.length_cons, List.length_replicate, beq_self_eq_true, Bool.and_self,
       ↓reduceIte, Choice.mkTrue, Choice.toBool]
 }
 
+private theorem toy_append_eq_len {a1 a2 b1 b2 : Bytes}
+    (hlen : a1.length = a2.length) (heq : a1 ++ b1 = a2 ++ b2) :
+    a1 = a2 ∧ b1 = b2 := by
+  induction a1 generalizing a2 with
+  | nil =>
+    cases a2 with
+    | nil => exact ⟨rfl, heq⟩
+    | cons _ _ => simp at hlen
+  | cons x xs ih =>
+    cases a2 with
+    | nil => simp at hlen
+    | cons y ys =>
+      simp only [List.length_cons, Nat.add_right_cancel_iff] at hlen
+      simp only [List.cons_append, List.cons.injEq] at heq
+      have ⟨hxs, hb⟩ := ih hlen heq.2
+      exact ⟨by rw [heq.1, hxs], hb⟩
+
 def examplePqTemplate : PqSchemeTemplate := {
   spec := toyPqSpec
   encoding := .fixed 3309
   nonceStrategy := .primitiveInternal
+    32
+    (by decide)
+    toyExtractPrfKey
+    (by intro sk hlen; unfold toyExtractPrfKey; rw [List.length_take]; change sk.length = 4032 at hlen; omega)
+    toyInternalPrfPreimage
+    toyInternalPrf
+    toySignFromInternalSeed
     toyInternalPrfSign
+    (by intro _ _ _ _; rfl)
+    (by
+      intro k1 k2 r1 r2 m1 m2 hk1 hk2 hr1 hr2 heq
+      unfold toyInternalPrfPreimage at heq
+      rw [List.append_assoc, List.append_assoc] at heq
+      have ⟨hk, hrest⟩ := toy_append_eq_len (by omega) heq
+      have ⟨hr, hm⟩ := toy_append_eq_len (by omega) hrest
+      exact ⟨hk, hr, hm⟩)
     (by intro _ _ _ _; rfl)
     (by intro sk msg rnd hlen
         change sk.length = 4032 at hlen
