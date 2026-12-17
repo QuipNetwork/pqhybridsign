@@ -19,10 +19,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use pqhybridsign::{
-    __conformance,
     budget::{spend_stateless_budget, BudgetKey, StatelessBudgetRejected, StatelessBudgetStore},
-    classical::{Ed25519, Sr25519},
-    component::{ClassicalScheme, PqScheme, PqStatefulScheme},
+    classical::Ed25519,
+    component::{ClassicalScheme, PqStatefulScheme},
     derive::{derive_component_seeds, derive_hard_junction, derive_stateless_vrf_seed},
     encoding_delta::{decode_delta, encode_delta, DeltaSig},
     encoding_path::{
@@ -32,7 +31,6 @@ use pqhybridsign::{
     error::Error,
     message::{m_prime, public_key_commitment},
     policy::{ConsumingPolicy, LeafPolicyMachine, OwnerAuthorization, Policy},
-    pq::Falcon512,
     rotation::{rotation_signature_len, verify_rotation, RotationKind, RotationPayload},
     shrincs::{
         action::{rotation_domain_separator, HYBRID_ACTION_TYPE, HYBRID_DOMAIN_SEPARATOR},
@@ -44,26 +42,6 @@ use pqhybridsign::{
     EdFn512, EdMl44, SrFn512, SrMl44,
 };
 use sha3::Digest as _;
-
-struct FixedRng([u8; 32]);
-
-impl rand_core::CryptoRng for FixedRng {}
-
-impl rand_core::RngCore for FixedRng {
-    fn next_u32(&mut self) -> u32 {
-        unreachable!("hedged signing reads a 32-byte seed via try_fill_bytes")
-    }
-    fn next_u64(&mut self) -> u64 {
-        unreachable!("hedged signing reads a 32-byte seed via try_fill_bytes")
-    }
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        dest.copy_from_slice(&self.0[..dest.len()]);
-    }
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
-        self.fill_bytes(dest);
-        Ok(())
-    }
-}
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -741,18 +719,6 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
             &multi,
         ];
         for path in positive_paths {
-            let codes = __conformance::chain_codes(path).expect("rust chain_codes");
-            let exp_codes = if codes.is_empty() {
-                "OK".to_string()
-            } else {
-                format!(
-                    "OK {}",
-                    codes.iter().map(hex::encode).collect::<Vec<_>>().join(" ")
-                )
-            };
-            cmds.push(format!("CHAIN_CODES\t{}", hex::encode(path.as_bytes())));
-            expected.push(("CHAIN_CODES_OK", exp_codes));
-
             let derived = substrate_ed25519_seed(mnemonic, "", path).expect("substrate_ed25519");
             cmds.push(format!(
                 "SUBSTRATE_ED25519\t{}\t{}\t{}",
@@ -787,14 +753,14 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
             ));
         }
 
-        // R3-07: Legal NFC non-ASCII paths (e.g. "//é") are ACCEPTED by Rust,
-        // reported as explicit out-of-domain by ASCII-only `CHAIN_CODES`, and
-        // matched byte-for-byte by `CHAIN_CODES_NFC 1`. Decomposed non-NFC
-        // `"//e\u{0301}"` is rejected by Rust and `CHAIN_CODES_NFC 0`.
+        // R3-07: Legal NFC non-ASCII paths (e.g. "//é") are ACCEPTED by Rust
+        // and reported as explicit out-of-domain by ASCII-only `CHAIN_CODES`.
+        // Direct chain_codes parity for NFC non-ASCII paths lives in
+        // `src/lean_internal_conformance.rs`. Decomposed non-NFC `"//e\u{0301}"`
+        // is rejected by Rust and `CHAIN_CODES_NFC 0`.
         let nfc_path = "//\u{00e9}";
         let nfc_long = format!("//{}", "\u{00e9}".repeat(33));
         for valid_nfc in [nfc_path, nfc_long.as_str()] {
-            let codes = __conformance::chain_codes(valid_nfc).expect("Rust accepts NFC non-ASCII");
             assert!(
                 substrate_ed25519_seed(mnemonic, "", valid_nfc).is_ok(),
                 "Rust substrate_ed25519_seed must accept NFC `{valid_nfc}`"
@@ -803,17 +769,6 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
             expected.push((
                 "CHAIN_CODES_NON_ASCII_OOD",
                 "ERR unsupported-non-ascii".to_string(),
-            ));
-            cmds.push(format!(
-                "CHAIN_CODES_NFC\t1\t{}",
-                hex::encode(valid_nfc.as_bytes())
-            ));
-            expected.push((
-                "CHAIN_CODES_NFC_OK",
-                format!(
-                    "OK {}",
-                    codes.iter().map(hex::encode).collect::<Vec<_>>().join(" ")
-                ),
             ));
         }
         let non_nfc_path = "//e\u{0301}";
@@ -865,178 +820,10 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
         expected.push(("DOMAIN_VRF", format!("OK {}", hex::encode(VRF_DOMAIN))));
     }
 
-    // 2i. IF-04 / F-04 Nonce & Hedged Seed Derivation end-to-end differential parity
-    //     against the real compiled `Sr25519` and `Falcon512` implementations
-    //     (zero inline SHA-512 closures).
-    {
-        let mut sr_sk = [0u8; Sr25519::SECRET_KEY_LEN];
-        let mut sr_pk = [0u8; Sr25519::PUBLIC_KEY_LEN];
-        Sr25519::derive(&[0x13u8; 32], &mut sr_sk, &mut sr_pk).expect("sr25519 derive");
-
-        let mut fn_sk = [0u8; Falcon512::SECRET_KEY_LEN];
-        let mut fn_pk = [0u8; Falcon512::PUBLIC_KEY_LEN];
-        Falcon512::derive(&[0x19u8; 32], &mut fn_sk, &mut fn_pk).expect("falcon derive");
-
-        let extra = [0x27u8; 32];
-        let label = SrMl44::LABEL;
-        let msg = b"nonce-seed-conformance-message";
-
-        let seed_cmds = vec![
-            format!(
-                "NONCE_SEED\tsr25519-det\t{}\t{}\t{}\t{}",
-                hex::encode(sr_sk),
-                hex::encode(extra),
-                hex::encode(label),
-                hex::encode(msg)
-            ),
-            format!(
-                "NONCE_SEED\tsr25519-hedged\t{}\t{}\t{}\t{}",
-                hex::encode(sr_sk),
-                hex::encode(extra),
-                hex::encode(label),
-                hex::encode(msg)
-            ),
-            format!(
-                "NONCE_SEED\tsr25519-vrf-det\t{}\t{}\t{}\t{}",
-                hex::encode(sr_sk),
-                hex::encode(extra),
-                hex::encode(label),
-                hex::encode(msg)
-            ),
-            format!(
-                "NONCE_SEED\tsr25519-vrf-hedged\t{}\t{}\t{}\t{}",
-                hex::encode(sr_sk),
-                hex::encode(extra),
-                hex::encode(label),
-                hex::encode(msg)
-            ),
-            format!(
-                "NONCE_SEED\tfalcon-det\t{}\t{}\t{}\t{}",
-                hex::encode(fn_sk),
-                hex::encode(extra),
-                hex::encode(label),
-                hex::encode(msg)
-            ),
-            format!(
-                "NONCE_SEED\tfalcon-hedged\t{}\t{}\t{}\t{}",
-                hex::encode(fn_sk),
-                hex::encode(extra),
-                hex::encode(label),
-                hex::encode(msg)
-            ),
-        ];
-        let seed_resps = run_oracle_batch(&bin, &seed_cmds);
-        let parse_seed = |resp: &str| -> [u8; 32] {
-            let hex_str = resp.strip_prefix("OK ").expect("OK seed response");
-            let bytes = hex::decode(hex_str).expect("hex seed");
-            bytes.try_into().expect("32-byte seed")
-        };
-        let lean_sr_det = parse_seed(&seed_resps[0]);
-        let lean_sr_hedged = parse_seed(&seed_resps[1]);
-        let lean_sr_vrf_det = parse_seed(&seed_resps[2]);
-        let lean_sr_vrf_hedged = parse_seed(&seed_resps[3]);
-        let lean_fn_det = parse_seed(&seed_resps[4]);
-        let lean_fn_hedged = parse_seed(&seed_resps[5]);
-
-        // 1. Sr25519::sign_deterministic vs Lean sr25519-det seed
-        let mut sig_actual = [0u8; Sr25519::SIGNATURE_LEN];
-        let mut sig_from_lean = [0u8; Sr25519::SIGNATURE_LEN];
-        Sr25519::sign_deterministic(&sr_sk, msg, &extra, label, &mut sig_actual)
-            .expect("sr25519 sign_deterministic");
-        __conformance::sr25519_sign_with_seed(&sr_sk, msg, label, &lean_sr_det, &mut sig_from_lean)
-            .expect("sr25519 sign_with_seed det");
-        assert_eq!(sig_actual, sig_from_lean, "sr25519-det signature mismatch");
-
-        // 2. Sr25519::sign (hedged) vs Lean sr25519-hedged seed
-        Sr25519::sign(&sr_sk, msg, label, &mut FixedRng(extra), &mut sig_actual)
-            .expect("sr25519 sign hedged");
-        __conformance::sr25519_sign_with_seed(
-            &sr_sk,
-            msg,
-            label,
-            &lean_sr_hedged,
-            &mut sig_from_lean,
-        )
-        .expect("sr25519 sign_with_seed hedged");
-        assert_eq!(
-            sig_actual, sig_from_lean,
-            "sr25519-hedged signature mismatch"
-        );
-
-        // 3 & 4. Sr25519 VRF deterministic & hedged vs Lean VRF seeds
-        #[cfg(feature = "vrf")]
-        {
-            use pqhybridsign::vrf::{ClassicalVrf, PRE_OUTPUT_LEN};
-            let mut pre_actual = [0u8; PRE_OUTPUT_LEN];
-            let mut pf_actual = [0u8; Sr25519::PROOF_LEN];
-            let mut pre_lean = [0u8; PRE_OUTPUT_LEN];
-            let mut pf_lean = [0u8; Sr25519::PROOF_LEN];
-
-            Sr25519::vrf_evaluate_deterministic(
-                &sr_sk,
-                label,
-                msg,
-                &mut pre_actual,
-                &mut pf_actual,
-            )
-            .expect("sr25519 vrf_evaluate_deterministic");
-            __conformance::sr25519_vrf_eval_with_seed(
-                &sr_sk,
-                label,
-                msg,
-                &lean_sr_vrf_det,
-                &mut pre_lean,
-                &mut pf_lean,
-            )
-            .expect("sr25519 vrf det from lean");
-            assert_eq!(pre_actual, pre_lean, "sr25519-vrf-det pre_output mismatch");
-            assert_eq!(pf_actual, pf_lean, "sr25519-vrf-det proof mismatch");
-
-            Sr25519::vrf_evaluate(
-                &sr_sk,
-                label,
-                msg,
-                &mut FixedRng(extra),
-                &mut pre_actual,
-                &mut pf_actual,
-            )
-            .expect("sr25519 vrf_evaluate hedged");
-            __conformance::sr25519_vrf_eval_with_seed(
-                &sr_sk,
-                label,
-                msg,
-                &lean_sr_vrf_hedged,
-                &mut pre_lean,
-                &mut pf_lean,
-            )
-            .expect("sr25519 vrf hedged from lean");
-            assert_eq!(
-                pre_actual, pre_lean,
-                "sr25519-vrf-hedged pre_output mismatch"
-            );
-            assert_eq!(pf_actual, pf_lean, "sr25519-vrf-hedged proof mismatch");
-        }
-        #[cfg(not(feature = "vrf"))]
-        let _ = (lean_sr_vrf_det, lean_sr_vrf_hedged);
-
-        // 5. Falcon512::sign_deterministic vs Lean falcon-det seed
-        let mut fn_actual = [0u8; Falcon512::SIGNATURE_LEN];
-        let mut fn_from_lean = [0u8; Falcon512::SIGNATURE_LEN];
-        Falcon512::sign_deterministic(&fn_sk, msg, &extra, &mut fn_actual)
-            .expect("falcon sign_deterministic");
-        __conformance::falcon512_sign_with_seed(&fn_sk, msg, &lean_fn_det, &mut fn_from_lean)
-            .expect("falcon sign_with_seed det");
-        assert_eq!(fn_actual, fn_from_lean, "falcon-det signature mismatch");
-
-        // 6. Falcon512::sign (hedged) vs Lean falcon-hedged seed
-        Falcon512::sign(&fn_sk, msg, &mut FixedRng(extra), &mut fn_actual)
-            .expect("falcon sign hedged");
-        __conformance::falcon512_sign_with_seed(&fn_sk, msg, &lean_fn_hedged, &mut fn_from_lean)
-            .expect("falcon sign_with_seed hedged");
-        assert_eq!(fn_actual, fn_from_lean, "falcon-hedged signature mismatch");
-    }
-
-    // 2j. LeafPolicyMachine trace parity (Rust vs Lean).
+    // 2i. LeafPolicyMachine trace parity (Rust vs Lean).
+    //     (Internal NONCE_SEED and private DOMAIN_CONSTANT parity live in
+    //     `src/lean_internal_conformance.rs` under `#[cfg(test)]` so zero
+    //     internal signing hooks are exposed in the published crate.)
     {
         let mono_ops = [
             "A:0", "S:bmp", "S:mono", "A:1", "A:1", "S:bmp", "A:5", "A:3", "S:rec", "A:6", "R",
@@ -1053,7 +840,7 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
         expected.push(("POLICY_TRACE_BMP", rust_bmp));
     }
 
-    // 2k. StatelessBudgetStore trace parity (Rust vs Lean).
+    // 2j. StatelessBudgetStore trace parity (Rust vs Lean).
     {
         let ops = [
             (true, true),
@@ -1072,53 +859,9 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
         expected.push(("BUDGET_TRACE", rust_budget));
     }
 
-    // 2l. Complete Domain Constant & Suite/Rotation Label Parity against
-    //     compiled `pqhybridsign` library constants (all 25 `namedDomainConstants`
-    //     + all 6 active suite labels + both active rotation labels).
+    // 2k. Public SHRINCS Keccak-256 domain preimages and all 6 active suite
+    //     labels + both active rotation labels.
     {
-        let direct_domain_names: Vec<&str> = vec![
-            "keyCommitmentDomain",
-            "hkdfSalt",
-            "hkdfClassicalPrefix",
-            "hkdfPqPrefix",
-            "hkdfJunctionPrefix",
-            "hkdfVrfStatelessPrefix",
-            "sr25519NonceSeedDomain",
-            "sr25519HedgedSeedDomain",
-            "falconNonceSeedDomain",
-            "falconHedgedSeedDomain",
-            "keyIdentityDomain",
-            #[cfg(feature = "vrf")]
-            "sr25519VrfNonceSeedDomain",
-            #[cfg(feature = "vrf")]
-            "sr25519VrfHedgedSeedDomain",
-            #[cfg(feature = "vrf")]
-            "vrfBindingDomain",
-            #[cfg(feature = "vrf")]
-            "vrfDomain",
-            #[cfg(feature = "vrf")]
-            "vrfInputDomain",
-            #[cfg(feature = "vrf")]
-            "ed25519VrfHkdfSalt",
-            #[cfg(feature = "mnemonic")]
-            "quipHdMasterKey",
-            #[cfg(feature = "mnemonic")]
-            "bip32Ed25519MasterKey",
-            #[cfg(feature = "mnemonic")]
-            "substrateEd25519Hdkd",
-            #[cfg(feature = "mnemonic")]
-            "bip39MnemonicSaltPrefix",
-        ];
-        for name in direct_domain_names {
-            let rust_bytes = __conformance::domain_constant(name)
-                .unwrap_or_else(|| panic!("missing library domain constant `{name}`"));
-            cmds.push(format!("DOMAIN_CONSTANT\t{name}"));
-            expected.push(("DOMAIN_CONSTANT", format!("OK {}", hex::encode(rust_bytes))));
-        }
-
-        // Cross-check SHRINCS Keccak-256 preimages and rotation domain separator
-        // prefix directly against `HYBRID_DOMAIN_SEPARATOR`, `HYBRID_ACTION_TYPE`,
-        // and `rotation_domain_separator`.
         let preimage_cmds = vec![
             "DOMAIN_CONSTANT\tshrincsDomainSeparatorPreimage".to_string(),
             "DOMAIN_CONSTANT\tshrincsActionTypePreimage".to_string(),

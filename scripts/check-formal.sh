@@ -342,6 +342,13 @@ for profile in "${PROFILES[@]}"; do
     -p pqhybridsign \
     --no-default-features \
     --features "std,mnemonic,vrf,${profile}" \
+    --lib lean_internal_conformance
+  PQHS_REQUIRE_LEAN_CONFORMANCE=1 cargo test \
+    --manifest-path "${REPO_ROOT}/Cargo.toml" \
+    --locked \
+    -p pqhybridsign \
+    --no-default-features \
+    --features "std,mnemonic,vrf,${profile}" \
     --test lean_conformance
 done
 
