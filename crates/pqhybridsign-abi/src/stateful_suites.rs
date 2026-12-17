@@ -16,6 +16,8 @@
 //! [`sign_stateful`]'s documentation for why `sk_out` is written even when
 //! the call fails.
 
+use zeroize::Zeroize;
+
 use pqhybridsign::budget::StatelessBudgetStore;
 use pqhybridsign::shrincs::{EdSh, SrSh};
 use pqhybridsign::stateful::{KeyIdentity, LeafJournal, StatefulHybridSignatureScheme};
@@ -80,9 +82,18 @@ fn keygen_stateful<S: StatefulSuite>(
     pk_out: &mut [u8],
 ) -> Result<(), AbiError> {
     let seed: &[u8; 32] = seed.try_into().map_err(|_| AbiError::BadLength)?;
-    let (sk, pk) = keygen::<S>(seed, max_stateful_signatures)?;
-    write_exact(sk_out, &sk.export()?)?;
-    write_exact(pk_out, pk.as_ref())
+    if sk_out.len() != SecretKey::<S>::exported_len() || pk_out.len() != S::VERIFY_PUBLIC_KEY_LEN {
+        return Err(AbiError::BadLength);
+    }
+    let result = (|| {
+        let (sk, pk) = keygen::<S>(seed, max_stateful_signatures)?;
+        write_exact(sk_out, &sk.export()?)?;
+        write_exact(pk_out, pk.as_ref())
+    })();
+    if result.is_err() {
+        sk_out.zeroize();
+    }
+    result
 }
 
 /// The identity of the key `public_key` describes.
@@ -1378,6 +1389,24 @@ mod tests {
                     suite, &stored, &bundle, b"m", b"", &oversized
                 ),
                 Ok(false)
+            );
+        }
+    }
+
+    #[test]
+    fn keygen_stateful_preflights_pk_out_and_leaves_sk_out_clean() {
+        for suite in [Suite::EdSh, Suite::SrSh] {
+            let mut sk_out = vec![0xAAu8; crate::secret_key_len(suite)];
+            // 64 bytes is `stored_public_key_len`, a common mistake for `pk_out`
+            // (which must be `public_key_len`, 196 bytes).
+            let mut wrong_pk_out = vec![0u8; crate::stored_public_key_len(suite)];
+            assert_eq!(
+                keygen_stateful_from_seed(suite, &[7u8; 32], 4, &mut sk_out, &mut wrong_pk_out),
+                Err(AbiError::BadLength)
+            );
+            assert!(
+                sk_out.iter().all(|&b| b == 0xAA),
+                "bad pk_out length must fail before keygen writes secret bytes into sk_out"
             );
         }
     }

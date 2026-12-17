@@ -329,4 +329,29 @@ mod tests {
         };
         assert_eq!(rc, PQHS_OK);
     }
+
+    #[test]
+    fn stateful_keygen_with_wrong_pk_out_leaves_sk_out_untouched() {
+        let mut sk = vec![0xAAu8; pqhybridsign_abi::secret_key_len(pqhybridsign_abi::Suite::EdSh)];
+        let mut wrong_pk =
+            vec![0u8; pqhybridsign_abi::stored_public_key_len(pqhybridsign_abi::Suite::EdSh)];
+        let seed = [3u8; 32];
+        let rc = unsafe {
+            pqhs_keygen_stateful_from_seed(
+                5,
+                seed.as_ptr(),
+                seed.len(),
+                4,
+                sk.as_mut_ptr(),
+                sk.len(),
+                wrong_pk.as_mut_ptr(),
+                wrong_pk.len(),
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_BAD_LENGTH);
+        assert!(
+            sk.iter().all(|&b| b == 0xAA),
+            "bad pk_out length must not write secret key bytes into sk_out"
+        );
+    }
 }
