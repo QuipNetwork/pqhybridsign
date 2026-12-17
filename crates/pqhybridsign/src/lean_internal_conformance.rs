@@ -345,7 +345,10 @@ fn internal_hooks_match_lean_4_formal_specification_byte_for_byte() {
                     codes.iter().map(hex::encode).collect::<Vec<_>>().join(" ")
                 )
             };
-            cmds.push(std::format!("CHAIN_CODES\t{}", hex::encode(path.as_bytes())));
+            cmds.push(std::format!(
+                "CHAIN_CODES\t{}",
+                hex::encode(path.as_bytes())
+            ));
             expected.push(("CHAIN_CODES_OK", exp_codes));
         }
 

@@ -9,8 +9,7 @@ use pqhybridsign::stateful_composite::{self, SecretKey};
 use pqhybridsign::suite::StatefulSuite;
 
 /// Maximum one-time leaf capacity accepted by stateful key generation (`1..=4096`).
-pub const STATEFUL_LEAF_CAPACITY_LIMIT: u32 =
-    <EdSh as StatefulSuite>::Pq::LEAF_CAPACITY_LIMIT;
+pub const STATEFUL_LEAF_CAPACITY_LIMIT: u32 = <EdSh as StatefulSuite>::Pq::LEAF_CAPACITY_LIMIT;
 
 use crate::error::AbiError;
 use crate::stack::{wiped, StackDepth};
@@ -92,16 +91,16 @@ impl StatefulKeyHandle {
         pk_out: &mut [u8],
     ) -> Result<Self, AbiError> {
         match suite {
-            Suite::EdSh => keygen_handle::<EdSh>(seed, max_stateful_signatures, pk_out).map(|sk| {
-                Self {
+            Suite::EdSh => {
+                keygen_handle::<EdSh>(seed, max_stateful_signatures, pk_out).map(|sk| Self {
                     inner: Box::new(Inner::EdSh(sk)),
-                }
-            }),
-            Suite::SrSh => keygen_handle::<SrSh>(seed, max_stateful_signatures, pk_out).map(|sk| {
-                Self {
+                })
+            }
+            Suite::SrSh => {
+                keygen_handle::<SrSh>(seed, max_stateful_signatures, pk_out).map(|sk| Self {
                     inner: Box::new(Inner::SrSh(sk)),
-                }
-            }),
+                })
+            }
             Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
                 Err(AbiError::WrongEntryPointForSuite)
             }

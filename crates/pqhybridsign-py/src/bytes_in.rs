@@ -60,9 +60,7 @@ pub(crate) fn extract_bytes(
 /// because `bool` subclasses `int` in Python.
 pub(crate) fn extract_u32_no_bool(obj: &Bound<'_, PyAny>) -> PyResult<u32> {
     if obj.is_instance_of::<PyBool>() {
-        return Err(PyTypeError::new_err(
-            "expected an integer, not a boolean",
-        ));
+        return Err(PyTypeError::new_err("expected an integer, not a boolean"));
     }
     obj.extract::<u32>()
 }
@@ -70,9 +68,7 @@ pub(crate) fn extract_u32_no_bool(obj: &Bound<'_, PyAny>) -> PyResult<u32> {
 /// Extract a `u8` integer argument, rejecting Python `bool` (`True`/`False`).
 pub(crate) fn extract_u8_no_bool(obj: &Bound<'_, PyAny>) -> PyResult<u8> {
     if obj.is_instance_of::<PyBool>() {
-        return Err(PyTypeError::new_err(
-            "expected an integer, not a boolean",
-        ));
+        return Err(PyTypeError::new_err("expected an integer, not a boolean"));
     }
     obj.extract::<u8>()
 }

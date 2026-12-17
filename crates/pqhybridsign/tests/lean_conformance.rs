@@ -747,10 +747,7 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
                 "Rust must reject bad path `{bad_path}`"
             );
             cmds.push(format!("CHAIN_CODES\t{}", hex::encode(bad_path.as_bytes())));
-            expected.push((
-                "CHAIN_CODES_ERR",
-                "ERR invalid-derivation-path".to_string(),
-            ));
+            expected.push(("CHAIN_CODES_ERR", "ERR invalid-derivation-path".to_string()));
         }
 
         // R3-07: Legal NFC non-ASCII paths (e.g. "//é") are ACCEPTED by Rust
@@ -765,7 +762,10 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
                 substrate_ed25519_seed(mnemonic, "", valid_nfc).is_ok(),
                 "Rust substrate_ed25519_seed must accept NFC `{valid_nfc}`"
             );
-            cmds.push(format!("CHAIN_CODES\t{}", hex::encode(valid_nfc.as_bytes())));
+            cmds.push(format!(
+                "CHAIN_CODES\t{}",
+                hex::encode(valid_nfc.as_bytes())
+            ));
             expected.push((
                 "CHAIN_CODES_NON_ASCII_OOD",
                 "ERR unsupported-non-ascii".to_string(),
