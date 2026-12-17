@@ -486,18 +486,6 @@ pub unsafe extern "C" fn pqhs_vrf_key_derive(
             Ok(s) => s,
             Err(e) => return e,
         };
-        // Checked here, before the root or pk_out lengths are examined,
-        // because the suite determines which length is even correct: a
-        // length verdict on a suite this entry point does not serve tells
-        // the caller nothing true. Written in terms of the suites this
-        // entry point DOES serve, so a seventh suite added later is
-        // refused by default rather than admitted by default.
-        if !matches!(
-            suite,
-            pqhybridsign_abi::Suite::EdSh | pqhybridsign_abi::Suite::SrSh
-        ) {
-            return crate::error::PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE;
-        }
         if let Err(e) = check_no_aliasing(
             &[(root, root_len)],
             &[
@@ -506,6 +494,18 @@ pub unsafe extern "C" fn pqhs_vrf_key_derive(
             ],
         ) {
             return e;
+        }
+        // Checked after null-pointer and aliasing validation, before the
+        // suite-specific root/pk_out lengths are examined: a length verdict on
+        // a suite this entry point does not serve tells the caller nothing
+        // true. Written in terms of the suites this entry point DOES serve, so
+        // a seventh suite added later is refused by default rather than
+        // admitted by default.
+        if !matches!(
+            suite,
+            pqhybridsign_abi::Suite::EdSh | pqhybridsign_abi::Suite::SrSh
+        ) {
+            return crate::error::PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE;
         }
         let root = match unsafe { borrow_slice(root, root_len) } {
             Ok(s) => s,
@@ -1783,6 +1783,40 @@ mod tests {
             assert_eq!(rc, PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE, "suite {code}");
             assert!(key_out.is_null(), "suite {code} left *out untouched");
         }
+    }
+
+    #[test]
+    fn vrf_key_derive_reports_null_pointer_before_wrong_suite_family() {
+        let mut key_out: *mut PqhsVrfKey = std::ptr::null_mut();
+        let mut pk = [0u8; 64];
+        let root = [7u8; 32];
+        // Null root with nonzero len must fail with PQHS_ERR_NULL_POINTER
+        // even when `suite` is a stateless suite (uniform null-first ordering).
+        let rc = unsafe {
+            pqhs_vrf_key_derive(
+                1,
+                std::ptr::null(),
+                root.len(),
+                pk.as_mut_ptr(),
+                pk.len(),
+                &mut key_out,
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_NULL_POINTER);
+        assert!(key_out.is_null());
+
+        let rc = unsafe {
+            pqhs_vrf_key_derive(
+                1,
+                root.as_ptr(),
+                root.len(),
+                std::ptr::null_mut(),
+                pk.len(),
+                &mut key_out,
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_NULL_POINTER);
+        assert!(key_out.is_null());
     }
 
     #[test]
