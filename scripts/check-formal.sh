@@ -40,14 +40,31 @@ resolve_tool() {
 LAKE_BIN="$(resolve_tool "${LAKE_BIN:-}" lake)"
 LEAN_BIN="$(resolve_tool "${LEAN_BIN:-}" lean)"
 
-echo "==> [1/5] Building Lean 4 formalization (${LAKE_BIN})"
+TOOLCHAIN_FILE="${REPO_ROOT}/formal/lean-toolchain"
+TOOLCHAIN_SPEC="$(tr -d '[:space:]' < "${TOOLCHAIN_FILE}")"
+EXPECTED_LEAN_VER="${TOOLCHAIN_SPEC#*:v}"
+if [[ -z "${EXPECTED_LEAN_VER}" || "${EXPECTED_LEAN_VER}" == "${TOOLCHAIN_SPEC}" ]]; then
+  echo "error: could not parse Lean version from ${TOOLCHAIN_FILE}: ${TOOLCHAIN_SPEC}" >&2
+  exit 1
+fi
+if [[ -n "${LEAN_VERSION:-}" && "${LEAN_VERSION}" != "${EXPECTED_LEAN_VER}" ]]; then
+  echo "error: LEAN_VERSION (${LEAN_VERSION}) does not match ${TOOLCHAIN_FILE} (${EXPECTED_LEAN_VER})" >&2
+  exit 1
+fi
+ACTUAL_LEAN_VERSION_LINE="$(cd "${REPO_ROOT}/formal" && "${LEAN_BIN}" --version)"
+if [[ "${ACTUAL_LEAN_VERSION_LINE}" != *"version ${EXPECTED_LEAN_VER},"* && "${ACTUAL_LEAN_VERSION_LINE}" != *"version ${EXPECTED_LEAN_VER})"* ]]; then
+  echo "error: ${LEAN_BIN} --version does not match ${TOOLCHAIN_FILE} (${EXPECTED_LEAN_VER}): ${ACTUAL_LEAN_VERSION_LINE}" >&2
+  exit 1
+fi
+
+echo "==> [1/5] Building Lean 4 formalization (${LAKE_BIN}, Lean v${EXPECTED_LEAN_VER}, warningAsError=true)"
 (
   cd "${REPO_ROOT}/formal"
   "${LAKE_BIN}" build
 )
 
-echo "==> [2/5] Checking for sorry or custom axiom declarations in formal/PQHybridSign/"
-python3 - "${REPO_ROOT}/formal/PQHybridSign" <<'PY'
+echo "==> [2/5] Checking for forbidden escape hatches across formal/**/*.lean"
+python3 - "${REPO_ROOT}/formal" <<'PY'
 import pathlib
 import re
 import sys
@@ -94,26 +111,49 @@ def strip_lean_comments_and_strings(src: str) -> str:
             elif ch == '"':
                 in_string = True
                 i += 1
+            elif ch == "'" and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] in ("_", "'"))):
+                # Skip Lean character literals ('x', '\"', '\'', '\xNN', '\uNNNN')
+                # so '"' cannot toggle `in_string` and blind the scanner.
+                if i + 2 < n and src[i + 1] == "\\":
+                    j = i + 2
+                    if j < n:
+                        j += 1
+                    while j < n and src[j] != "'" and src[j] != "\n":
+                        j += 1
+                    if j < n and src[j] == "'":
+                        out.append(" ")
+                        i = j + 1
+                    else:
+                        out.append(ch)
+                        i += 1
+                elif i + 2 < n and src[i + 1] != "\n" and src[i + 2] == "'":
+                    out.append(" ")
+                    i += 3
+                else:
+                    out.append(ch)
+                    i += 1
             else:
                 out.append(ch)
                 i += 1
     return "".join(out)
 
 bad = []
-pattern = re.compile(r"\b(sorry|axiom)\b")
+pattern = re.compile(r"\b(sorry|sorryAx|admit|axiom|unsafe|implemented_by|extern)\b")
 for path in sorted(root.rglob("*.lean")):
+    if ".lake" in path.relative_to(root).parts:
+        continue
     cleaned = strip_lean_comments_and_strings(path.read_text(encoding="utf-8"))
     for lineno, line in enumerate(cleaned.splitlines(), start=1):
         m = pattern.search(line)
         if m:
-            bad.append(f"{path}:{lineno}: forbidden keyword '{m.group(1)}'")
+            bad.append(f"{path}:{lineno}: forbidden token '{m.group(1)}'")
 
 if bad:
     for item in bad:
         print(f"error: {item}", file=sys.stderr)
     sys.exit(1)
 
-print("    OK: zero sorry / custom axiom declarations found.")
+print("    OK: zero forbidden tokens (sorry/sorryAx/admit/axiom/unsafe/implemented_by/extern) found.")
 PY
 
 echo "==> [3/5] Auditing #print axioms PQHybridSign.Audit.masterConformanceWitness"

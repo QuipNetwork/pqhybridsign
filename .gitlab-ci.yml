@@ -691,16 +691,17 @@ c-residue:
 # axioms and exact core axioms on masterConformanceWitness, runs
 # pqhs-spec-check --self-test, and enforces PQHS_REQUIRE_LEAN_CONFORMANCE=1
 # differential conformance across all four SHRINCS profiles and pqhybridsign-abi.
-# Lean 4 v4.37.0 is fetched directly from the official GitHub release and
-# pinned by SHA-256 so this job stays independent of the Rust CI toolchain image.
+# Lean 4 v4.36.0 (published 2026-11-16, satisfying the 7-day release cooldown)
+# is fetched directly from the official GitHub release and pinned by SHA-256 so
+# this job stays independent of the Rust CI toolchain image.
 formal:
   extends: [.everywhere, .toolchain]
   stage: test
   timeout: 20m
   variables:
-    LEAN_VERSION: "4.37.0"
-    LEAN_TARBALL_URL: "https://github.com/leanprover/lean4/releases/download/v4.37.0/lean-4.37.0-linux.tar.zst"
-    LEAN_TARBALL_SHA256: "7b808df6098591a7f3ce1d473e7a6d55043683fc9fb35242db744ce871f25a43"
+    LEAN_VERSION: "4.36.0"
+    LEAN_TARBALL_URL: "https://github.com/leanprover/lean4/releases/download/v${LEAN_VERSION}/lean-${LEAN_VERSION}-linux.tar.zst"
+    LEAN_TARBALL_SHA256: "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb"
   script:
     - |
       set -euo pipefail
@@ -716,7 +717,7 @@ formal:
         echo "error: failed to locate lake/lean binaries in extracted Lean archive" >&2
         exit 1
       fi
-      LAKE_BIN="${LAKE_PATH}" LEAN_BIN="${LEAN_PATH_BIN}" bash scripts/check-formal.sh
+      LEAN_VERSION="${LEAN_VERSION}" LAKE_BIN="${LAKE_PATH}" LEAN_BIN="${LEAN_PATH_BIN}" bash scripts/check-formal.sh
 
 python:
   extends: [.everywhere, .toolchain]
