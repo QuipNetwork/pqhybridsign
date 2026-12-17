@@ -2,10 +2,15 @@
 //! An imported stateful secret key, held across signing calls.
 
 use pqhybridsign::budget::StatelessBudgetStore;
+use pqhybridsign::component::PqStatefulScheme;
 use pqhybridsign::shrincs::{EdSh, SrSh};
 use pqhybridsign::stateful::{KeyIdentity, LeafJournal, StatefulHybridSignatureScheme};
-use pqhybridsign::stateful_composite::SecretKey;
+use pqhybridsign::stateful_composite::{self, SecretKey};
 use pqhybridsign::suite::StatefulSuite;
+
+/// Maximum one-time leaf capacity accepted by stateful key generation (`1..=4096`).
+pub const STATEFUL_LEAF_CAPACITY_LIMIT: u32 =
+    <EdSh as StatefulSuite>::Pq::LEAF_CAPACITY_LIMIT;
 
 use crate::error::AbiError;
 use crate::stack::{wiped, StackDepth};
@@ -54,6 +59,55 @@ enum Inner {
 }
 
 impl StatefulKeyHandle {
+    /// Generate a stateful keypair from a 32-byte root `seed` and hold the
+    /// resulting key directly, writing the verify-form public key into `pk_out`.
+    ///
+    /// Unlike [`crate::keygen_stateful_from_seed`] followed by [`Self::open`],
+    /// this derives the SHRINCS hypertree root once instead of twice (~47s
+    /// instead of ~94s at the `128s` profiles).
+    ///
+    /// # Errors
+    ///
+    /// [`AbiError::WrongEntryPointForSuite`] for EdMl44-SrFn512.
+    /// [`AbiError::BadLength`] if `seed` is not 32 bytes or `pk_out` is not
+    /// [`crate::public_key_len`] bytes for `suite`.
+    /// [`AbiError::ComponentFailure`] if `max_stateful_signatures` is zero or
+    /// exceeds [`STATEFUL_LEAF_CAPACITY_LIMIT`].
+    pub fn keygen_from_seed(
+        suite: Suite,
+        seed: &[u8],
+        max_stateful_signatures: u32,
+        pk_out: &mut [u8],
+    ) -> Result<Self, AbiError> {
+        wiped(StackDepth::Small, || {
+            Self::keygen_from_seed_unwiped(suite, seed, max_stateful_signatures, pk_out)
+        })
+    }
+
+    /// The body of [`Self::keygen_from_seed`], which runs it under the stack wipe.
+    fn keygen_from_seed_unwiped(
+        suite: Suite,
+        seed: &[u8],
+        max_stateful_signatures: u32,
+        pk_out: &mut [u8],
+    ) -> Result<Self, AbiError> {
+        match suite {
+            Suite::EdSh => keygen_handle::<EdSh>(seed, max_stateful_signatures, pk_out).map(|sk| {
+                Self {
+                    inner: Box::new(Inner::EdSh(sk)),
+                }
+            }),
+            Suite::SrSh => keygen_handle::<SrSh>(seed, max_stateful_signatures, pk_out).map(|sk| {
+                Self {
+                    inner: Box::new(Inner::SrSh(sk)),
+                }
+            }),
+            Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
+                Err(AbiError::WrongEntryPointForSuite)
+            }
+        }
+    }
+
     /// Import `sk` once and hold it.
     ///
     /// This is the call that costs about 47 seconds at the 128s profiles.
@@ -140,6 +194,25 @@ impl core::fmt::Debug for StatefulKeyHandle {
             .field("suite", &self.suite())
             .finish_non_exhaustive()
     }
+}
+
+fn keygen_handle<S: StatefulSuite>(
+    seed: &[u8],
+    max_stateful_signatures: u32,
+    pk_out: &mut [u8],
+) -> Result<SecretKey<S>, AbiError> {
+    let seed: &[u8; 32] = seed.try_into().map_err(|_| AbiError::BadLength)?;
+    if pk_out.len() != S::VERIFY_PUBLIC_KEY_LEN {
+        return Err(AbiError::BadLength);
+    }
+    if max_stateful_signatures == 0
+        || max_stateful_signatures > <S::Pq as PqStatefulScheme>::LEAF_CAPACITY_LIMIT
+    {
+        return Err(AbiError::ComponentFailure);
+    }
+    let (sk, pk) = stateful_composite::keygen::<S>(seed, max_stateful_signatures)?;
+    pk_out.copy_from_slice(pk.as_ref());
+    Ok(sk)
 }
 
 fn import_checked<S: StatefulSuite>(sk: &[u8]) -> Result<SecretKey<S>, AbiError> {
@@ -468,6 +541,53 @@ mod tests {
         // `crate::verify` accepts only the stateful path for EdSh/SrSh; a
         // stateless-path signature is checked with `verify_stateless`.
         assert!(verify_stateless(suite, &pk, b"m", b"c", &sig[..n]).unwrap());
+    }
+
+    #[test]
+    fn keygen_from_seed_matches_buffer_keygen_without_reimport() {
+        for suite in [Suite::EdSh, Suite::SrSh] {
+            let (sk_buf, pk_buf) = fresh_key(suite);
+            let mut pk = vec![0u8; crate::public_key_len(suite)];
+            let handle = StatefulKeyHandle::keygen_from_seed(suite, &[7u8; 32], 4, &mut pk)
+                .expect("keygen_from_seed");
+            assert_eq!(pk, pk_buf);
+            let mut exported = vec![0u8; secret_key_len(suite)];
+            handle.export(&mut exported).expect("export");
+            assert_eq!(exported, sk_buf);
+            assert_eq!(
+                handle.key_identity(),
+                crate::key_identity(suite, &pk_buf).expect("key_identity")
+            );
+        }
+
+        let mut pk = vec![0u8; crate::public_key_len(Suite::EdSh)];
+        assert_eq!(
+            StatefulKeyHandle::keygen_from_seed(Suite::EdMl44, &[7u8; 32], 4, &mut pk).unwrap_err(),
+            AbiError::WrongEntryPointForSuite
+        );
+        assert_eq!(
+            StatefulKeyHandle::keygen_from_seed(Suite::EdSh, &[7u8; 31], 4, &mut pk).unwrap_err(),
+            AbiError::BadLength
+        );
+        assert_eq!(
+            StatefulKeyHandle::keygen_from_seed(Suite::EdSh, &[7u8; 32], 4, &mut [0u8; 7])
+                .unwrap_err(),
+            AbiError::BadLength
+        );
+        assert_eq!(
+            StatefulKeyHandle::keygen_from_seed(Suite::EdSh, &[7u8; 32], 0, &mut pk).unwrap_err(),
+            AbiError::ComponentFailure
+        );
+        assert_eq!(
+            StatefulKeyHandle::keygen_from_seed(
+                Suite::EdSh,
+                &[7u8; 32],
+                STATEFUL_LEAF_CAPACITY_LIMIT + 1,
+                &mut pk
+            )
+            .unwrap_err(),
+            AbiError::ComponentFailure
+        );
     }
 
     #[test]

@@ -82,7 +82,10 @@ mod verify;
 mod vrf;
 
 pub use error::AbiError;
-pub use handle::{sign_stateful_with_handle, sign_stateless_with_handle, StatefulKeyHandle};
+pub use handle::{
+    sign_stateful_with_handle, sign_stateless_with_handle, StatefulKeyHandle,
+    STATEFUL_LEAF_CAPACITY_LIMIT,
+};
 pub use seed::{
     bip39_root_seed_from_mnemonic, derive_hard_junction, derive_hard_junction_path,
     ed25519_bip44_seed, pq_seed, substrate_ed25519_seed, substrate_sr25519_seed,

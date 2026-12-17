@@ -1310,3 +1310,51 @@ def test_an_entropy_failure_raises_entropy_failure_error(tmp_path):
         "True",
     ]
     assert not issubclass(phs.EntropyFailureError, phs.ComponentFailureError)
+
+
+@pytest.mark.parametrize("bad_leaf", [False, True])
+def test_journal_next_leaf_rejects_boolean(bad_leaf):
+    journal = MemoryJournal()
+    sk, _pk = phs.keygen_stateful_from_seed(
+        phs.Suite.ED_SH, bytes([0x91]) * 32, 4, journal, MemoryBudget()
+    )
+    bound_id = journal.bound_key()
+
+    class BoolNextLeafJournal:
+        def commit(self, leaf):
+            raise AssertionError("commit must not run when next_leaf returns bool")
+
+        def next_leaf(self):
+            return bad_leaf
+
+        def bound_key(self):
+            return bound_id
+
+        def bind_key(self, identity):
+            raise AssertionError("bind_key must not run")
+
+    loaded = phs.load_stateful_secret_key(
+        phs.Suite.ED_SH, sk.export(), BoolNextLeafJournal(), MemoryBudget()
+    )
+    with pytest.raises(TypeError, match="boolean"):
+        loaded.sign_stateful(b"msg", b"ctx")
+
+
+def test_integer_entry_points_reject_booleans():
+    for flag in (False, True):
+        with pytest.raises(TypeError, match="boolean"):
+            phs.Suite.from_code(flag)
+        with pytest.raises(TypeError, match="boolean"):
+            phs.keygen_stateful_from_seed(
+                phs.Suite.ED_SH, bytes(32), flag, MemoryJournal(), MemoryBudget()
+            )
+        root = bytes(64)
+        with pytest.raises(TypeError, match="boolean"):
+            phs.pq_seed(phs.Suite.ED_ML_44, root, account=flag)
+        with pytest.raises(TypeError, match="boolean"):
+            phs.pq_seed(phs.Suite.ED_ML_44, root, index=flag)
+        with pytest.raises(TypeError, match="boolean"):
+            phs.ed25519_bip44_seed(root, account=flag)
+        with pytest.raises(TypeError, match="boolean"):
+            phs.ed25519_bip44_seed(root, index=flag)
+

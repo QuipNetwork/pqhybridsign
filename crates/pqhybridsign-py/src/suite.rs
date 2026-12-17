@@ -15,6 +15,7 @@
 
 use pyo3::prelude::*;
 
+use crate::bytes_in::extract_u8_no_bool;
 use crate::errors::to_py_err;
 
 /// One of the six hybrid suites `pqhybridsign` ships.
@@ -62,7 +63,7 @@ impl PySuite {
     ///
     /// `InvalidSuiteError` if `code` is not one of `1` through `6`.
     #[staticmethod]
-    fn from_code(code: u8) -> PyResult<Self> {
+    fn from_code(#[pyo3(from_py_with = extract_u8_no_bool)] code: u8) -> PyResult<Self> {
         let suite = pqhybridsign_abi::Suite::from_code(code).map_err(to_py_err)?;
         Self::from_abi(suite).ok_or_else(|| to_py_err(pqhybridsign_abi::AbiError::InvalidSuite))
     }

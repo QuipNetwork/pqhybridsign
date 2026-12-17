@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 
 use pqhybridsign_abi::{AbiError, BIP39_ROOT_SEED_LEN, CHAIN_CODE_LEN, ROOT_SEED_LEN};
 
-use crate::bytes_in::extract_bytes;
+use crate::bytes_in::{extract_bytes, extract_u32_no_bool};
 use crate::errors::to_py_err;
 use crate::suite::PySuite;
 
@@ -79,8 +79,8 @@ fn pq_seed(
     py: Python<'_>,
     suite: PySuite,
     root: &Bound<'_, PyAny>,
-    account: u32,
-    index: u32,
+    #[pyo3(from_py_with = extract_u32_no_bool)] account: u32,
+    #[pyo3(from_py_with = extract_u32_no_bool)] index: u32,
 ) -> PyResult<Py<PyBytes>> {
     let suite: pqhybridsign_abi::Suite = suite.into();
     if suite.is_stateful() {
@@ -105,8 +105,8 @@ fn pq_seed(
 fn ed25519_bip44_seed(
     py: Python<'_>,
     root: &Bound<'_, PyAny>,
-    account: u32,
-    index: u32,
+    #[pyo3(from_py_with = extract_u32_no_bool)] account: u32,
+    #[pyo3(from_py_with = extract_u32_no_bool)] index: u32,
 ) -> PyResult<Py<PyBytes>> {
     let root = bip39_root_seed(py, root)?;
     seed_bytes::<ROOT_SEED_LEN>(py, |out| {
