@@ -200,12 +200,16 @@ private def runBudgetTrace (cap : Nat) (opsCsv : String) : String :=
       | _ => "ERR bad-op"
   go 0 ops []
 
-private def substrateEd25519Derive (entropy password : Bytes) (path : String) : Except CoreError Bytes := do
+private def substrateEd25519Derive (entropy password : Bytes) (path : String) :
+    Except String Bytes := do
   -- Explicit ASCII/NFC precondition: reject non-ASCII password bytes rather
   -- than silently succeeding on decomposed UTF-8 that Rust rejects.
   if password.any (fun b => b.toNat ≥ 128) then
-    throw .invalidMnemonic
-  let codes ← deriveChainCodes path
+    throw "non-ascii-passphrase"
+  let codes ← match deriveChainCodes path with
+    | .ok cs => pure cs
+    | .unsupportedNonAscii => throw "unsupported-non-ascii"
+    | .invalidDerivationPath => throw "invalid-derivation-path"
   let fullSeed := pbkdf2HmacSha512 entropy (bip39MnemonicSaltPrefix ++ password) 2048 64
   let seed0 := fullSeed.take 32
   let prefixBytes := [UInt8.ofNat (substrateEd25519Hdkd.length <<< 2)] ++ substrateEd25519Hdkd
@@ -266,7 +270,15 @@ private def handleCommand (line : String) : String :=
       else
         match String.fromUTF8? (ByteArray.mk mnemBytes.toArray),
               String.fromUTF8? (ByteArray.mk passBytes.toArray) with
-        | some mnem, some pass => "OK " ++ toHex (bip39RootSeed mnem pass)
+        | some mnem, some pass =>
+          -- Non-ASCII JS whitespace (e.g. U+00A0, U+FEFF) is collapsed by
+          -- `normalizeMnemonic` to ASCII `' '`; guard non-ASCII word chars
+          -- afterwards so NFKD-dependent words fail explicitly out-of-domain.
+          let normalized := normalizeMnemonic mnem
+          if !isAsciiOnly normalized then
+            "ERR non-ascii-mnemonic"
+          else
+            "OK " ++ toHex (bip39RootSeed mnem pass)
         | _, _ => "ERR bad-utf8"
     | _, _ => "ERR bad-hex"
   | ["CHAIN_CODES", pathH] =>
@@ -277,10 +289,27 @@ private def handleCommand (line : String) : String :=
       | none => "ERR bad-utf8"
       | some pathStr =>
         match deriveChainCodes pathStr with
-        | .error e => "ERR " ++ reprStr e
+        | .unsupportedNonAscii => "ERR unsupported-non-ascii"
+        | .invalidDerivationPath => "ERR invalid-derivation-path"
         | .ok codes =>
           if codes.isEmpty then "OK"
           else "OK " ++ String.intercalate " " (codes.map toHex)
+  | ["CHAIN_CODES_NFC", nfcS, pathH] =>
+    match parseHex pathH with
+    | none => "ERR bad-hex"
+    | some pathBytes =>
+      match String.fromUTF8? (ByteArray.mk pathBytes.toArray) with
+      | none => "ERR bad-utf8"
+      | some pathStr =>
+        let isNfc? := if nfcS == "1" then some true else if nfcS == "0" then some false else none
+        match isNfc? with
+        | none => "ERR bad-args"
+        | some isNfc =>
+          match deriveChainCodesChecked isNfc pathStr with
+          | .error e => "ERR " ++ reprStr e
+          | .ok codes =>
+            if codes.isEmpty then "OK"
+            else "OK " ++ String.intercalate " " (codes.map toHex)
   | ["SUBSTRATE_ED25519", entH, passH, pathH] =>
     match parseHex entH, parseHex passH, parseHex pathH with
     | some ent, some pass, some pathBytes =>
@@ -288,7 +317,7 @@ private def handleCommand (line : String) : String :=
       | none => "ERR bad-utf8"
       | some pathStr =>
         match substrateEd25519Derive ent pass pathStr with
-        | .error e => "ERR " ++ reprStr e
+        | .error e => "ERR " ++ e
         | .ok seed => "OK " ++ toHex seed
     | _, _, _ => "ERR bad-hex"
   | ["KEY_IDENTITY", labelH, vkH] =>

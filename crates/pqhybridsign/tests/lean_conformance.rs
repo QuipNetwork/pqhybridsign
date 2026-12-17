@@ -685,11 +685,13 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
         }
 
         // BIP-39 root seed parity (PBKDF2-HMAC-SHA512 2048 rounds), including
-        // unnormalized ASCII whitespace collapsing (`IF-03`).
+        // ASCII and Unicode JS whitespace collapsing (`IF-03`, `R3-07`: \x0b,
+        // \x0c, \u{00a0}, \u{2003}, \u{3000}, and leading/trailing \u{feff}).
         let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         let messy_mnemonic = "  abandon\t\nabandon   abandon abandon abandon abandon abandon abandon abandon abandon abandon about  ";
+        let js_ws_mnemonic = "\u{feff}abandon\x0babandon\x0cabandon\u{00a0}abandon\u{2003}abandon\u{3000}abandon abandon abandon abandon abandon abandon about\u{feff}";
         let entropy = [0u8; 16]; // exact entropy for the canonical 12-word abandon..about mnemonic
-        for phrase in [mnemonic, messy_mnemonic] {
+        for phrase in [mnemonic, messy_mnemonic, js_ws_mnemonic] {
             for passphrase in ["", "TREZOR"] {
                 let root_seed =
                     bip39_root_seed_from_mnemonic(phrase, passphrase).expect("bip39_root_seed");
@@ -701,6 +703,17 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
                 expected.push(("BIP39_SEED", format!("OK {}", hex::encode(*root_seed))));
             }
         }
+        // Non-ASCII mnemonic word characters (requiring full NFKD tables) fail
+        // explicitly out-of-domain instead of returning a silent wrong seed.
+        cmds.push(format!(
+            "BIP39_SEED\t{}\t{}",
+            hex::encode("café abandon".as_bytes()),
+            hex::encode(b"")
+        ));
+        expected.push((
+            "BIP39_SEED_NON_ASCII_WORD",
+            "ERR non-ascii-mnemonic".to_string(),
+        ));
 
         // Substrate Ed25519 hard derivation & positive CHAIN_CODES parity across
         // ALL 3 branches of `scaleCompactLen`:
@@ -750,8 +763,7 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
             expected.push(("SUBSTRATE_ED25519", format!("OK {}", hex::encode(*derived))));
         }
 
-        // Grego W2-003 invalid paths (including decomposed non-NFC UTF-8)
-        // rejected identically in Rust & Lean.
+        // Grego W2-003 invalid ASCII paths rejected identically in Rust & Lean.
         for bad_path in [
             "/soft",
             "//18446744073709551616",
@@ -760,7 +772,6 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
             "//",
             "//Alice/soft",
             "///password",
-            "//e\u{0301}",
         ] {
             assert!(
                 matches!(
@@ -770,8 +781,59 @@ fn rust_implementation_matches_lean_4_formal_specification_byte_for_byte() {
                 "Rust must reject bad path `{bad_path}`"
             );
             cmds.push(format!("CHAIN_CODES\t{}", hex::encode(bad_path.as_bytes())));
-            expected.push(("CHAIN_CODES_ERR", "ERR".to_string()));
+            expected.push((
+                "CHAIN_CODES_ERR",
+                "ERR invalid-derivation-path".to_string(),
+            ));
         }
+
+        // R3-07: Legal NFC non-ASCII paths (e.g. "//é") are ACCEPTED by Rust,
+        // reported as explicit out-of-domain by ASCII-only `CHAIN_CODES`, and
+        // matched byte-for-byte by `CHAIN_CODES_NFC 1`. Decomposed non-NFC
+        // `"//e\u{0301}"` is rejected by Rust and `CHAIN_CODES_NFC 0`.
+        let nfc_path = "//\u{00e9}";
+        let nfc_long = format!("//{}", "\u{00e9}".repeat(33));
+        for valid_nfc in [nfc_path, nfc_long.as_str()] {
+            let codes = __conformance::chain_codes(valid_nfc).expect("Rust accepts NFC non-ASCII");
+            assert!(
+                substrate_ed25519_seed(mnemonic, "", valid_nfc).is_ok(),
+                "Rust substrate_ed25519_seed must accept NFC `{valid_nfc}`"
+            );
+            cmds.push(format!("CHAIN_CODES\t{}", hex::encode(valid_nfc.as_bytes())));
+            expected.push((
+                "CHAIN_CODES_NON_ASCII_OOD",
+                "ERR unsupported-non-ascii".to_string(),
+            ));
+            cmds.push(format!(
+                "CHAIN_CODES_NFC\t1\t{}",
+                hex::encode(valid_nfc.as_bytes())
+            ));
+            expected.push((
+                "CHAIN_CODES_NFC_OK",
+                format!(
+                    "OK {}",
+                    codes.iter().map(hex::encode).collect::<Vec<_>>().join(" ")
+                ),
+            ));
+        }
+        let non_nfc_path = "//e\u{0301}";
+        assert!(matches!(
+            substrate_ed25519_seed(mnemonic, "", non_nfc_path),
+            Err(Error::InvalidDerivationPath)
+        ));
+        cmds.push(format!(
+            "CHAIN_CODES\t{}",
+            hex::encode(non_nfc_path.as_bytes())
+        ));
+        expected.push((
+            "CHAIN_CODES_NON_NFC_OOD",
+            "ERR unsupported-non-ascii".to_string(),
+        ));
+        cmds.push(format!(
+            "CHAIN_CODES_NFC\t0\t{}",
+            hex::encode(non_nfc_path.as_bytes())
+        ));
+        expected.push(("CHAIN_CODES_NFC_REJECT", "ERR".to_string()));
     }
 
     // 2h. Hybrid VRF `bound_input` & `binding_message` (`vrf` feature).

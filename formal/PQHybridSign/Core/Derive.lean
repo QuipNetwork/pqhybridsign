@@ -107,22 +107,37 @@ def pqSeed (rootSeed : Bytes) (suite : SuiteId) (account index : UInt32) :
 -- 3. BIP-39 Root Seed & Substrate Hard-Only Derivation Path (`mnemonic.rs`)
 -- ===========================================================================
 
-private def isAsciiSpace (c : Char) : Bool :=
-  c == ' ' || c == '\t' || c == '\n' || c == '\r'
+/--
+Whitespace matching JavaScript `\s` and `mnemonic.rs::is_js_whitespace`:
+Unicode `White_Space` excluding `U+0085` (NEL), plus `U+FEFF` (BOM).
+-/
+def isJsWhitespace (c : Char) : Bool :=
+  let u := c.toNat
+  (0x0009 ≤ u && u ≤ 0x000D) ||
+  u == 0x0020 ||
+  u == 0x00A0 ||
+  u == 0x1680 ||
+  (0x2000 ≤ u && u ≤ 0x200A) ||
+  u == 0x2028 ||
+  u == 0x2029 ||
+  u == 0x202F ||
+  u == 0x205F ||
+  u == 0x3000 ||
+  u == 0xFEFF
 
-private def splitAsciiWordsAux : List Char → List Char → List String → List String
+private def splitWordsAux : List Char → List Char → List String → List String
   | [], [], acc => acc.reverse
   | [], cur, acc => (String.ofList cur.reverse :: acc).reverse
   | c :: rest, cur, acc =>
-    if isAsciiSpace c then
+    if isJsWhitespace c then
       match cur with
-      | [] => splitAsciiWordsAux rest [] acc
-      | _ => splitAsciiWordsAux rest [] (String.ofList cur.reverse :: acc)
+      | [] => splitWordsAux rest [] acc
+      | _ => splitWordsAux rest [] (String.ofList cur.reverse :: acc)
     else
-      splitAsciiWordsAux rest (c :: cur) acc
+      splitWordsAux rest (c :: cur) acc
 
 def normalizedMnemonicWords (mnemonic : String) : List String :=
-  splitAsciiWordsAux mnemonic.toList [] []
+  splitWordsAux mnemonic.toList [] []
 
 /-- Exact pre-computed UTF-8 byte length of `normalizeMnemonic mnemonic` (`IF-03`). -/
 def normalizedMnemonicByteLen (mnemonic : String) : Nat :=
@@ -137,9 +152,9 @@ private def joinWithSpace : List String → String
   | w :: w2 :: rest => w ++ " " ++ joinWithSpace (w2 :: rest)
 
 /--
-Normalize a BIP-39 mnemonic by trimming leading/trailing ASCII whitespace and
-collapsing internal ASCII whitespace runs to a single space (`' '`), matching
-`mnemonic.rs::normalize_mnemonic` (`IF-03`).
+Normalize a BIP-39 mnemonic by trimming leading/trailing JS whitespace and
+collapsing internal JS whitespace runs to a single space (`' '`), matching
+`mnemonic.rs::normalize_mnemonic` (`IF-03`, `R3-07`).
 -/
 def normalizeMnemonic (mnemonic : String) : String :=
   joinWithSpace (normalizedMnemonicWords mnemonic)
@@ -238,21 +253,51 @@ def junctionChainCode (body : String) : Except CoreError Bytes :=
         .ok (encoded ++ List.replicate (32 - encoded.length) 0)
 
 /--
-Parse a full Substrate hard-only derivation path into 32-byte chain codes.
-Enforces `isAsciiOnly path` as an explicit NFC precondition so decomposed
-non-NFC UTF-8 strings (e.g., `"//e\u{0301}"`) never silently return `.ok`.
+Distinguishes protocol rejection (`.invalidDerivationPath`) from the pure-Lean
+oracle's ASCII-only NFC domain restriction (`.unsupportedNonAscii`), so the
+specification never falsely claims Rust rejects legal NFC non-ASCII paths such
+as `"//é"` (`R3-07`).
 -/
-def deriveChainCodes (path : String) : Except CoreError (List Bytes) :=
-  if !isAsciiOnly path then
-    .error .invalidDerivationPath
-  else if path.isEmpty then
+inductive ChainCodeOutcome where
+  | ok (codes : List Bytes)
+  | invalidDerivationPath
+  | unsupportedNonAscii
+  deriving DecidableEq, Repr
+
+/--
+Parse a full Substrate hard-only derivation path into 32-byte chain codes given
+an explicit Unicode NFC witness `isNfc` (matching `mnemonic.rs::chain_codes`
+`if !is_nfc(path)`). Legal NFC non-ASCII paths (e.g. `isNfc = true`, `"//é"`)
+are accepted; non-NFC paths (`isNfc = false`) are rejected with
+`.invalidDerivationPath`.
+-/
+def deriveChainCodesChecked (isNfc : Bool) (path : String) : Except CoreError (List Bytes) :=
+  if path.isEmpty then
     .ok []
+  else if !isNfc then
+    .error .invalidDerivationPath
   else if !path.startsWith "//" then
     .error .invalidDerivationPath
   else
     let rest := String.ofList (path.toList.drop 2)
     let segments := rest.splitOn "//"
     segments.mapM junctionChainCode
+
+/--
+Pure-Lean oracle entrypoint for Substrate hard-only derivation paths.
+All ASCII paths are canonically NFC and evaluated by `deriveChainCodesChecked true`;
+non-ASCII paths return `.unsupportedNonAscii` rather than falsely classifying
+legal NFC paths as `.invalidDerivationPath`.
+-/
+def deriveChainCodes (path : String) : ChainCodeOutcome :=
+  if path.isEmpty then
+    .ok []
+  else if !isAsciiOnly path then
+    .unsupportedNonAscii
+  else
+    match deriveChainCodesChecked true path with
+    | .ok codes => .ok codes
+    | .error _ => .invalidDerivationPath
 
 -- ===========================================================================
 -- 4. Formal Security Theorems
@@ -471,17 +516,57 @@ private theorem mapM_junctionChainCode_sound :
           · exact hclens x hmem
 
 /--
-**Theorem (Universal `deriveChainCodes` Soundness — Grego W2-003)**:
-For ANY path accepted by `deriveChainCodes path = .ok codes`, either `path` is
-empty and `codes = []`, or `path` starts with `"//"`, every `"//"`-separated
-segment satisfies all six `isValidHardJunctionBody` invariants (non-empty,
-UTF-8 length `< 2^30`, no `'/'`, no `"0x"`/`"+"` prefix, all-digit decimal
+**Theorem (Universal `deriveChainCodesChecked` Soundness — Grego W2-003)**:
+For ANY NFC witness `isNfc` and path accepted by `deriveChainCodesChecked isNfc path = .ok codes`,
+either `path` is empty and `codes = []`, or `isNfc = true`, `path` starts with `"//"`,
+every `"//"`-separated segment satisfies all six `isValidHardJunctionBody` invariants
+(non-empty, UTF-8 length `< 2^30`, no `'/'`, no `"0x"`/`"+"` prefix, all-digit decimal
 `≤ u64::MAX`), and every emitted chain code is exactly 32 bytes.
 -/
+theorem deriveChainCodesChecked_ok_sound (isNfc : Bool) (path : String) (codes : List Bytes)
+    (hok : deriveChainCodesChecked isNfc path = .ok codes) :
+    (path.isEmpty = true ∧ codes = []) ∨
+    (isNfc = true ∧
+      path.startsWith "//" = true ∧
+      let segments := (String.ofList (path.toList.drop 2)).splitOn "//"
+      codes.length = segments.length ∧
+      (∀ seg ∈ segments,
+        seg.toUTF8.isEmpty = false ∧
+        seg.toUTF8.size < maxJunctionLen ∧
+        '/' ∉ seg.toList ∧
+        seg.toList.take 2 ≠ ['0', 'x'] ∧
+        seg.toList.head? ≠ some '+' ∧
+        (seg.toList.all isAsciiDigit = true →
+          ∃ n, parseDecimalNat seg = some n ∧ n ≤ u64MaxNat)) ∧
+      (∀ c ∈ codes, c.length = 32)) := by
+  unfold deriveChainCodesChecked at hok
+  split at hok
+  · rename_i hemp
+    simp only [Except.ok.injEq] at hok
+    left; exact ⟨hemp, hok.symm⟩
+  · split at hok; · contradiction
+    rename_i _ hnfc
+    have hnfcTrue : isNfc = true := by
+      cases isNfc
+      · simp at hnfc
+      · rfl
+    split at hok; · contradiction
+    rename_i hstarts
+    have hst : path.startsWith "//" = true := by
+      cases hs : path.startsWith "//"
+      · simp [hs] at hstarts
+      · rfl
+    have ⟨hlen, hval, hclens⟩ := mapM_junctionChainCode_sound _ codes hok
+    right
+    refine ⟨hnfcTrue, hst, hlen, ?_, hclens⟩
+    intro seg hmem
+    exact isValidHardJunctionBody_sound seg (hval seg hmem)
+
 theorem deriveChainCodes_ok_sound (path : String) (codes : List Bytes)
     (hok : deriveChainCodes path = .ok codes) :
     (path.isEmpty = true ∧ codes = []) ∨
-    (path.startsWith "//" = true ∧
+    (isAsciiOnly path = true ∧
+      path.startsWith "//" = true ∧
       let segments := (String.ofList (path.toList.drop 2)).splitOn "//"
       codes.length = segments.length ∧
       (∀ seg ∈ segments,
@@ -494,22 +579,24 @@ theorem deriveChainCodes_ok_sound (path : String) (codes : List Bytes)
           ∃ n, parseDecimalNat seg = some n ∧ n ≤ u64MaxNat)) ∧
       (∀ c ∈ codes, c.length = 32)) := by
   unfold deriveChainCodes at hok
-  split at hok; · contradiction
   split at hok
-  · rename_i _ hemp
-    simp only [Except.ok.injEq] at hok
-    left; exact ⟨hemp, hok.symm⟩
+  · rename_i hemp
+    cases hok
+    left; exact ⟨hemp, rfl⟩
   · split at hok; · contradiction
-    rename_i _ _ hstarts
-    have hst : path.startsWith "//" = true := by
-      cases hs : path.startsWith "//"
-      · simp [hs] at hstarts
+    rename_i hemp hasc
+    have hascTrue : isAsciiOnly path = true := by
+      cases ha : isAsciiOnly path
+      · simp [ha] at hasc
       · rfl
-    have ⟨hlen, hval, hclens⟩ := mapM_junctionChainCode_sound _ codes hok
-    right
-    refine ⟨hst, hlen, ?_, hclens⟩
-    intro seg hmem
-    exact isValidHardJunctionBody_sound seg (hval seg hmem)
+    cases hchk : deriveChainCodesChecked true path with
+    | error e => simp [hchk] at hok
+    | ok cs =>
+      simp only [hchk, ChainCodeOutcome.ok.injEq] at hok
+      subst hok
+      rcases deriveChainCodesChecked_ok_sound true path cs hchk with ⟨he, _⟩ | ⟨_, hst, hlen, hsegs, hclens⟩
+      · exact absurd he hemp
+      · right; exact ⟨hascTrue, hst, hlen, hsegs, hclens⟩
 
 private theorem foldl_add_shift (xs : List Nat) (acc : Nat) :
     xs.foldl (· + ·) acc = acc + xs.foldl (· + ·) 0 := by
@@ -596,11 +683,18 @@ theorem normalizeMnemonic_presized_zero_realloc_and_wipes (mnemonic : String) :
   exact ⟨hlistLen, hvec.1, hvec.2.1, hvec.2.2⟩
 
 theorem normalizeMnemonic_collapses_whitespace :
-    normalizeMnemonic "  abandon\t\nabandon   about \r\n" = "abandon abandon about" := by
+    normalizeMnemonic ("  abandon\t\n\x0b\x0cabandon" ++
+      String.ofList [Char.ofNat 0x00A0] ++ "about " ++
+      String.ofList [Char.ofNat 0xFEFF] ++ "\r\n") = "abandon abandon about" := by
   decide +kernel
 
-theorem deriveChainCodes_rejects_non_nfc :
-    deriveChainCodes ("//e" ++ String.ofList [Char.ofNat 0x0301]) = .error .invalidDerivationPath := by
+theorem deriveChainCodesChecked_rejects_non_nfc :
+    deriveChainCodesChecked false ("//e" ++ String.ofList [Char.ofNat 0x0301]) =
+      .error .invalidDerivationPath := by
+  rfl
+
+theorem deriveChainCodes_non_ascii_is_out_of_domain :
+    deriveChainCodes ("//" ++ String.ofList [Char.ofNat 0x00E9]) = .unsupportedNonAscii := by
   rfl
 
 end PQHybridSign.Derive

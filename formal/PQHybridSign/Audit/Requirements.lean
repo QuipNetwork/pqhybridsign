@@ -150,8 +150,8 @@ def auditRequirements : List RequirementEntry := [
     checkHdLevels_rejects_high_bit,
   RequirementEntry.witness "W2-003" .grego
     "Substrate hard-only derivation path & u64::MAX overflow validation"
-    "Derive.deriveChainCodes_ok_sound / soft_junction_rejected"
-    (And.intro deriveChainCodes_ok_sound soft_junction_rejected),
+    "Derive.deriveChainCodesChecked_ok_sound / deriveChainCodes_ok_sound / soft_junction_rejected"
+    (And.intro deriveChainCodesChecked_ok_sound (And.intro deriveChainCodes_ok_sound soft_junction_rejected)),
   -- Internal October 2026 (F-01 .. F-09)
   RequirementEntry.witness "F-01" .internalOct2026
     "Cross-component public-key binding in M' & VRF (remediated via QPA-05/06)"
