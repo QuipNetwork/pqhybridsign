@@ -3,6 +3,8 @@ import PQHybridSign.Core.Types
 import PQHybridSign.Core.Domain
 import PQHybridSign.Core.Crypto
 import PQHybridSign.Core.Message
+import PQHybridSign.Core.Encoding
+import PQHybridSign.Core.Zeroize
 
 /-!
 # Stateful Signing, Leaf Policy Machine, Stateless Budget, and Key Rotation
@@ -41,6 +43,8 @@ open PQHybridSign
 open PQHybridSign.Domain
 open PQHybridSign.Crypto
 open PQHybridSign.Message
+open PQHybridSign.Encoding
+open PQHybridSign.Zeroize
 
 -- ===========================================================================
 -- 1. KeyIdentity & LeafJournal (`stateful.rs`)
@@ -157,6 +161,26 @@ def signAfterCommit (s : SignerState) (j : JournalState)
         (s', j', .error .grindAbort)
       else
         (s', j', .ok leaf)
+
+/--
+**Theorem (Journal Key-Identity Binding — QPA-08)**:
+Whenever `j` is unbound (`j.boundKey = none`) or bound to a different key
+(`j.boundKey ≠ some s.keyId`), `signAfterCommit` immediately rejects with
+`.journalKeyMismatch` and leaves both `(s, j)` untouched.
+-/
+theorem signAfterCommit_rejects_unbound_or_mismatched
+    (s : SignerState) (j : JournalState) (commitOk signOk : Bool)
+    (hbad : j.boundKey ≠ some s.keyId) :
+    signAfterCommit s j commitOk signOk = (s, j, .error .journalKeyMismatch) := by
+  unfold signAfterCommit requireBoundKey
+  cases hb : j.boundKey with
+  | none => rfl
+  | some b =>
+    have hne : b ≠ s.keyId := by
+      intro heq
+      apply hbad
+      rw [hb, heq]
+    simp [hne]
 
 /--
 **Theorem (No-Commit-No-Signature)**:
@@ -792,5 +816,499 @@ theorem zero_next_commitment_rejected (k : RotationKind) (curr pk : Bytes) :
     ({ kind := k, currentCommitment := curr, nextCommitment := zeroCommitment,
        nextClassicalPk := pk } : RotationPayload).isInstallable = false := by
   simp [RotationPayload.isInstallable]
+
+-- ===========================================================================
+-- 5. Composite Rotation Sign/Verify (`rotation.rs`, IF-06)
+-- ===========================================================================
+
+/-- Complete next stored public key returned atomically by `verifyRotation`. -/
+structure NextStoredPublicKey where
+  nextClassicalPk : Bytes
+  nextCommitment : Bytes
+  deriving DecidableEq, Repr
+
+/-- Build `M'_rotation` using `rotateLabel` and the 97-byte encoded payload. -/
+def mPrimeRotation (rotateLabel currentPk : Bytes) (p : RotationPayload) (ctx : Bytes) :
+    Except CoreError Bytes := do
+  let payloadWire ← encodeRotationPayload p
+  let commitment := publicKeyCommitment rotateLabel currentPk
+  buildMPrime rotateLabel commitment ctx payloadWire
+
+/--
+Executable model of `rotation.rs::sign_rotation` (`IF-06`):
+1. Validates `currentCommitment` match, `nextPkValid p.nextClassicalPk`, and
+   `p.isInstallable` (`nextCommitment ≠ [0; 32]`) BEFORE charging budget.
+2. Frames `M'_rotation` inside a `withZeroizedSecret` bracket so `M'_rotation`
+   is always zeroized on exit.
+3. Charges `spendStatelessBudget` before signing, then checks classical and
+   stateless-rotation lengths.
+Returns `(result, newConsumed, mPrimePostCell)`.
+-/
+def signRotation
+    (rotateLabel currentPk currentCommitment : Bytes)
+    (p : RotationPayload) (ctx : Bytes)
+    (nextPkValid : Bytes → Bool)
+    (consumed budget : Nat) (readOk writeOk : Bool)
+    (signClassical : Bytes → Except CoreError Bytes)
+    (signStatelessRot : Bytes → Except CoreError Bytes)
+    (statelessLen : Nat) :
+    Except CoreError Bytes × Nat × SecretCell :=
+  if p.currentCommitment != currentCommitment then
+    (.error .componentFailure, consumed, SecretCell.wipe (SecretCell.load []))
+  else if !nextPkValid p.nextClassicalPk || !p.isInstallable then
+    (.error .componentFailure, consumed, SecretCell.wipe (SecretCell.load []))
+  else
+    match mPrimeRotation rotateLabel currentPk p ctx with
+    | .error e => (.error e, consumed, SecretCell.wipe (SecretCell.load []))
+    | .ok mPrime =>
+      let (res, cell) := withZeroizedSecret mPrime fun mCell =>
+        match spendStatelessBudget consumed budget readOk writeOk with
+        | .error _ => .error .componentFailure
+        | .ok nextConsumed =>
+          match signClassical mCell.bytes with
+          | .error e => .error e
+          | .ok cSig =>
+            if cSig.length ≠ classicalSigLen then
+              .error .componentFailure
+            else
+              match signStatelessRot mCell.bytes with
+              | .error e => .error e
+              | .ok pqSig =>
+                if pqSig.length ≠ statelessLen then
+                  .error .componentFailure
+                else
+                  .ok (nextConsumed, cSig ++ pqSig)
+      match res with
+      | .ok (nextConsumed, sig) => (.ok sig, nextConsumed, cell)
+      | .error e =>
+        -- Budget is charged if and only if spendStatelessBudget succeeded.
+        let spent := match spendStatelessBudget consumed budget readOk writeOk with
+          | .ok next => next
+          | .error _ => consumed
+        (.error e, spent, cell)
+
+/--
+**Theorem (IF-06 `signRotation` Rejects All-Zero `nextCommitment` With Zero Spend)**:
+Attempting to sign a rotation with `nextCommitment = [0; 32]` fails with
+`.componentFailure`, spends ZERO budget units (`newConsumed = consumed`), and
+leaves the `M'_rotation` cell zeroized.
+-/
+theorem signRotation_rejects_zero_next_commitment
+    (rotateLabel currentPk currentCommitment : Bytes)
+    (p : RotationPayload) (ctx : Bytes)
+    (nextPkValid : Bytes → Bool)
+    (consumed budget : Nat) (readOk writeOk : Bool)
+    (signClassical signStatelessRot : Bytes → Except CoreError Bytes)
+    (statelessLen : Nat)
+    (hzero : p.nextCommitment = zeroCommitment) :
+    let res := signRotation rotateLabel currentPk currentCommitment p ctx
+      nextPkValid consumed budget readOk writeOk signClassical signStatelessRot statelessLen
+    res.1 = .error .componentFailure ∧
+    res.2.1 = consumed ∧
+    res.2.2.state = .zeroized := by
+  unfold signRotation
+  by_cases hcurr : p.currentCommitment != currentCommitment
+  · simp [hcurr, SecretCell.wipe]
+  · have hni : p.isInstallable = false := by
+      unfold RotationPayload.isInstallable
+      simp [hzero]
+    simp [hcurr, hni, SecretCell.wipe]
+
+/--
+**Theorem (IF-06 `signRotation` Rejects Invalid `nextClassicalPk` With Zero Spend)**:
+-/
+theorem signRotation_rejects_invalid_next_classical_pk
+    (rotateLabel currentPk currentCommitment : Bytes)
+    (p : RotationPayload) (ctx : Bytes)
+    (nextPkValid : Bytes → Bool)
+    (consumed budget : Nat) (readOk writeOk : Bool)
+    (signClassical signStatelessRot : Bytes → Except CoreError Bytes)
+    (statelessLen : Nat)
+    (hbad : nextPkValid p.nextClassicalPk = false) :
+    let res := signRotation rotateLabel currentPk currentCommitment p ctx
+      nextPkValid consumed budget readOk writeOk signClassical signStatelessRot statelessLen
+    res.1 = .error .componentFailure ∧
+    res.2.1 = consumed ∧
+    res.2.2.state = .zeroized := by
+  unfold signRotation
+  by_cases hcurr : p.currentCommitment != currentCommitment
+  · simp [hcurr, SecretCell.wipe]
+  · simp [hcurr, hbad, SecretCell.wipe]
+
+/--
+**Theorem (IF-06 `signRotation` Rejects `currentCommitment` Mismatch With Zero Spend)**:
+-/
+theorem signRotation_rejects_current_commitment_mismatch
+    (rotateLabel currentPk currentCommitment : Bytes)
+    (p : RotationPayload) (ctx : Bytes)
+    (nextPkValid : Bytes → Bool)
+    (consumed budget : Nat) (readOk writeOk : Bool)
+    (signClassical signStatelessRot : Bytes → Except CoreError Bytes)
+    (statelessLen : Nat)
+    (hne : p.currentCommitment ≠ currentCommitment) :
+    let res := signRotation rotateLabel currentPk currentCommitment p ctx
+      nextPkValid consumed budget readOk writeOk signClassical signStatelessRot statelessLen
+    res.1 = .error .componentFailure ∧
+    res.2.1 = consumed ∧
+    res.2.2.state = .zeroized := by
+  unfold signRotation
+  have hbne : (p.currentCommitment != currentCommitment) = true := bne_iff_ne.mpr hne
+  simp [hbne, SecretCell.wipe]
+
+/--
+Executable model of `rotation.rs::verify_rotation` (`IF-06`):
+Checks signature length and `currentCommitment`, frames `M'_rotation` under
+`rotateLabel`, evaluates all four gates (`classicalOk`, `statelessOk`,
+`nextKeyOk`, `nextCommitmentOk`) unconditionally under non-short-circuiting
+`Choice.and`, and atomically returns `some NextStoredPublicKey` iff all four hold.
+-/
+def verifyRotation
+    (rotateLabel currentPk currentCommitment : Bytes)
+    (p : RotationPayload) (ctx sig : Bytes)
+    (statelessLen : Nat)
+    (nextPkValid : Bytes → Bool)
+    (verifyClassical : Bytes → Bytes → Choice)
+    (verifyStatelessRot : Bytes → Bytes → Choice) :
+    Option NextStoredPublicKey :=
+  if sig.length ≠ classicalSigLen + statelessLen then
+    none
+  else if p.currentCommitment != currentCommitment then
+    none
+  else
+    match mPrimeRotation rotateLabel currentPk p ctx with
+    | .error _ => none
+    | .ok mPrime =>
+      let classicalOk := verifyClassical mPrime (sig.take classicalSigLen)
+      let statelessOk := verifyStatelessRot mPrime (sig.drop classicalSigLen)
+      let nextKeyOk := Choice.mk (nextPkValid p.nextClassicalPk)
+      let nextCommitOk := Choice.mk p.isInstallable
+      let combined := Choice.and (Choice.and (Choice.and classicalOk statelessOk) nextKeyOk) nextCommitOk
+      if combined.toBool then
+        some { nextClassicalPk := p.nextClassicalPk, nextCommitment := p.nextCommitment }
+      else
+        none
+
+/--
+**Theorem (IF-06 `verifyRotation` Soundness)**:
+Whenever `verifyRotation` returns `some next`, `p.currentCommitment = currentCommitment`,
+`p.nextCommitment ≠ zeroCommitment`, `nextPkValid p.nextClassicalPk = true`, both
+classical and stateless-rotation halves verified over `M'_rotation`, and `next`
+contains the exact validated fields of `p`.
+-/
+theorem verifyRotation_sound
+    (rotateLabel currentPk currentCommitment : Bytes)
+    (p : RotationPayload) (ctx sig : Bytes)
+    (statelessLen : Nat)
+    (nextPkValid : Bytes → Bool)
+    (verifyClassical verifyStatelessRot : Bytes → Bytes → Choice)
+    (next : NextStoredPublicKey)
+    (hok : verifyRotation rotateLabel currentPk currentCommitment p ctx sig
+      statelessLen nextPkValid verifyClassical verifyStatelessRot = some next) :
+    p.currentCommitment = currentCommitment ∧
+    p.nextCommitment ≠ zeroCommitment ∧
+    nextPkValid p.nextClassicalPk = true ∧
+    (∃ mPrime, mPrimeRotation rotateLabel currentPk p ctx = .ok mPrime ∧
+      (verifyClassical mPrime (sig.take classicalSigLen)).toBool = true ∧
+      (verifyStatelessRot mPrime (sig.drop classicalSigLen)).toBool = true) ∧
+    next = { nextClassicalPk := p.nextClassicalPk, nextCommitment := p.nextCommitment } := by
+  unfold verifyRotation at hok
+  split at hok; · contradiction
+  split at hok; · contradiction
+  rename_i _ hcurr
+  have hcurrEq : p.currentCommitment = currentCommitment := by
+    simp only [bne_iff_ne, ne_eq] at hcurr
+    exact Classical.not_not.mp hcurr
+  cases hm : mPrimeRotation rotateLabel currentPk p ctx with
+  | error e => simp [hm] at hok
+  | ok mPrime =>
+    simp only [hm] at hok
+    split at hok
+    · rename_i hcomb
+      simp only [Option.some.injEq] at hok
+      rw [Choice.and_true_iff, Choice.and_true_iff, Choice.and_true_iff] at hcomb
+      have hnz : p.nextCommitment ≠ zeroCommitment := by
+        have hi : p.isInstallable = true := hcomb.2
+        unfold RotationPayload.isInstallable at hi
+        exact bne_iff_ne.mp hi
+      exact ⟨hcurrEq, hnz, hcomb.1.2, ⟨mPrime, rfl, hcomb.1.1.1, hcomb.1.1.2⟩, hok.symm⟩
+    · contradiction
+
+/--
+**Theorem (IF-06 `verifyRotation` Rejects All-Zero `nextCommitment`)**:
+-/
+theorem verifyRotation_rejects_zero_next_commitment
+    (rotateLabel currentPk currentCommitment : Bytes)
+    (p : RotationPayload) (ctx sig : Bytes)
+    (statelessLen : Nat)
+    (nextPkValid : Bytes → Bool)
+    (verifyClassical verifyStatelessRot : Bytes → Bytes → Choice)
+    (hzero : p.nextCommitment = zeroCommitment) :
+    verifyRotation rotateLabel currentPk currentCommitment p ctx sig
+      statelessLen nextPkValid verifyClassical verifyStatelessRot = none := by
+  cases h : verifyRotation rotateLabel currentPk currentCommitment p ctx sig
+      statelessLen nextPkValid verifyClassical verifyStatelessRot with
+  | none => rfl
+  | some next =>
+    have hs := verifyRotation_sound rotateLabel currentPk currentCommitment p ctx sig
+      statelessLen nextPkValid verifyClassical verifyStatelessRot next h
+    exact absurd hzero hs.2.1
+
+-- ===========================================================================
+-- 6. Composite Stateful/Stateless Signing, Path-Selector Enforcement, and
+--    SHRINCS ActionContext (`stateful_composite.rs`, `shrincs/action.rs`, IF-07)
+-- ===========================================================================
+
+/--
+Executable model of `stateful_composite.rs::sign_stateless` (`IF-07`):
+1. Builds `M'` inside a `withZeroizedSecret` bracket (zeroized on every exit).
+2. Runs `precheck m'` BEFORE charging budget.
+3. Signs the classical half BEFORE `spendStatelessBudget` so classical failure
+   wastes zero stateless budget units.
+4. Charges `spendStatelessBudget`, then runs `signPqStateless` and encodes
+   `PathBody.stateless`.
+Returns `(result, newConsumed, mPrimePostCell)`.
+-/
+def signStatelessComposite
+    (suiteLabel pk ctx msg : Bytes)
+    (prof : PathProfile)
+    (precheck : Bytes → Bool)
+    (signClassical : Bytes → Except StatefulSignError Bytes)
+    (consumed budget : Nat) (readOk writeOk : Bool)
+    (signPqStateless : Bytes → Except StatefulSignError Bytes) :
+    Except StatefulSignError Bytes × Nat × SecretCell :=
+  let comm := publicKeyCommitment suiteLabel pk
+  match buildMPrime suiteLabel comm ctx msg with
+  | .error _ => (.error .signingFailed, consumed, SecretCell.wipe (SecretCell.load []))
+  | .ok mPrime =>
+    let (res, cell) := withZeroizedSecret mPrime fun mCell =>
+      if !precheck mCell.bytes then
+        .error .componentFailure
+      else
+        match signClassical mCell.bytes with
+        | .error _ => .error .componentFailure
+        | .ok cSig =>
+          match spendStatelessBudget consumed budget readOk writeOk with
+          | .error _ => .error .componentFailure
+          | .ok nextConsumed =>
+            match signPqStateless mCell.bytes with
+            | .error _ => .error .componentFailure
+            | .ok pqSig =>
+              match encodePathSelected { classical := cSig, body := .stateless pqSig } prof with
+              | .error _ => .error .componentFailure
+              | .ok wire => .ok (nextConsumed, wire)
+    match res with
+    | .ok (nextConsumed, wire) => (.ok wire, nextConsumed, cell)
+    | .error _ =>
+      let charged :=
+        if !precheck mPrime then consumed
+        else match signClassical mPrime with
+          | .error _ => consumed
+          | .ok _ =>
+            match spendStatelessBudget consumed budget readOk writeOk with
+            | .ok next => next
+            | .error _ => consumed
+      (.error .signingFailed, charged, cell)
+
+/--
+**Theorem (IF-07 `signStatelessComposite` Zeroizes `M'` and Signs Classical Before Spend)**:
+For every execution of `signStatelessComposite`:
+1. The `M'` secret cell is ALWAYS `.zeroized` with all-zero bytes on exit.
+2. If `precheck` fails, zero budget units are spent (`newConsumed = consumed`).
+3. If `signClassical` fails, zero budget units are spent (`newConsumed = consumed`).
+-/
+theorem signStatelessComposite_zeroizes_mPrime_and_signs_classical_before_spend
+    (suiteLabel pk ctx msg : Bytes) (prof : PathProfile)
+    (precheck : Bytes → Bool)
+    (signClassical : Bytes → Except StatefulSignError Bytes)
+    (consumed budget : Nat) (readOk writeOk : Bool)
+    (signPqStateless : Bytes → Except StatefulSignError Bytes) :
+    let res := signStatelessComposite suiteLabel pk ctx msg prof precheck
+      signClassical consumed budget readOk writeOk signPqStateless
+    res.2.2.state = .zeroized ∧
+    (∀ b ∈ res.2.2.bytes, b = 0) ∧
+    (∀ mPrime, buildMPrime suiteLabel (publicKeyCommitment suiteLabel pk) ctx msg = .ok mPrime →
+      precheck mPrime = false → res.2.1 = consumed) ∧
+    (∀ mPrime e, buildMPrime suiteLabel (publicKeyCommitment suiteLabel pk) ctx msg = .ok mPrime →
+      signClassical mPrime = .error e → res.2.1 = consumed) := by
+  unfold signStatelessComposite
+  dsimp only
+  cases hm : buildMPrime suiteLabel (publicKeyCommitment suiteLabel pk) ctx msg with
+  | error e =>
+    dsimp only
+    refine ⟨rfl, ?_, ?_, ?_⟩
+    · intro b hb; simp [SecretCell.wipe, SecretCell.load] at hb
+    · intro _ hm'; contradiction
+    · intro _ _ hm'; contradiction
+  | ok mPrime =>
+    dsimp only
+    let bodyFn : SecretCell → Except CoreError (Nat × Bytes) := fun mCell =>
+      if !precheck mCell.bytes then
+        .error .componentFailure
+      else
+        match signClassical mCell.bytes with
+        | .error _ => .error .componentFailure
+        | .ok cSig =>
+          match spendStatelessBudget consumed budget readOk writeOk with
+          | .error _ => .error .componentFailure
+          | .ok nextConsumed =>
+            match signPqStateless mCell.bytes with
+            | .error _ => .error .componentFailure
+            | .ok pqSig =>
+              match encodePathSelected { classical := cSig, body := .stateless pqSig } prof with
+              | .error _ => .error .componentFailure
+              | .ok wire => .ok (nextConsumed, wire)
+    have hw := withZeroizedSecret_always_zeroizes mPrime bodyFn
+    change (match (withZeroizedSecret mPrime bodyFn).1 with
+      | Except.ok (nextConsumed, wire) => (Except.ok wire, nextConsumed, (withZeroizedSecret mPrime bodyFn).2)
+      | Except.error _ =>
+        (Except.error StatefulSignError.signingFailed,
+          if !precheck mPrime then consumed
+          else match signClassical mPrime with
+            | Except.error _ => consumed
+            | Except.ok _ =>
+              match spendStatelessBudget consumed budget readOk writeOk with
+              | Except.ok next => next
+              | Except.error _ => consumed,
+          (withZeroizedSecret mPrime bodyFn).2)).2.2.state = .zeroized ∧ _
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · cases (withZeroizedSecret mPrime bodyFn).1 <;> exact hw.1
+    · cases (withZeroizedSecret mPrime bodyFn).1 <;> exact hw.2.2
+    · intro m' hm' hpre
+      injection hm' with heq; subst heq
+      have herr : (withZeroizedSecret mPrime bodyFn).1 = .error .componentFailure := by
+        simp [withZeroizedSecret, SecretCell.load, bodyFn, hpre]
+      rw [herr]
+      simp [hpre]
+    · intro m' err hm' hcls
+      injection hm' with heq; subst heq
+      by_cases hpre : precheck mPrime
+      · have herr : (withZeroizedSecret mPrime bodyFn).1 = .error .componentFailure := by
+          simp [withZeroizedSecret, SecretCell.load, bodyFn, hpre, hcls]
+        rw [herr]
+        simp [hpre, hcls]
+      · have herr : (withZeroizedSecret mPrime bodyFn).1 = .error .componentFailure := by
+          simp [withZeroizedSecret, SecretCell.load, bodyFn, hpre]
+        rw [herr]
+        simp [hpre]
+
+/--
+Executable model of `stateful_composite.rs::verify_stateful_slice` (§20.2 / `IF-07`):
+Decodes wire first and immediately rejects any `PathBody.stateless _` (`0x02`)
+signature before framing `M'` or calling either component verifier.
+-/
+def verifyStatefulComposite
+    (suiteLabel pk ctx msg wire : Bytes)
+    (maxSigs : UInt32) (prof : PathProfile)
+    (verifyClassical : Bytes → Bytes → Choice)
+    (verifyPqStateful : Bytes → Bytes → Choice) : Choice :=
+  match decodePathSelected wire maxSigs prof with
+  | .error _ => Choice.mkFalse
+  | .ok decoded =>
+    match decoded.body with
+    | .stateless _ => Choice.mkFalse
+    | .stateful _ pqSig =>
+      let comm := publicKeyCommitment suiteLabel pk
+      match buildMPrime suiteLabel comm ctx msg with
+      | .error _ => Choice.mkFalse
+      | .ok mPrime =>
+        Choice.and (verifyClassical mPrime decoded.classical) (verifyPqStateful mPrime pqSig)
+
+/--
+Executable model of `stateful_composite.rs::verify_stateless_slice` (§20.2 / `IF-07`):
+Decodes wire first and immediately rejects any `PathBody.stateful _ _` (`0x01`)
+signature before framing `M'` or calling either component verifier.
+-/
+def verifyStatelessComposite
+    (suiteLabel pk ctx msg wire : Bytes)
+    (maxSigs : UInt32) (prof : PathProfile)
+    (verifyClassical : Bytes → Bytes → Choice)
+    (verifyPqStateless : Bytes → Bytes → Choice) : Choice :=
+  match decodePathSelected wire maxSigs prof with
+  | .error _ => Choice.mkFalse
+  | .ok decoded =>
+    match decoded.body with
+    | .stateful _ _ => Choice.mkFalse
+    | .stateless pqSig =>
+      let comm := publicKeyCommitment suiteLabel pk
+      match buildMPrime suiteLabel comm ctx msg with
+      | .error _ => Choice.mkFalse
+      | .ok mPrime =>
+        Choice.and (verifyClassical mPrime decoded.classical) (verifyPqStateless mPrime pqSig)
+
+/--
+**Theorem (§20.2 / IF-07 `verifyStatefulComposite` Rejects Stateless Path `0x02`)**:
+-/
+theorem verifyStatefulComposite_rejects_stateless_path
+    (suiteLabel pk ctx msg wire : Bytes) (maxSigs : UInt32) (prof : PathProfile)
+    (verifyClassical verifyPqStateful : Bytes → Bytes → Choice)
+    (cSig pqSig : Bytes)
+    (hdec : decodePathSelected wire maxSigs prof = .ok { classical := cSig, body := .stateless pqSig }) :
+    verifyStatefulComposite suiteLabel pk ctx msg wire maxSigs prof
+      verifyClassical verifyPqStateful = Choice.mkFalse := by
+  unfold verifyStatefulComposite
+  simp [hdec]
+
+/--
+**Theorem (§20.2 / IF-07 `verifyStatelessComposite` Rejects Stateful Path `0x01`)**:
+-/
+theorem verifyStatelessComposite_rejects_stateful_path
+    (suiteLabel pk ctx msg wire : Bytes) (maxSigs : UInt32) (prof : PathProfile)
+    (verifyClassical verifyPqStateless : Bytes → Bytes → Choice)
+    (cSig pqSig : Bytes) (leafCount : UInt32)
+    (hdec : decodePathSelected wire maxSigs prof =
+      .ok { classical := cSig, body := .stateful leafCount pqSig }) :
+    verifyStatelessComposite suiteLabel pk ctx msg wire maxSigs prof
+      verifyClassical verifyPqStateless = Choice.mkFalse := by
+  unfold verifyStatelessComposite
+  simp [hdec]
+
+/-- Model of `shrincs/action.rs::ActionContext` (`IF-07`). -/
+structure ActionContext where
+  domainSeparator : Bytes
+  nonce : Bytes
+  keyVersion : Bytes
+  actionType : Bytes
+  payloadHash : Bytes
+  deriving DecidableEq, Repr
+
+/-- Exact mirror of `shrincs/action.rs::valid_action_context`. -/
+def validActionContext (ctx : ActionContext) : Bool :=
+  ctx.domainSeparator != zeroCommitment &&
+  ctx.actionType != zeroCommitment &&
+  ctx.payloadHash != zeroCommitment
+
+/-- Exact preimage prefix for `shrincs/action.rs::rotation_domain_separator`. -/
+def rotationDomainSeparatorPrefix : Bytes := asciiBytes "hybrid-rotate-ds"
+
+/-- Exact preimage of `keccak256("hybrid-rotate-ds" || NextClassicalPK || RotationKind)`. -/
+def rotationDomainSeparatorPreimage (nextClassicalPk : Bytes) (kind : RotationKind) : Bytes :=
+  rotationDomainSeparatorPrefix ++ nextClassicalPk ++ [kind.toByte]
+
+theorem validActionContext_rejects_zero_required_fields (ctx : ActionContext)
+    (hzero : ctx.domainSeparator = zeroCommitment ∨
+             ctx.actionType = zeroCommitment ∨
+             ctx.payloadHash = zeroCommitment) :
+    validActionContext ctx = false := by
+  unfold validActionContext
+  rcases hzero with h1 | h2 | h3
+  · simp [h1]
+  · simp [h2]
+  · simp [h3]
+
+theorem rotationDomainSeparatorPreimage_injective
+    {pk1 pk2 : Bytes} {k1 k2 : RotationKind}
+    (h1 : pk1.length = rotationFieldLen) (h2 : pk2.length = rotationFieldLen)
+    (heq : rotationDomainSeparatorPreimage pk1 k1 = rotationDomainSeparatorPreimage pk2 k2) :
+    pk1 = pk2 ∧ k1 = k2 := by
+  unfold rotationDomainSeparatorPreimage at heq
+  rw [List.append_assoc, List.append_assoc] at heq
+  have htail := List.append_cancel_left heq
+  have ⟨hpk, hkByte⟩ := list_append_eq_len (by omega) htail
+  have hkEq : k1.toByte = k2.toByte := by
+    simp only [List.cons.injEq] at hkByte
+    exact hkByte.1
+  have hk : k1 = k2 := by
+    cases k1 <;> cases k2 <;> simp [RotationKind.toByte] at hkEq ⊢
+  exact ⟨hpk, hk⟩
 
 end PQHybridSign.Stateful

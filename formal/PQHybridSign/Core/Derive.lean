@@ -2,6 +2,7 @@
 import PQHybridSign.Core.Types
 import PQHybridSign.Core.Domain
 import PQHybridSign.Core.Crypto
+import PQHybridSign.Core.Zeroize
 
 /-!
 # Seed Derivation, Hard Junctions, and Wallet HD Derivation (`derive.rs` & `mnemonic.rs`)
@@ -22,6 +23,7 @@ namespace PQHybridSign.Derive
 open PQHybridSign
 open PQHybridSign.Domain
 open PQHybridSign.Crypto
+open PQHybridSign.Zeroize
 
 def hardenedOffset : UInt32 := 0x80000000
 def quipPurpose : UInt32 := 0x514E
@@ -119,13 +121,28 @@ private def splitAsciiWordsAux : List Char → List Char → List String → Lis
     else
       splitAsciiWordsAux rest (c :: cur) acc
 
+def normalizedMnemonicWords (mnemonic : String) : List String :=
+  splitAsciiWordsAux mnemonic.toList [] []
+
+/-- Exact pre-computed UTF-8 byte length of `normalizeMnemonic mnemonic` (`IF-03`). -/
+def normalizedMnemonicByteLen (mnemonic : String) : Nat :=
+  let words := normalizedMnemonicWords mnemonic
+  match words with
+  | [] => 0
+  | w :: ws => w.toUTF8.size + (ws.map (fun x => 1 + x.toUTF8.size)).foldl (· + ·) 0
+
+private def joinWithSpace : List String → String
+  | [] => ""
+  | [w] => w
+  | w :: w2 :: rest => w ++ " " ++ joinWithSpace (w2 :: rest)
+
 /--
 Normalize a BIP-39 mnemonic by trimming leading/trailing ASCII whitespace and
 collapsing internal ASCII whitespace runs to a single space (`' '`), matching
 `mnemonic.rs::normalize_mnemonic` (`IF-03`).
 -/
 def normalizeMnemonic (mnemonic : String) : String :=
-  String.intercalate " " (splitAsciiWordsAux mnemonic.toList [] [])
+  joinWithSpace (normalizedMnemonicWords mnemonic)
 
 /--
 Explicit Unicode NFC/NFKD precondition guard: every ASCII string is already
@@ -143,7 +160,7 @@ def bip39RootSeed (mnemonic passphrase : String) : Bytes :=
 
 def u64MaxNat : Nat := 18446744073709551615
 
-private def isAsciiDigit (c : Char) : Bool :=
+def isAsciiDigit (c : Char) : Bool :=
   '0' ≤ c && c ≤ '9'
 
 private def parseDecimalNatAux : List Char → Nat → Option Nat
@@ -154,7 +171,7 @@ private def parseDecimalNatAux : List Char → Nat → Option Nat
     else
       none
 
-private def parseDecimalNat (s : String) : Option Nat :=
+def parseDecimalNat (s : String) : Option Nat :=
   match s.toList with
   | [] => none
   | cs => parseDecimalNatAux cs 0
@@ -341,6 +358,242 @@ theorem soft_junction_rejected :
     isValidHardJunctionBody "18446744073709551616" = false ∧
     isValidHardJunctionBody "18446744073709551615" = true := by
   decide +kernel
+
+/--
+**Theorem (Universal Hard-Junction Body Validation Soundness — Grego W2-003)**:
+Every segment accepted by `isValidHardJunctionBody` is non-empty, has UTF-8 byte
+length `< 2^30`, contains no `'/'`, has no `"0x"` or `"+"` prefix, and if
+all-ASCII-digits parses to a natural number `≤ u64::MAX`.
+-/
+theorem isValidHardJunctionBody_sound (body : String)
+    (h : isValidHardJunctionBody body = true) :
+    body.toUTF8.isEmpty = false ∧
+    body.toUTF8.size < maxJunctionLen ∧
+    '/' ∉ body.toList ∧
+    body.toList.take 2 ≠ ['0', 'x'] ∧
+    body.toList.head? ≠ some '+' ∧
+    (body.toList.all isAsciiDigit = true →
+      ∃ n, parseDecimalNat body = some n ∧ n ≤ u64MaxNat) := by
+  unfold isValidHardJunctionBody at h
+  simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
+  rcases h with ⟨⟨⟨⟨⟨hne, hlt⟩, hnoSlash⟩, hno0x⟩, hnoPlus⟩, hdigits⟩
+  refine ⟨hne, hlt, ?_, ?_, ?_, ?_⟩
+  · intro hmem
+    have : body.toList.contains '/' = true := List.contains_iff_mem.mpr hmem
+    rw [this] at hnoSlash
+    contradiction
+  · intro hEq
+    have : (body.toList.take 2 == ['0', 'x']) = true := beq_iff_eq.mpr hEq
+    rw [this] at hno0x
+    contradiction
+  · intro hEq
+    have : (body.toList.head? == some '+') = true := beq_iff_eq.mpr hEq
+    rw [this] at hnoPlus
+    contradiction
+  · intro hall
+    simp only [hall, ↓reduceIte] at hdigits
+    cases hp : parseDecimalNat body with
+    | none => simp [hp] at hdigits
+    | some n =>
+      simp only [hp, decide_eq_true_eq] at hdigits
+      exact ⟨n, rfl, hdigits⟩
+
+theorem junctionChainCode_ok_sound (body : String) (code : Bytes)
+    (hok : junctionChainCode body = .ok code) :
+    isValidHardJunctionBody body = true ∧ code.length = 32 := by
+  unfold junctionChainCode at hok
+  split at hok; · contradiction
+  rename_i hvalid
+  have hv : isValidHardJunctionBody body = true := by
+    cases hvb : isValidHardJunctionBody body
+    · simp [hvb] at hvalid
+    · rfl
+  refine ⟨hv, ?_⟩
+  by_cases hall : body.toList.all isAsciiDigit = true
+  · simp only [hall, ↓reduceIte] at hok
+    cases hp : parseDecimalNat body with
+    | none => simp [hp] at hok
+    | some n =>
+      simp only [hp] at hok
+      split at hok
+      · simp only [Except.ok.injEq] at hok
+        subst hok
+        simp [u64ToLeBytes]
+      · contradiction
+  · have hfalse : body.toList.all isAsciiDigit = false := by
+      cases h : body.toList.all isAsciiDigit
+      · rfl
+      · exact absurd h hall
+    simp only [hfalse, Bool.false_eq_true, ↓reduceIte] at hok
+    split at hok
+    · simp only [Except.ok.injEq] at hok
+      subst hok
+      unfold blake2b256 Blake2b256.hash
+      simp [u64ToLeBytes]
+    · rename_i hle
+      simp only [Except.ok.injEq] at hok
+      subst hok
+      simp only [List.length_append] at hle
+      simp only [List.length_append, List.length_replicate]
+      omega
+
+private theorem mapM_junctionChainCode_sound :
+    ∀ (segs : List String) (codes : List Bytes),
+      segs.mapM junctionChainCode = .ok codes →
+      codes.length = segs.length ∧
+      (∀ s ∈ segs, isValidHardJunctionBody s = true) ∧
+      (∀ c ∈ codes, c.length = 32)
+  | [], codes, hok => by
+    simp only [List.mapM_nil, pure, Except.pure, Except.ok.injEq] at hok
+    subst hok
+    exact ⟨rfl, (fun _ h => by simp at h), (fun _ h => by simp at h)⟩
+  | s :: ss, codes, hok => by
+    simp only [List.mapM_cons, bind, Except.bind] at hok
+    cases hs : junctionChainCode s with
+    | error e => simp [hs] at hok
+    | ok c =>
+      simp only [hs] at hok
+      cases hss : ss.mapM junctionChainCode with
+      | error e => simp [hss] at hok
+      | ok cs =>
+        simp only [hss, pure, Except.pure, Except.ok.injEq] at hok
+        subst hok
+        have ⟨hvs, hclen⟩ := junctionChainCode_ok_sound s c hs
+        have ⟨hlen, hsegs, hclens⟩ := mapM_junctionChainCode_sound ss cs hss
+        refine ⟨by simp [hlen], ?_, ?_⟩
+        · intro x hx
+          rcases List.mem_cons.mp hx with rfl | hmem
+          · exact hvs
+          · exact hsegs x hmem
+        · intro x hx
+          rcases List.mem_cons.mp hx with rfl | hmem
+          · exact hclen
+          · exact hclens x hmem
+
+/--
+**Theorem (Universal `deriveChainCodes` Soundness — Grego W2-003)**:
+For ANY path accepted by `deriveChainCodes path = .ok codes`, either `path` is
+empty and `codes = []`, or `path` starts with `"//"`, every `"//"`-separated
+segment satisfies all six `isValidHardJunctionBody` invariants (non-empty,
+UTF-8 length `< 2^30`, no `'/'`, no `"0x"`/`"+"` prefix, all-digit decimal
+`≤ u64::MAX`), and every emitted chain code is exactly 32 bytes.
+-/
+theorem deriveChainCodes_ok_sound (path : String) (codes : List Bytes)
+    (hok : deriveChainCodes path = .ok codes) :
+    (path.isEmpty = true ∧ codes = []) ∨
+    (path.startsWith "//" = true ∧
+      let segments := (String.ofList (path.toList.drop 2)).splitOn "//"
+      codes.length = segments.length ∧
+      (∀ seg ∈ segments,
+        seg.toUTF8.isEmpty = false ∧
+        seg.toUTF8.size < maxJunctionLen ∧
+        '/' ∉ seg.toList ∧
+        seg.toList.take 2 ≠ ['0', 'x'] ∧
+        seg.toList.head? ≠ some '+' ∧
+        (seg.toList.all isAsciiDigit = true →
+          ∃ n, parseDecimalNat seg = some n ∧ n ≤ u64MaxNat)) ∧
+      (∀ c ∈ codes, c.length = 32)) := by
+  unfold deriveChainCodes at hok
+  split at hok; · contradiction
+  split at hok
+  · rename_i _ hemp
+    simp only [Except.ok.injEq] at hok
+    left; exact ⟨hemp, hok.symm⟩
+  · split at hok; · contradiction
+    rename_i _ _ hstarts
+    have hst : path.startsWith "//" = true := by
+      cases hs : path.startsWith "//"
+      · simp [hs] at hstarts
+      · rfl
+    have ⟨hlen, hval, hclens⟩ := mapM_junctionChainCode_sound _ codes hok
+    right
+    refine ⟨hst, hlen, ?_, hclens⟩
+    intro seg hmem
+    exact isValidHardJunctionBody_sound seg (hval seg hmem)
+
+private theorem foldl_add_shift (xs : List Nat) (acc : Nat) :
+    xs.foldl (· + ·) acc = acc + xs.foldl (· + ·) 0 := by
+  induction xs generalizing acc with
+  | nil => simp
+  | cons x rest ih =>
+    simp only [List.foldl_cons, Nat.zero_add]
+    rw [ih (acc + x), ih x, Nat.add_assoc]
+
+private theorem joinWithSpace_utf8_size :
+    ∀ (ws : List String),
+      (joinWithSpace ws).toUTF8.size =
+        match ws with
+        | [] => 0
+        | w :: rest => w.toUTF8.size + (rest.map (fun x => 1 + x.toUTF8.size)).foldl (· + ·) 0
+  | [] => rfl
+  | [w] => by simp [joinWithSpace]
+  | w :: w2 :: rest => by
+    have ih := joinWithSpace_utf8_size (w2 :: rest)
+    dsimp only at ih
+    simp only [joinWithSpace]
+    have hsz : ∀ (a b : String), (a ++ b).toUTF8.size = a.toUTF8.size + b.toUTF8.size := by
+      intro a b
+      change (a ++ b).utf8ByteSize = a.utf8ByteSize + b.utf8ByteSize
+      exact String.utf8ByteSize_append
+    rw [hsz (w ++ " "), hsz w " ", ih]
+    have hsp : (" ").toUTF8.size = 1 := by decide
+    rw [hsp]
+    simp only [List.map_cons, List.foldl_cons, Nat.zero_add]
+    have hshift := foldl_add_shift (rest.map (fun x => 1 + x.toUTF8.size)) (1 + w2.toUTF8.size)
+    omega
+
+private theorem byteArray_toList_length (b : ByteArray) : b.toList.length = b.size := by
+  have hloop : ∀ (k i : Nat) (acc : List UInt8),
+      b.size - i = k →
+      (ByteArray.toList.loop b i acc).length = acc.length + k := by
+    intro k
+    induction k with
+    | zero =>
+      intro i acc hk
+      unfold ByteArray.toList.loop
+      have hge : ¬(i < b.size) := by omega
+      simp [hge]
+    | succ k ih =>
+      intro i acc hk
+      unfold ByteArray.toList.loop
+      have hlt : i < b.size := by omega
+      simp only [hlt, ↓reduceIte]
+      have hstep := ih (i + 1) (b.get! i :: acc) (by omega)
+      simp only [List.length_cons] at hstep
+      omega
+  unfold ByteArray.toList
+  have h := hloop b.size 0 [] (by omega)
+  simpa using h
+
+/--
+**Theorem (IF-03 Exact Pre-Sized Capacity for `normalizeMnemonic`)**:
+The UTF-8 byte length of `normalizeMnemonic mnemonic` equals the exact pre-computed
+capacity `normalizedMnemonicByteLen mnemonic`, so allocating a buffer of that size
+and filling it triggers ZERO reallocations (`reallocCount = 0`) and wiping via
+`withZeroizedSecret` unconditionally zeroizes every normalized mnemonic byte.
+-/
+theorem normalizeMnemonic_presized_zero_realloc_and_wipes (mnemonic : String) :
+    let normBytes := (normalizeMnemonic mnemonic).toUTF8.toList
+    let cap := normalizedMnemonicByteLen mnemonic
+    let byteSlots := normBytes.map (fun b => [b])
+    let filled := byteSlots.foldl PreAllocatedSecretVec.push (PreAllocatedSecretVec.withCapacity cap)
+    let post := filled.wipe
+    normBytes.length = cap ∧
+    filled.reallocCount = 0 ∧
+    post.wiped = true ∧
+    (∀ slot ∈ post.items, ∀ b ∈ slot, b = 0) := by
+  have hlen : (normalizeMnemonic mnemonic).toUTF8.size = normalizedMnemonicByteLen mnemonic :=
+    joinWithSpace_utf8_size (normalizedMnemonicWords mnemonic)
+  have hlistLen : (normalizeMnemonic mnemonic).toUTF8.toList.length = normalizedMnemonicByteLen mnemonic := by
+    rw [byteArray_toList_length]
+    exact hlen
+  have hmapLen : ((normalizeMnemonic mnemonic).toUTF8.toList.map (fun b => [b])).length =
+      normalizedMnemonicByteLen mnemonic := by
+    rw [List.length_map, hlistLen]
+  have hvec := preAllocatedSecretVec_zero_realloc_and_wipes
+    ((normalizeMnemonic mnemonic).toUTF8.toList.map (fun b => [b]))
+  rw [hmapLen] at hvec
+  exact ⟨hlistLen, hvec.1, hvec.2.1, hvec.2.2⟩
 
 theorem normalizeMnemonic_collapses_whitespace :
     normalizeMnemonic "  abandon\t\nabandon   about \r\n" = "abandon abandon about" := by

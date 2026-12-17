@@ -198,39 +198,48 @@ theorem preAllocatedSecretVec_zero_realloc_and_wipes (items : List Bytes) :
 /--
 Owned WASM linear-memory secret buffer bracket (`IF-09`, `pqhybridsign-wasm`):
 models taking ownership of a `Vec<u8>` copied across the JS/WASM boundary,
-wrapping it immediately in `Zeroizing<Vec<u8>>` before any fallible step, and
-wiping linear memory on both `.ok` and `.error` exits.
+loading it into an active `SecretCell` (`Zeroizing<Vec<u8>>`) before any
+fallible step, running `body` against that live cell, and transitioning the
+same cell through `SecretCell.wipe` on both `.ok` and `.error` exits.
 -/
 structure OwnedLinearSecret where
-  linearMemoryBytes : Bytes
-  zeroized : Bool
+  cell : SecretCell
   deriving DecidableEq, Repr
 
+def OwnedLinearSecret.linearMemoryBytes (s : OwnedLinearSecret) : Bytes :=
+  s.cell.bytes
+
+def OwnedLinearSecret.zeroized (s : OwnedLinearSecret) : Bool :=
+  s.cell.state == .zeroized
+
 def withOwnedWasmSecret {α : Type} (wasmCopy : Bytes)
-    (body : Bytes → Except CoreError α) : Except CoreError α × OwnedLinearSecret :=
-  let result := body wasmCopy
-  let post : OwnedLinearSecret := {
-    linearMemoryBytes := List.replicate wasmCopy.length 0
-    zeroized := true
-  }
-  (result, post)
+    (body : SecretCell → Except CoreError α) : Except CoreError α × OwnedLinearSecret :=
+  let (result, postCell) := withZeroizedSecret wasmCopy body
+  (result, { cell := postCell })
 
 /--
 **Theorem (IF-09 Owned WASM Linear-Memory Zeroization)**:
-Wrapping a `Vec<u8>` entry parameter in `withOwnedWasmSecret` unconditionally
-wipes the owned linear-memory bytes to all zeros on every exit path (normal
-return or early validation error).
+Wrapping a `Vec<u8>` entry parameter in `withOwnedWasmSecret` routes it through
+`withZeroizedSecret` (`SecretCell.load → body → SecretCell.wipe`), so the owned
+linear-memory cell is unconditionally `.zeroized` with every byte equal to `0`
+on both `.ok` and `.error` exits.
 -/
 theorem withOwnedWasmSecret_wipes_linear_memory {α : Type}
-    (wasmCopy : Bytes) (body : Bytes → Except CoreError α) :
-    let post := (withOwnedWasmSecret wasmCopy body).2
-    post.zeroized = true ∧
-    post.linearMemoryBytes = List.replicate wasmCopy.length 0 ∧
-    (∀ b ∈ post.linearMemoryBytes, b = 0) := by
-  dsimp only [withOwnedWasmSecret]
-  refine ⟨rfl, rfl, ?_⟩
-  intro b hb
-  exact List.eq_of_mem_replicate hb
+    (wasmCopy : Bytes) (body : SecretCell → Except CoreError α) :
+    let res := withOwnedWasmSecret wasmCopy body
+    res.2.cell.state = .zeroized ∧
+    res.2.zeroized = true ∧
+    res.2.linearMemoryBytes = List.replicate wasmCopy.length 0 ∧
+    (∀ b ∈ res.2.linearMemoryBytes, b = 0) ∧
+    (∀ e, body (SecretCell.load wasmCopy) = .error e →
+      res.1 = .error e ∧ res.2.cell.state = .zeroized) := by
+  have hw := withZeroizedSecret_always_zeroizes wasmCopy body
+  refine ⟨hw.1, ?_, hw.2.1, hw.2.2, ?_⟩
+  · unfold withOwnedWasmSecret OwnedLinearSecret.zeroized
+    simp [hw.1]
+  · intro e herr
+    have he := withZeroizedSecret_zeroizes_on_error wasmCopy body e herr
+    exact ⟨he.1, he.2.1⟩
 
 -- ===========================================================================
 -- 2. Static Code-Audit Inventory (Paired with `tests/c/residue.c`)

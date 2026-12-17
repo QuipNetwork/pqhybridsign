@@ -92,7 +92,7 @@ def auditRequirements : List RequirementEntry := [
   RequirementEntry.witness "QPA-01" .certik
     "Exact wire size and encoding canonicality (delta & path-selected)"
     "Encoding.delta_canonical / path_selected_canonical"
-    (fun input minLen sig h => delta_canonical input minLen sig h),
+    (And.intro delta_canonical path_selected_canonical),
   RequirementEntry.witness "QPA-02" .certik
     "Sr25519 identity public-key rejection"
     "Component.sr25519_rejects_identity_and_oversized"
@@ -104,8 +104,8 @@ def auditRequirements : List RequirementEntry := [
       withZeroizedSecret_always_zeroizes secret body),
   RequirementEntry.witness "QPA-04" .certik
     "Stateless budget store fails closed on read/write error"
-    "Stateful.spendBudget_fails_closed_on_read_error"
-    spendBudget_fails_closed_on_read_error,
+    "Stateful.spendBudget_fails_closed_on_read_error / spendBudget_fails_closed_on_write_error"
+    (And.intro spendBudget_fails_closed_on_read_error spendBudget_fails_closed_on_write_error),
   RequirementEntry.witness "QPA-05" .certik
     "Composite public-key commitment C bound inside M'"
     "Composite.strong_non_separability"
@@ -120,8 +120,9 @@ def auditRequirements : List RequirementEntry := [
     clearOnError_zeroes_on_error,
   RequirementEntry.witness "QPA-08" .certik
     "Stateful leaf journal key-identity binding and lockstep"
-    "Stateful.signAfterCommit_strictly_monotonic"
-    signAfterCommit_strictly_monotonic,
+    "Stateful.signAfterCommit_rejects_unbound_or_mismatched / strictly_monotonic / preserves_lockstep"
+    (And.intro signAfterCommit_rejects_unbound_or_mismatched
+      (And.intro signAfterCommit_strictly_monotonic signAfterCommit_preserves_lockstep)),
   RequirementEntry.witness "QPA-09" .certik
     "Sr25519 u32::MAX transcript field length guard"
     "Component.sr25519_rejects_identity_and_oversized"
@@ -149,8 +150,8 @@ def auditRequirements : List RequirementEntry := [
     checkHdLevels_rejects_high_bit,
   RequirementEntry.witness "W2-003" .grego
     "Substrate hard-only derivation path & u64::MAX overflow validation"
-    "Derive.soft_junction_rejected"
-    soft_junction_rejected,
+    "Derive.deriveChainCodes_ok_sound / soft_junction_rejected"
+    (And.intro deriveChainCodes_ok_sound soft_junction_rejected),
   -- Internal October 2026 (F-01 .. F-09)
   RequirementEntry.witness "F-01" .internalOct2026
     "Cross-component public-key binding in M' & VRF (remediated via QPA-05/06)"
@@ -191,18 +192,23 @@ def auditRequirements : List RequirementEntry := [
     stateless_suite_exact_wire_sizes,
   -- Internal Formalization (IF-01 .. IF-11)
   RequirementEntry.witness "IF-01" .internalFormalization
-    "Zeroizing SecretSha256 / SecretHmacSha256 / SecretHkdfSha256 (KAT-verified + residue.c)"
-    "Crypto.hkdfSha256_kat_rfc5869_tc1"
-    hkdfSha256_kat_rfc5869_tc1,
+    "Zeroizing SecretSha256 / SecretHmacSha256 / SecretHkdfSha256 (KAT-verified + lifecycle wipe)"
+    "Crypto.hkdfSha256_kat_rfc5869_tc1 / Zeroize.withZeroizedSecret_always_zeroizes"
+    (And.intro hkdfSha256_kat_rfc5869_tc1
+      (fun (secret : Bytes) (body : SecretCell → Except CoreError Unit) =>
+        withZeroizedSecret_always_zeroizes secret body)),
   RequirementEntry.witness "IF-02" .internalFormalization
-    "Zeroizing SecretBlake2b256 & chain_codes temporaries (KAT-verified + residue.c)"
-    "Crypto.blake2b256_kat_abc"
-    blake2b256_kat_abc,
+    "Zeroizing SecretBlake2b256 & chain_codes temporaries (KAT-verified + lifecycle wipe)"
+    "Crypto.blake2b256_kat_abc / Zeroize.withZeroizedSecret_always_zeroizes"
+    (And.intro blake2b256_kat_abc
+      (fun (secret : Bytes) (body : SecretCell → Except CoreError Unit) =>
+        withZeroizedSecret_always_zeroizes secret body)),
   RequirementEntry.witness "IF-03" .internalFormalization
-    "Pre-sized Zeroizing<String> in normalize_mnemonic (lifecycle + residue.c)"
-    "Zeroize.withZeroizedSecret_zeroizes_on_error"
-    (fun (secret : Bytes) (body : SecretCell → Except CoreError Unit) (e : CoreError) h =>
-      withZeroizedSecret_zeroizes_on_error secret body e h),
+    "Pre-sized Zeroizing<String> in normalize_mnemonic (exact capacity, zero realloc, lifecycle wipe)"
+    "Derive.normalizeMnemonic_presized_zero_realloc_and_wipes / Zeroize.withZeroizedSecret_zeroizes_on_error"
+    (And.intro normalizeMnemonic_presized_zero_realloc_and_wipes
+      (fun (secret : Bytes) (body : SecretCell → Except CoreError Unit) (e : CoreError) h =>
+        withZeroizedSecret_zeroizes_on_error secret body e h)),
   RequirementEntry.witness "IF-04" .internalFormalization
     "Defense-in-depth 4-field hedged RNG mixing in Sr25519 sign & VRF"
     "Component.deriveHedgedSeedWithLabelPreimage_injective"
@@ -212,21 +218,29 @@ def auditRequirements : List RequirementEntry := [
     "Component.validateMaxSignaturesFromVk_in_range"
     validateMaxSignaturesFromVk_in_range,
   RequirementEntry.witness "IF-06" .internalFormalization
-    "Rotation sign/verify rejects all-zero next_commitment"
-    "Stateful.zero_next_commitment_rejected"
-    zero_next_commitment_rejected,
+    "Composite rotation sign/verify rejects zero next_commitment, invalid nextClassicalPk, and mismatched currentCommitment"
+    "Stateful.signRotation_rejects_* / verifyRotation_sound / verifyRotation_rejects_zero_next_commitment"
+    (And.intro signRotation_rejects_zero_next_commitment
+      (And.intro signRotation_rejects_invalid_next_classical_pk
+        (And.intro signRotation_rejects_current_commitment_mismatch
+          (And.intro verifyRotation_sound verifyRotation_rejects_zero_next_commitment)))),
   RequirementEntry.witness "IF-07" .internalFormalization
-    "Stateful M' zeroize, pre-spend sign order, VRF precheck, action ctx"
-    "Vrf.verifyHybridVrf_enforces_precheck"
-    verifyHybridVrf_enforces_precheck,
+    "Stateful M' zeroize, pre-spend sign order, §20.2 path-selector separation, VRF precheck, action ctx"
+    "Stateful.signStatelessComposite_* / verify*Composite_rejects_* / Vrf.verifyHybridVrf_enforces_precheck / ActionContext"
+    (And.intro signStatelessComposite_zeroizes_mPrime_and_signs_classical_before_spend
+      (And.intro verifyStatefulComposite_rejects_stateless_path
+        (And.intro verifyStatelessComposite_rejects_stateful_path
+          (And.intro verifyHybridVrf_enforces_precheck
+            (And.intro validActionContext_rejects_zero_required_fields
+              (@rotationDomainSeparatorPreimage_injective)))))),
   RequirementEntry.witness "IF-08" .internalFormalization
     "Zero-reallocation pre-sized secret chain-code vector and zeroization in pqhybridsign-py"
     "Zeroize.preAllocatedSecretVec_zero_realloc_and_wipes"
     preAllocatedSecretVec_zero_realloc_and_wipes,
   RequirementEntry.witness "IF-09" .internalFormalization
-    "Owned Zeroizing Vec<u8> linear-memory secret inputs and VRF output in pqhybridsign-wasm"
+    "Owned Zeroizing Vec<u8> linear-memory secret inputs routed through SecretCell lifecycle in pqhybridsign-wasm"
     "Zeroize.withOwnedWasmSecret_wipes_linear_memory"
-    (fun (wasmCopy : Bytes) (body : Bytes → Except CoreError Unit) =>
+    (fun (wasmCopy : Bytes) (body : SecretCell → Except CoreError Unit) =>
       withOwnedWasmSecret_wipes_linear_memory wasmCopy body),
   RequirementEntry.witness "IF-10" .internalFormalization
     "CFFI null-first precedence and output overlap rejection in check_no_aliasing"
