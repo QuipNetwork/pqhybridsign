@@ -5,7 +5,7 @@
 #   1. Builds the Lean 4 formalization (`formal/`) with warningAsError = true.
 #   2. Scans `formal/**/*.lean` for forbidden escape hatches (raw/interpolated
 #      string aware) and runs a Lean kernel/compiler `Environment.constants`
-#      audit over EVERY module under `formal/PQHybridSign/`.
+#      audit over EVERY module under `formal/`.
 #   3. Confirms `#print axioms PQHybridSign.Audit.masterConformanceWitness`
 #      depends ONLY on `[propext, Classical.choice, Quot.sound]`.
 #   4. Runs the executable specification self-test (`pqhs-spec-check --self-test`).
@@ -76,10 +76,10 @@ root = pathlib.Path(sys.argv[1])
 def strip_lean_comments_and_strings(src: str) -> str:
     """
     Strip Lean 4 comments, character literals, ordinary strings, raw strings
-    (`r#+"..."#+` with matched `#` counts and no backslash escaping), and
-    interpolated strings (`s!"..."`, `m!"..."`, `f!"..."` while keeping `{...}`
-    interpolation expressions in live code mode so embedded escape hatches are
-    always scanned).
+    (`r#*"..."#*` with matched `#` counts, including zero-hash `r"..."`, and no
+    backslash escaping), and interpolated strings (`s!"..."`, `m!"..."`,
+    `f!"..."` while keeping `{...}` interpolation expressions in live code mode
+    so embedded escape hatches are always scanned).
     """
     out: list[str] = []
     n = len(src)
@@ -103,7 +103,7 @@ def strip_lean_comments_and_strings(src: str) -> str:
         return i
 
     def scan_raw_string(i: int, hashes: int) -> int:
-        # `i` points right after the opening `"` of `r#+"`.
+        # `i` points right after the opening `"` of `r#*"`.
         closing = '"' + ("#" * hashes)
         clen = len(closing)
         while i < n:
@@ -157,12 +157,12 @@ def strip_lean_comments_and_strings(src: str) -> str:
                     i += 1
             elif ch == "/" and nxt == "-":
                 i = scan_block_comment(i)
-            elif ch == "r" and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] in ("_", "'"))):
+            elif ch == "r" and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] in ("_", "'", "?", "!"))):
                 j = i + 1
                 while j < n and src[j] == "#":
                     j += 1
                 hashes = j - (i + 1)
-                if hashes >= 1 and j < n and src[j] == '"':
+                if j < n and src[j] == '"':
                     out.append(" ")
                     i = scan_raw_string(j + 1, hashes)
                 else:
@@ -224,24 +224,31 @@ if bad:
 print("    OK: zero forbidden tokens (sorry/sorryAx/admit/axiom/unsafe/implemented_by/extern/csimp/native_decide) found.")
 PY
 
-# Kernel/compiler environment audit: import EVERY module under formal/PQHybridSign/
-# and inspect Lean's elaborated Environment.constants directly.
-ENV_AUDIT_IMPORTS="$(
+# Kernel/compiler environment audit: import EVERY `*.lean` module under formal/
+# (excluding `.lake/`) and inspect Lean's elaborated Environment.constants directly.
+ENV_AUDIT_HEADER="$(
   python3 - "${REPO_ROOT}/formal" <<'PY'
-import pathlib, sys
+import json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
-mods = ["PQHybridSign"]
-for p in sorted((root / "PQHybridSign").rglob("*.lean")):
-    rel = p.relative_to(root).with_suffix("")
-    mods.append(".".join(rel.parts))
+mods = []
+for p in sorted(root.rglob("*.lean")):
+    rel = p.relative_to(root)
+    if ".lake" in rel.parts:
+        continue
+    mods.append(".".join(rel.with_suffix("").parts))
+if not mods:
+    print("error: no .lean modules found under formal/", file=sys.stderr)
+    sys.exit(1)
 for m in mods:
     print(f"import {m}")
+names_lit = ", ".join(json.dumps(m) for m in mods)
+print(f"private def ownFormalModuleNames : List String := [{names_lit}]")
 PY
 )"
 (
   cd "${REPO_ROOT}/formal"
   {
-    printf 'import Lean\n%s\n' "${ENV_AUDIT_IMPORTS}"
+    printf 'import Lean\n%s\n' "${ENV_AUDIT_HEADER}"
     cat <<'LEAN'
 open Lean
 
@@ -267,10 +274,10 @@ private def isAutoInductiveCtorIdxImpl (env : Environment) (name : Name) : Bool 
   let mut ownModIdxs : Array Nat := #[]
   for i in [:env.header.moduleNames.size] do
     let mname := env.header.moduleNames[i]!
-    if mname == `PQHybridSign || mname.getRoot == `PQHybridSign then
+    if ownFormalModuleNames.contains mname.toString then
       ownModIdxs := ownModIdxs.push i
-  if ownModIdxs.isEmpty then
-    throwError "no PQHybridSign modules found in environment"
+  if ownModIdxs.isEmpty || ownModIdxs.size != ownFormalModuleNames.length then
+    throwError s!"expected {ownFormalModuleNames.length} formal/ modules in environment, found {ownModIdxs.size}"
   let mut checked : Nat := 0
   let mut failures : Array String := #[]
   let csimpState := Compiler.CSimp.ext.getState env
@@ -304,7 +311,7 @@ private def isAutoInductiveCtorIdxImpl (env : Environment) (name : Name) : Bool 
           failures := failures.push s!"disallowed axiom {ax} used by {name}"
   if !failures.isEmpty then
     throwError ("environment audit failed:\n" ++ String.intercalate "\n" failures.toList)
-  IO.println s!"    OK: Lean kernel/compiler audit checked {checked} declarations across {ownModIdxs.size} PQHybridSign modules (0 custom axioms, 0 sorry, 0 unsafe, 0 implemented_by, 0 extern, 0 csimp)."
+  IO.println s!"    OK: Lean kernel/compiler audit checked {checked} declarations across {ownModIdxs.size} formal/ modules (0 custom axioms, 0 sorry, 0 unsafe, 0 implemented_by, 0 extern, 0 csimp)."
 LEAN
   } | "${LAKE_BIN}" env "${LEAN_BIN}" --stdin
 )
