@@ -321,6 +321,19 @@ pub enum StatefulSignError {
     SigningFailed,
 }
 
+impl From<crate::budget::StatelessBudgetRejected> for StatefulSignError {
+    /// Drops the `consumed` and `budget` figures, matching the flat
+    /// [`crate::error::Error`] conversion in [`crate::budget`].
+    fn from(rejected: crate::budget::StatelessBudgetRejected) -> Self {
+        match rejected {
+            crate::budget::StatelessBudgetRejected::BudgetExhausted { .. } => {
+                Self::StatelessBudgetExhausted
+            }
+            crate::budget::StatelessBudgetRejected::StoreFailed => Self::BudgetStoreFailed,
+        }
+    }
+}
+
 impl fmt::Display for StatefulSignError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

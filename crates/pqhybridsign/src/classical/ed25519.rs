@@ -266,9 +266,8 @@ fn raw_sign(sk: &[u8], msg: &[u8], sig_out: &mut [u8]) -> Result<()> {
 #[cfg(feature = "vrf")]
 pub(crate) mod vrf_impl {
     use super::{check_len, decode_canonical_point, Ed25519, Error, Result};
-    use crate::component::ClassicalScheme;
+    use crate::component::{ClassicalScheme, ClassicalVrf, PRE_OUTPUT_LEN};
     use crate::secret_sha512::SecretSha512;
-    use crate::vrf::{ClassicalVrf, PRE_OUTPUT_LEN};
     use curve25519_dalek::edwards::EdwardsPoint;
     use curve25519_dalek::scalar::Scalar;
     use curve25519_dalek::traits::IsIdentity;
@@ -653,8 +652,7 @@ pub(crate) mod vrf_impl {
             challenge_scalar, encode_to_curve, proof_to_hash, prove, string_to_point, verify_proof,
             Ed25519,
         };
-        use crate::component::ClassicalScheme;
-        use crate::vrf::{ClassicalVrf, PRE_OUTPUT_LEN};
+        use crate::component::{ClassicalScheme, ClassicalVrf, PRE_OUTPUT_LEN};
         use std::vec::Vec;
 
         const LABEL: &[u8] = b"hybrid-ed25519-mldsa44-v1\0";

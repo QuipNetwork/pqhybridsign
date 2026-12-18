@@ -143,66 +143,7 @@ impl<S: StatefulSuite> PublicKey<S> {
     }
 }
 
-/// A post-quantum component whose small stored public key
-/// ([`PqStatefulScheme::PUBLIC_KEY_LEN`]) is a commitment to its larger
-/// verify key ([`PqStatefulScheme::VERIFY_KEY_LEN`]), and which can prove
-/// that one belongs to the other.
-///
-/// Separate from [`PqStatefulScheme`] because it describes the shape of a
-/// component's key material, not its signing: a component whose stored and
-/// verify forms are the same bytes has nothing to prove and does not
-/// implement this. Implementing it is what makes
-/// [`PublicKey::from_stored_commitment_and_bundle`] available for a suite.
-pub trait CommittedVerifyKey: PqStatefulScheme {
-    /// Prove that `verify_key` is the key `stored_public_key` commits to.
-    ///
-    /// `stored_public_key` is the trusted side of this comparison and the
-    /// only trusted side: it is what a verifier installed and holds, of
-    /// length [`PqStatefulScheme::PUBLIC_KEY_LEN`]. `verify_key` is
-    /// untrusted, of length [`PqStatefulScheme::VERIFY_KEY_LEN`].
-    ///
-    /// An implementation must recompute the commitment from `verify_key`'s
-    /// own key material and compare the result against `stored_public_key`.
-    /// A commitment that `verify_key` carries inside itself proves only that
-    /// the key is internally consistent, which every self-generated key is,
-    /// including one an attacker generated; it must never stand in for
-    /// `stored_public_key`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::BadLength`] if either argument is not its component's
-    /// declared length. [`Error::ComponentFailure`] if `verify_key` is not
-    /// the key `stored_public_key` commits to, which includes an
-    /// uninstalled (for example all-zero) `stored_public_key` that no key
-    /// may ever match.
-    fn verify_committed_key(stored_public_key: &[u8], verify_key: &[u8]) -> Result<()>;
-
-    /// Compute the stored form `verify_key` commits to.
-    ///
-    /// The inverse of [`verify_committed_key`](Self::verify_committed_key):
-    /// what this writes is exactly what that accepts for the same key. It
-    /// exists so a caller who holds only the verify form can produce the
-    /// stored form to install, without knowing where a component keeps its
-    /// commitment. Slicing at a hard-coded offset is the alternative, and
-    /// it puts component layout into application code.
-    ///
-    /// `out` receives [`PqStatefulScheme::PUBLIC_KEY_LEN`] bytes.
-    ///
-    /// This computes; it does not verify. The result is trustworthy only
-    /// insofar as `verify_key` is: a caller who computes a stored form from
-    /// an attacker-supplied verify key and then installs it has installed
-    /// the attacker's key. Install a stored form obtained out of band, and
-    /// use [`verify_committed_key`](Self::verify_committed_key) to check a
-    /// verify key against it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::BadLength`] if `verify_key` is not
-    /// [`PqStatefulScheme::VERIFY_KEY_LEN`] bytes or `out` is not
-    /// [`PqStatefulScheme::PUBLIC_KEY_LEN`] bytes.
-    /// [`Error::ComponentFailure`] if `verify_key` is malformed.
-    fn compute_committed_key(verify_key: &[u8], out: &mut [u8]) -> Result<()>;
-}
+pub use crate::component::CommittedVerifyKey;
 
 impl<S: StatefulSuite> PublicKey<S>
 where

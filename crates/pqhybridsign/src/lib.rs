@@ -81,6 +81,7 @@ pub mod message;
 pub mod mnemonic;
 pub mod policy;
 pub mod rotation;
+mod rotation_types;
 mod secret_sha512;
 mod seeded_rng;
 pub mod stateful;

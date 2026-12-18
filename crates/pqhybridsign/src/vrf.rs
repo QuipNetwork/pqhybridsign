@@ -134,23 +134,14 @@
 //! SHRINCS signature was released, which is the property that matters there.
 
 use crate::component::{ClassicalScheme, PqScheme};
-use crate::composite::{clear_on_error, SigningKey};
+use crate::composite::SigningKey;
 use crate::encoding_delta;
-use crate::error::{Error, Result};
+use crate::error::{clear_on_error, Error, Result};
 use crate::message::{public_key_commitment, KEY_COMMITMENT_LEN};
 use crate::suite::{DeltaSuite, Suite};
 use sha2::{Digest, Sha256};
-use subtle::Choice;
 
-/// Length in bytes of a VRF pre-output, the unique value every
-/// consensus-decisive byte is derived from.
-///
-/// A constant, not an associated item, because both classical components make
-/// their pre-output one compressed curve point over a 255-bit field: a
-/// Ristretto point for sr25519, an Edwards point for ed25519. A third
-/// component with a wider point would have to move this onto [`ClassicalVrf`]
-/// the way [`ClassicalVrf::PROOF_LEN`] already is.
-pub const PRE_OUTPUT_LEN: usize = 32;
+pub use crate::component::{ClassicalVrf, PRE_OUTPUT_LEN};
 
 /// Length in bytes of the header every hybrid VRF proof opens with: the
 /// pre-output followed by the classical proof.
@@ -225,113 +216,6 @@ pub fn bound_input(
 /// [`bound_input`] for a public key that has not been committed to yet.
 fn bound_input_for_key(label: &[u8], public_key: &[u8], input: &[u8]) -> [u8; 32] {
     bound_input(label, &public_key_commitment(label, public_key), input)
-}
-
-/// A classical component that provides a verifiable random function.
-///
-/// Sibling of [`ClassicalScheme`], and still a separate trait now that both
-/// components implement it: the VRF is compiled only under the `vrf` feature,
-/// and folding these five items into [`ClassicalScheme`] would put a feature
-/// gate inside the trait every suite already depends on.
-///
-/// The `label` argument is the VRF domain, [`VRF_DOMAIN`] for every hybrid
-/// VRF in this module: on sr25519 it is the schnorrkel signing context,
-/// exactly as [`ClassicalScheme::sign`] uses it, and on ed25519 it is
-/// length-prefixed ahead of `input` to form the RFC 9381 `alpha_string`. Two
-/// suites over one classical key still reach different pre-outputs on one
-/// input, because `input` is the [`bound_input`] that commits to the suite
-/// label.
-///
-/// A key used here must not also sit behind a signer that accepts arbitrary
-/// bytes. [`crate::classical::Ed25519`] says why: its signing nonce and its
-/// VRF nonce come from the same secret prefix.
-pub trait ClassicalVrf: ClassicalScheme {
-    /// Length in bytes of this component's classical VRF proof, the value
-    /// written into `proof_out` by [`Self::vrf_evaluate`].
-    ///
-    /// 64 for sr25519, schnorrkel's DLEQ proof. 48 for ed25519, RFC 9381's
-    /// `c || s` with `cLen = 16` and `qLen = 32`; the RFC's third proof field,
-    /// `Gamma`, is this construction's pre-output and is carried ahead of it.
-    const PROOF_LEN: usize;
-
-    /// Evaluate the VRF, drawing the proof's Schnorr nonce from `rng`.
-    ///
-    /// Writes [`PRE_OUTPUT_LEN`] bytes into `pre_output_out` and
-    /// [`Self::PROOF_LEN`] bytes into `proof_out`.
-    ///
-    /// `rng` reaches the proof and nothing else, and a component whose proof
-    /// is deterministic by specification -- the ed25519 ECVRF, whose nonce
-    /// RFC 9381 derives from the secret key and the input -- ignores it
-    /// entirely. The pre-output is a deterministic function of the secret key
-    /// and the input either way, so it is identical to what
-    /// [`Self::vrf_evaluate_deterministic`] produces.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::BadLength`] if any buffer is the wrong size,
-    /// [`Error::ComponentFailure`] if the secret key does not decode,
-    /// [`Error::EntropyFailure`] if `rng` reports an error. The lengths are
-    /// checked before `rng` is read. [`Error::TranscriptTooLong`] if `label`
-    /// or `input` is longer than the component's transcript accepts.
-    fn vrf_evaluate(
-        sk: &[u8],
-        label: &'static [u8],
-        input: &[u8],
-        rng: &mut impl rand_core::CryptoRngCore,
-        pre_output_out: &mut [u8],
-        proof_out: &mut [u8],
-    ) -> Result<()>;
-
-    /// Evaluate the VRF with the proof's Schnorr nonce derived from the
-    /// secret key and the input, so the whole proof is reproducible.
-    ///
-    /// # Errors
-    ///
-    /// The same as [`Self::vrf_evaluate`].
-    fn vrf_evaluate_deterministic(
-        sk: &[u8],
-        label: &'static [u8],
-        input: &[u8],
-        pre_output_out: &mut [u8],
-        proof_out: &mut [u8],
-    ) -> Result<()>;
-
-    /// Check a pre-output and proof against a public key and input.
-    ///
-    /// Returns a `Choice`, never a `bool`, so the composite layer can combine
-    /// it with the binding's result without a short-circuiting branch.
-    fn vrf_verify(
-        pk: &[u8],
-        label: &'static [u8],
-        input: &[u8],
-        pre_output: &[u8],
-        proof: &[u8],
-    ) -> Choice;
-
-    /// Derive output bytes from a verified pre-output.
-    ///
-    /// `context` separates independent outputs drawn from one evaluation, the
-    /// way BABE draws a leadership score and a randomness contribution from a
-    /// single VRF.
-    ///
-    /// **The composite layer verifies first.** This reads the pre-output
-    /// without checking the proof, because [`make_bytes`] and its delta and
-    /// stateless twins run the full hybrid verification before they call
-    /// it, and a second check here would be paid twice. Call this only on a
-    /// pre-output a verify has accepted.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::ComponentFailure`] if the public key or the pre-output does
-    /// not decode to a valid group element. [`Error::TranscriptTooLong`] if
-    /// a field or `B` is longer than the component's transcript accepts.
-    fn vrf_make_bytes<B: Default + AsMut<[u8]>>(
-        pk: &[u8],
-        label: &'static [u8],
-        input: &[u8],
-        pre_output: &[u8],
-        context: &[u8],
-    ) -> Result<B>;
 }
 
 /// The message the post-quantum binding signs.
@@ -2471,10 +2355,10 @@ mod stateful_tests {
             BINDINGS_SIGNED.with(|count| count.set(count.get() + 1));
             Shrincs::sign_stateless(sk, msg, sig_out)
         }
-        fn verify_stateful(vk: &[u8], msg: &[u8], sig: &[u8]) -> Choice {
+        fn verify_stateful(vk: &[u8], msg: &[u8], sig: &[u8]) -> subtle::Choice {
             Shrincs::verify_stateful(vk, msg, sig)
         }
-        fn verify_stateless(vk: &[u8], msg: &[u8], sig: &[u8]) -> Choice {
+        fn verify_stateless(vk: &[u8], msg: &[u8], sig: &[u8]) -> subtle::Choice {
             Shrincs::verify_stateless(vk, msg, sig)
         }
         fn sign_stateless_rotation(
@@ -2490,7 +2374,7 @@ mod stateful_tests {
             payload: &crate::rotation::RotationPayload,
             m_prime_rotation: &[u8],
             sig: &[u8],
-        ) -> Choice {
+        ) -> subtle::Choice {
             Shrincs::verify_stateless_rotation(vk, payload, m_prime_rotation, sig)
         }
         fn stateless_key_material(vk: &[u8]) -> Result<&[u8]> {

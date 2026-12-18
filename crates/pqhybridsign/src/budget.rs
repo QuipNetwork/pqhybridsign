@@ -126,17 +126,6 @@ impl From<StatelessBudgetRejected> for crate::error::Error {
     }
 }
 
-impl From<StatelessBudgetRejected> for crate::stateful::StatefulSignError {
-    /// Loses the same two figures, for the same reason as the
-    /// [`crate::error::Error`] conversion above.
-    fn from(rejected: StatelessBudgetRejected) -> Self {
-        match rejected {
-            StatelessBudgetRejected::BudgetExhausted { .. } => Self::StatelessBudgetExhausted,
-            StatelessBudgetRejected::StoreFailed => Self::BudgetStoreFailed,
-        }
-    }
-}
-
 impl fmt::Display for StatelessBudgetRejected {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

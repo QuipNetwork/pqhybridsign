@@ -259,8 +259,7 @@ pub(crate) mod vrf_impl {
         check_len, hedged_seed_in, nonce_seed_in, parse_public_key, SeededRng, Sr25519,
         {Error, Result},
     };
-    use crate::component::{check_transcript_len, ClassicalScheme};
-    use crate::vrf::{ClassicalVrf, PRE_OUTPUT_LEN};
+    use crate::component::{check_transcript_len, ClassicalScheme, ClassicalVrf, PRE_OUTPUT_LEN};
     use merlin::Transcript;
     use schnorrkel::context::attach_rng;
     use schnorrkel::vrf::{VRFPreOut, VRFProof, KUSAMA_VRF};

@@ -31,7 +31,7 @@
 //! leaf stays spent either way. On the stateless path, where no leaf exists,
 //! and in verification, the check runs first as an ordinary precondition.
 
-use crate::rotation::RotationKind;
+use crate::rotation_types::RotationKind;
 use hashsigs_rs::shrincs::ActionContext;
 use sha3::{Digest, Keccak256};
 

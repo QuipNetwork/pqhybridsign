@@ -24,10 +24,9 @@
 //! byte-for-byte reading of already-public data, not a reimplementation of
 //! upstream's own codec.
 
-use crate::rotation::RotationPayload;
-use crate::stateful_composite::CommittedVerifyKey;
+use crate::rotation_types::RotationPayload;
 use crate::{
-    component::PqStatefulScheme,
+    component::{CommittedVerifyKey, PqStatefulScheme},
     error::{Error, Result},
 };
 use hashsigs_rs::shrincs::{
@@ -36,7 +35,7 @@ use hashsigs_rs::shrincs::{
 use subtle::Choice;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::shrincs::{action, bundle};
+use super::{action, bundle};
 
 /// Marker type implementing [`PqStatefulScheme`] for SHRINCS.
 #[derive(Clone, Copy, Debug)]
