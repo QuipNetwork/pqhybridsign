@@ -11,15 +11,13 @@ set -euo pipefail
 crate_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$crate_dir"
 
-# shellcheck source=scripts/wasm-pack-version.sh disable=SC1091
-. "$crate_dir/scripts/wasm-pack-version.sh"
-require_pinned_wasm_pack
-
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 wasm-pack build --release --target web --out-dir "$work/web" --out-name pqhybridsign_wasm --no-pack >/dev/null
 wasm-pack build --release --target nodejs --out-dir "$work/node" --out-name pqhybridsign_wasm --no-pack >/dev/null
+
+node scripts/normalize-types.mjs "$work/web/pqhybridsign_wasm.d.ts" "$work/node/pqhybridsign_wasm.d.ts"
 
 mkdir -p npm/types
 cp "$work/web/pqhybridsign_wasm.d.ts" npm/types/pqhybridsign_wasm.web.d.ts

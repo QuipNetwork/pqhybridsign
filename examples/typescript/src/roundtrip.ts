@@ -55,7 +55,7 @@ function tamper(msg: Uint8Array): Uint8Array {
 /** Roundtrip one suite: keygen, sign, verify true, tamper, verify false.
  * Throws on the first failure. */
 async function checkSuite({ suite, seedByte }: SuiteCase): Promise<void> {
-  // One fixed 32-byte master seed per suite, so a suite's keypair never
+  // One fixed 32-byte root seed per suite, so a suite's keypair never
   // depends on another suite's.
   const seed = new Uint8Array(32).fill(seedByte);
   const { publicKey, secretKey } = await keygenFromSeed(suite, seed);

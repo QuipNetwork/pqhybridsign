@@ -16,10 +16,6 @@ set -euo pipefail
 crate_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$crate_dir"
 
-# shellcheck source=scripts/wasm-pack-version.sh disable=SC1091
-. "$crate_dir/scripts/wasm-pack-version.sh"
-require_pinned_wasm_pack
-
 workspace_root="$(cd "$crate_dir/../.." && pwd)"
 workspace_version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$workspace_root/Cargo.toml" | head -n 1)
 if [ -z "$workspace_version" ]; then
@@ -33,6 +29,8 @@ mv -f "$pkg_tmp" npm/package.json
 
 wasm-pack build --release --target web --out-dir npm/web --out-name pqhybridsign_wasm --no-pack
 wasm-pack build --release --target nodejs --out-dir npm/node --out-name pqhybridsign_wasm --no-pack
+
+node scripts/normalize-types.mjs npm/web/pqhybridsign_wasm.d.ts npm/node/pqhybridsign_wasm.d.ts
 
 # wasm-pack writes its own package.json into each --out-dir; npm/package.json
 # (the hand-authored template, checked into git) is the one that ships. Each
