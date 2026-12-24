@@ -13,3 +13,13 @@
 name = "hashsigs-rs"
 version = "0.2.1"
 reason = "First-party crate (quip.network), published and vetted by the maintainer."
+
+[[allow]]
+name = "serde_json"
+version = "1.0.157"
+reason = "Lowest release that fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650. Vetted by carback1 on 2026-12-09. Remove after 2026-12-14."
+
+[[allow]]
+name = "pin-project-lite"
+version = "0.2.19"
+reason = "0.2.7 through 0.2.18 are yanked. Vetted by carback1 on 2026-12-09. Remove after 2026-12-09 16:29 UTC."
