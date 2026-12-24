@@ -91,6 +91,10 @@ functions are removed or changed, and every version field is 0.2.0.
   17 KiB for seed derivation and for ED-SH and SR-SH (10 KiB before).
   Deriving VRF output bytes needs 125 KiB for the ML-DSA suites (96 KiB
   before) and 17 KiB for the others. Verification is not changed.
+- SR-SH VRF proof bytes change with the hedged sr25519 nonce seed (IF-04):
+  the same key, input and RNG now give a different 64-byte sr25519 proof.
+  The pre-output and the VRF output are unchanged. The SR-SH (H6) vectors
+  of all four SHRINCS profiles are regenerated.
 
 ### Removed
 
