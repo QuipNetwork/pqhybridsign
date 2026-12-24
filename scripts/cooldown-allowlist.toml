@@ -23,3 +23,8 @@ reason = "Lowest release that fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650. Vet
 name = "pin-project-lite"
 version = "0.2.19"
 reason = "0.2.7 through 0.2.18 are yanked. Vetted by carback1 on 2026-12-09. Remove after 2026-12-09 16:29 UTC."
+
+[[allow]]
+name = "fips204"
+version = "0.5.2"
+reason = "Lowest release that fixes RUSTSEC-2026-0682 and RUSTSEC-2026-0707. Vetted by the project owner on 2026-12-24 after a supply-chain review (audit-evidence/2026-12-24-fips204/mythos). Remove after 2026-12-27 19:20 UTC."

@@ -7,8 +7,15 @@ error[E0061]: this function takes 4 arguments but 3 arguments were supplied
 note: associated function defined here
   --> src/stateful.rs
    |
+   | pub trait StatefulHybridSignatureScheme {
+...
    |     fn sign_stateless(
    |        ^^^^^^^^^^^^^^
+note: associated function provided through this blanket `impl`
+  --> src/stateful_composite.rs
+   |
+   | impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 help: provide the argument
    |
 16 -     let _sig = EdSh::sign_stateless(&sk, b"message", b"ctx");
