@@ -2,7 +2,7 @@
 //! The integer error codes every entry point in this crate returns, and the
 //! lookup this crate offers to turn one into a message.
 //!
-//! Codes `1..=22` are [`pqhybridsign_abi::AbiError`]'s own codes, unchanged:
+//! Codes `1..=25` are [`pqhybridsign_abi::AbiError`]'s own codes, unchanged:
 //! a C caller that already branches on the numbers the ABI crate documents
 //! keeps working against this crate. Code `4` is retired and never reused.
 //! Codes `100` and above are this crate's own vocabulary, for failures that
@@ -43,8 +43,8 @@ pub const PQHS_ERR_LEAF_COUNT_OUT_OF_RANGE: c_int = 6;
 /// Bytes remained past the length an encoding implied. Mirrors
 /// `AbiError::TrailingBytes`.
 pub const PQHS_ERR_TRAILING_BYTES: c_int = 7;
-/// A component crate reported an internal failure. Mirrors
-/// `AbiError::ComponentFailure`.
+/// A component failed for a reason a retry cannot change, such as a key that
+/// does not decode. Mirrors `AbiError::ComponentFailure`.
 pub const PQHS_ERR_COMPONENT_FAILURE: c_int = 8;
 /// A rotation payload carried an unknown rotation kind. Mirrors
 /// `AbiError::BadRotationKind`.
@@ -97,23 +97,39 @@ pub const PQHS_ERR_JOURNAL_KEY_MISMATCH: c_int = 18;
 /// material. Mirrors `AbiError::StatelessBudgetExhausted`.
 pub const PQHS_ERR_STATELESS_BUDGET_EXHAUSTED: c_int = 19;
 /// ED-SH/SR-SH only: the caller's [`crate::PqhsStatelessBudget`] reported that it
-/// could not durably record the spend, so no stateless signature was
-/// released. The stateless counterpart of `PQHS_ERR_JOURNAL_FAILED`, and
+/// could not read the count or durably record the spend, so no stateless
+/// signature was released. The stateless counterpart of `PQHS_ERR_JOURNAL_FAILED`, and
 /// transient on the same terms: nothing was recorded, so the same unit of
 /// budget is still available once the storage fault is repaired. Mirrors
 /// `AbiError::BudgetStoreFailed`.
 pub const PQHS_ERR_BUDGET_STORE_FAILED: c_int = 20;
-/// A phrase passed to [`crate::pqhs_master_seed_from_mnemonic`] was not a
-/// valid English BIP39 mnemonic: a wrong word count, an unknown word, a bad
-/// checksum, or bytes that are not valid UTF-8. The four are not
-/// distinguished, because telling an attacker which part of a guessed
-/// phrase was wrong narrows the search. Mirrors `AbiError::InvalidMnemonic`.
+/// A mnemonic passed to [`crate::pqhs_bip39_root_seed_from_mnemonic`],
+/// [`crate::pqhs_substrate_sr25519_seed`] or
+/// [`crate::pqhs_substrate_ed25519_seed`] was not a valid English BIP39
+/// mnemonic: a wrong word count, an unknown word, a bad checksum, or bytes
+/// that are not valid UTF-8. The four are not distinguished, because telling
+/// an attacker which part of a guessed mnemonic was wrong narrows the search.
+/// Mirrors `AbiError::InvalidMnemonic`.
 pub const PQHS_ERR_INVALID_MNEMONIC: c_int = 21;
 /// A hybrid VRF proof did not verify under the public key and input it was
 /// presented with, so [`crate::pqhs_vrf_make_bytes`] derived nothing. One
 /// code for both halves: which of the classical proof or the post-quantum
 /// binding failed is not reported. Mirrors `AbiError::InvalidProof`.
 pub const PQHS_ERR_INVALID_PROOF: c_int = 22;
+/// A QUIP HD or BIP-44 account or index passed to [`crate::pqhs_pq_seed`]
+/// or [`crate::pqhs_ed25519_bip44_seed`] was `2^31` or more: every level is
+/// hardened, so a level names the child before the `2^31` offset. Mirrors
+/// `AbiError::HdIndexOutOfRange`.
+pub const PQHS_ERR_HD_INDEX_OUT_OF_RANGE: c_int = 23;
+/// A Substrate derivation path passed to [`crate::pqhs_substrate_sr25519_seed`]
+/// or [`crate::pqhs_substrate_ed25519_seed`] was not hard junctions only.
+/// Mirrors `AbiError::InvalidDerivationPath`.
+pub const PQHS_ERR_INVALID_DERIVATION_PATH: c_int = 24;
+/// The process's random source reported an error while a hedged signature or
+/// VRF proof read its seed. Transient, unlike `PQHS_ERR_COMPONENT_FAILURE`:
+/// no leaf and no budget unit was spent, so the same call is safe to retry
+/// once the random source recovers. Mirrors `AbiError::EntropyFailure`.
+pub const PQHS_ERR_ENTROPY_FAILURE: c_int = 25;
 
 /// A required pointer argument was null while its paired length was
 /// nonzero. This crate's own code: [`pqhybridsign_abi`] never receives a
@@ -175,10 +191,13 @@ pub extern "C" fn pqhs_error_message(code: c_int) -> *const c_char {
             c"the few-time stateless budget for this key's stateless material is spent"
         }
         PQHS_ERR_BUDGET_STORE_FAILED => {
-            c"the stateless budget store could not durably record; nothing consumed"
+            c"the stateless budget store could not read or durably record; nothing consumed"
         }
         PQHS_ERR_INVALID_MNEMONIC => c"not a valid English BIP39 mnemonic phrase",
         PQHS_ERR_INVALID_PROOF => c"hybrid VRF proof did not verify; no output derived",
+        PQHS_ERR_HD_INDEX_OUT_OF_RANGE => c"an HD account or index is not below 2^31",
+        PQHS_ERR_INVALID_DERIVATION_PATH => c"not a hard-only Substrate derivation path",
+        PQHS_ERR_ENTROPY_FAILURE => c"the entropy source failed; nothing spent, safe to retry",
         PQHS_ERR_JOURNAL_KEY_MISMATCH => {
             c"this leaf journal does not belong to this key; reopen the key's own journal"
         }
@@ -196,7 +215,7 @@ pub extern "C" fn pqhs_error_message(code: c_int) -> *const c_char {
 mod tests {
     use super::*;
 
-    /// Every code this table hands out for `1..=22` must equal the code
+    /// Every code this table hands out for `1..=25` must equal the code
     /// [`AbiError::code`] reports for the variant it mirrors, and the
     /// message text must match [`AbiError`]'s own [`std::fmt::Display`]
     /// text, so the two crates' vocabularies cannot drift apart silently.
@@ -239,6 +258,12 @@ mod tests {
             (AbiError::BudgetStoreFailed, PQHS_ERR_BUDGET_STORE_FAILED),
             (AbiError::InvalidMnemonic, PQHS_ERR_INVALID_MNEMONIC),
             (AbiError::InvalidProof, PQHS_ERR_INVALID_PROOF),
+            (AbiError::HdIndexOutOfRange, PQHS_ERR_HD_INDEX_OUT_OF_RANGE),
+            (
+                AbiError::InvalidDerivationPath,
+                PQHS_ERR_INVALID_DERIVATION_PATH,
+            ),
+            (AbiError::EntropyFailure, PQHS_ERR_ENTROPY_FAILURE),
         ];
         for (err, code) in cases {
             assert_eq!(code_of(err), code, "{err}");

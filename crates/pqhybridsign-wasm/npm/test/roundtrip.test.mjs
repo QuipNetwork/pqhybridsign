@@ -60,27 +60,47 @@ test("suite names are the algorithm pairs, and the old names are gone", async ()
   await assert.rejects(() => pqhs.keygenFromSeed("H1", new Uint8Array(32)));
 });
 
+test("ED-FN-512: golden vector", async () => {
+  const suite = "ED-FN-512";
+  const directory = "../../../pqhybridsign/tests/vectors";
+  const vector = require(`${directory}/h${STATELESS_SUITES.indexOf(suite) + 1}.json`);
+  assert.equal(vector.suite, suite);
+  const msg = Buffer.from(vector.msg_hex, "hex");
+  const ctx = Buffer.from(vector.ctx_hex, "hex");
+  const nonce = Buffer.from(vector.nonce_hex, "hex");
+  const expected = Buffer.from(vector.signature_hex, "hex");
+  const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, Buffer.from(vector.root_seed_hex, "hex"));
+  assert.equal(Buffer.from(publicKey).toString("hex"), vector.public_key_hex);
+  const signed = await pqhs.signDeterministic(suite, secretKey, msg, ctx, nonce);
+  assert.deepEqual(Buffer.from(signed), expected);
+  assert.equal(await pqhs.verify(suite, publicKey, msg, ctx, expected), true);
+});
+
 for (const [i, suite] of STATELESS_SUITES.entries()) {
   test(`${suite}: keygenFromSeed -> sign -> verify resolves true`, async () => {
     const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(i + 1));
     const sig = await pqhs.sign(suite, secretKey, MSG, CTX);
     assert.equal(await pqhs.verify(suite, publicKey, MSG, CTX, sig), true);
   });
-
-  test(`${suite}: verify resolves false for a tampered message`, async () => {
-    const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(i + 1));
-    const sig = await pqhs.sign(suite, secretKey, MSG, CTX);
-    const tampered = new TextEncoder().encode("a different message entirely");
-    assert.equal(await pqhs.verify(suite, publicKey, tampered, CTX, sig), false);
-  });
-
-  test(`${suite}: signDeterministic with a fixed nonce is repeatable`, async () => {
-    const { secretKey } = await pqhs.keygenFromSeed(suite, seed(i + 1));
-    const sigA = await pqhs.signDeterministic(suite, secretKey, MSG, CTX, NONCE);
-    const sigB = await pqhs.signDeterministic(suite, secretKey, MSG, CTX, NONCE);
-    assert.deepEqual(sigA, sigB);
-  });
 }
+
+// The core and ABI tests pin the cryptography per suite. Past one successful
+// dispatch per suite above, each behaviour runs on one suite here.
+test("ED-FN-512: verify resolves false for a tampered message", async () => {
+  const suite = "ED-FN-512";
+  const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(2));
+  const sig = await pqhs.sign(suite, secretKey, MSG, CTX);
+  const tampered = new TextEncoder().encode("a different message entirely");
+  assert.equal(await pqhs.verify(suite, publicKey, tampered, CTX, sig), false);
+});
+
+test("SR-ML-44: signDeterministic with a fixed nonce is repeatable", async () => {
+  const suite = "SR-ML-44";
+  const { secretKey } = await pqhs.keygenFromSeed(suite, seed(3));
+  const sigA = await pqhs.signDeterministic(suite, secretKey, MSG, CTX, NONCE);
+  const sigB = await pqhs.signDeterministic(suite, secretKey, MSG, CTX, NONCE);
+  assert.deepEqual(sigA, sigB);
+});
 
 for (const suite of STATEFUL_SUITES) {
   test(`${suite}: the stateless entry points reject and name the stateful ones`, async () => {
@@ -188,29 +208,67 @@ class MemoryStatelessBudget {
   }
 }
 
-// The standard all-zero-entropy BIP39 test vector.
-const PHRASE =
-  "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const VRF_INPUT = new TextEncoder().encode("epoch-7/slot-42/randomness");
 const VRF_CTX = new TextEncoder().encode("leadership-score");
 
-test("the standard BIP39 test vector produces a stable master seed", async () => {
-  const seed = await pqhs.masterSeedFromMnemonic(PHRASE);
-  assert.equal(seed.length, 32);
-  assert.notDeepEqual(seed, new Uint8Array(32));
+// Mnemonic seeds: core KATs through this binding. The core crate pins the rest.
+const LEGAL = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+const LEGAL_PQ_SR_FN_512 = "742631f4c9c30deeaa966c0e1a449be8b9c2466bd87f3b55d8076d713e32d9e4";
+const LEGAL_BIP44_1_7 = "906963256a91397f8846e3437b39db0da5a5c7f5472144fffe094b3fb927aa5c";
+const LEGAL_ED_POLKADOT_0 = "6bb6c89c43244b2f94e4b770f8ea1df6174053293cb699b1f8e6ef9aebf85a51";
+// The polkadot.js sr25519 account LEGAL//0.
+const LEGAL_SR_ACCOUNT_0 = "2621d61eb7dc578366e21f197a343b49dfeb4c0aade440c014f67ead72ce642c";
+const hex = (bytes) => Buffer.from(bytes).toString("hex");
 
-  const again = await pqhs.masterSeedFromMnemonic(PHRASE);
-  assert.deepEqual(seed, again);
+test("mnemonic seeds reach the core KATs and feed keygenFromComponentSeeds", async () => {
+  const root = await pqhs.bip39RootSeedFromMnemonic(LEGAL);
+  assert.equal(root.length, 64);
+  assert.deepEqual(await pqhs.bip39RootSeedFromMnemonic(LEGAL, ""), root);
+  const pq = await pqhs.pqSeed("SR-FN-512", root);
+  assert.equal(hex(pq), LEGAL_PQ_SR_FN_512);
+  assert.deepEqual(await pqhs.pqSeed("SR-FN-512", root, 0, 0), pq);
+  assert.equal(hex(await pqhs.ed25519Bip44Seed(root, 1, 7)), LEGAL_BIP44_1_7);
+  assert.equal(hex(await pqhs.substrateEd25519Seed(LEGAL, null, "//polkadot//0")), LEGAL_ED_POLKADOT_0);
+  const classical = await pqhs.substrateSr25519Seed(LEGAL, null, "//0");
+  const { publicKey } = await pqhs.keygenFromComponentSeeds("SR-FN-512", classical, pq);
+  assert.equal(hex(publicKey.subarray(0, 32)), LEGAL_SR_ACCOUNT_0);
+  await assert.rejects(() => pqhs.keygenFromComponentSeeds("SR-FN-512", classical.subarray(0, 31), pq));
 });
 
-test("an invalid recovery phrase is refused", async () => {
-  await assert.rejects(() => pqhs.masterSeedFromMnemonic("not a mnemonic at all"));
+test("mnemonic seeds refuse stateful suites, bad levels, paths and phrases", async () => {
+  const root = await pqhs.bip39RootSeedFromMnemonic(LEGAL);
+  await assert.rejects(() => pqhs.pqSeed("ED-SH", root), /does not accept this suite/);
+  await assert.rejects(() => pqhs.pqSeed("XX-YY", root), /unknown suite/);
+  await assert.rejects(() => pqhs.pqSeed("SR-FN-512", root.subarray(0, 63)), /length/);
+  for (const bad of [-1, 2 ** 31, 2 ** 32 + 1, 1.5, Number.NaN]) {
+    await assert.rejects(() => pqhs.pqSeed("SR-FN-512", root, bad), /account/);
+    await assert.rejects(() => pqhs.ed25519Bip44Seed(root, 0, bad), /index/);
+  }
+  for (const derive of [
+    () => pqhs.bip39RootSeedFromMnemonic("legal winner"),
+    () => pqhs.substrateSr25519Seed("legal winner"),
+    () => pqhs.substrateEd25519Seed("legal winner"),
+  ]) {
+    await assert.rejects(derive, /not a valid English BIP39/);
+  }
+  await assert.rejects(() => pqhs.substrateSr25519Seed(LEGAL, null, "/0"), /derivation path/);
 });
 
-test("a password changes the master seed", async () => {
-  const without = await pqhs.masterSeedFromMnemonic(PHRASE);
-  const withPw = await pqhs.masterSeedFromMnemonic(PHRASE, "pw");
-  assert.notDeepEqual(without, withPw);
+test("mnemonic seeds refuse wrong-typed arguments with a TypeError", async () => {
+  await assert.rejects(() => pqhs.bip39RootSeedFromMnemonic(42), TypeError);
+  await assert.rejects(() => pqhs.bip39RootSeedFromMnemonic(LEGAL, 1234), TypeError);
+  await assert.rejects(() => pqhs.substrateSr25519Seed(LEGAL, 1234), TypeError);
+  await assert.rejects(() => pqhs.substrateEd25519Seed(LEGAL, null, 0), TypeError);
+  const root = await pqhs.bip39RootSeedFromMnemonic(LEGAL);
+  await assert.rejects(() => pqhs.pqSeed(42, root), TypeError);
+  for (const bad of ["", "1", true]) {
+    await assert.rejects(() => pqhs.pqSeed("SR-FN-512", root, bad), TypeError);
+    await assert.rejects(() => pqhs.ed25519Bip44Seed(root, 0, bad), TypeError);
+  }
+  await assert.rejects(() => pqhs.pqSeed("SR-FN-512", "a".repeat(64)), TypeError);
+  await assert.rejects(() => pqhs.ed25519Bip44Seed(Array.from(root)), TypeError);
+  const seed = new Uint8Array(32);
+  await assert.rejects(() => pqhs.keygenFromComponentSeeds("SR-FN-512", "a".repeat(32), seed), TypeError);
 });
 
 test("a junction child differs from its parent and its sibling", async () => {
@@ -263,22 +321,42 @@ for (const [i, suite] of STATELESS_SUITES.entries()) {
     const proof = await pqhs.vrfProve(suite, secretKey, VRF_INPUT);
     assert.equal(await pqhs.vrfVerify(suite, publicKey, VRF_INPUT, proof), true);
   });
-
-  test(`${suite}: a tampered VRF proof does not verify`, async () => {
-    const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(i + 1));
-    const proof = await pqhs.vrfProve(suite, secretKey, VRF_INPUT);
-    proof[0] ^= 0x01;
-    assert.equal(await pqhs.vrfVerify(suite, publicKey, VRF_INPUT, proof), false);
-  });
-
-  test(`${suite}: vrfProveDeterministic repeats byte-for-byte and verifies`, async () => {
-    const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(i + 1));
-    const proofA = await pqhs.vrfProveDeterministic(suite, secretKey, VRF_INPUT);
-    const proofB = await pqhs.vrfProveDeterministic(suite, secretKey, VRF_INPUT);
-    assert.deepEqual(proofA, proofB);
-    assert.equal(await pqhs.vrfVerify(suite, publicKey, VRF_INPUT, proofA), true);
-  });
 }
+
+test("ED-ML-44: a tampered VRF proof does not verify", async () => {
+  const suite = "ED-ML-44";
+  const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(1));
+  const proof = await pqhs.vrfProve(suite, secretKey, VRF_INPUT);
+  proof[0] ^= 0x01;
+  assert.equal(await pqhs.vrfVerify(suite, publicKey, VRF_INPUT, proof), false);
+});
+
+test("SR-FN-512: vrfProveDeterministic repeats byte-for-byte and verifies", async () => {
+  const suite = "SR-FN-512";
+  const { publicKey, secretKey } = await pqhs.keygenFromSeed(suite, seed(4));
+  const proofA = await pqhs.vrfProveDeterministic(suite, secretKey, VRF_INPUT);
+  const proofB = await pqhs.vrfProveDeterministic(suite, secretKey, VRF_INPUT);
+  assert.deepEqual(proofA, proofB);
+  assert.equal(await pqhs.vrfVerify(suite, publicKey, VRF_INPUT, proofA), true);
+});
+
+// One fixed-length lattice vector. The bindings share one ABI, so the Rust
+// tests carry every vector, and the C and Python tests each carry another
+// suite.
+test("ED-ML-44: the VRF vector is reproduced", async () => {
+  const suite = "ED-ML-44";
+  const vector = require("../../../pqhybridsign/tests/vectors/vrf/h1.json");
+  const input = Buffer.from(vector.input_hex, "hex");
+  const proof = Buffer.from(vector.proof_hex, "hex");
+  assert.equal(vector.suite, suite);
+
+  const { secretKey, publicKey } = await pqhs.keygenFromSeed(suite, Buffer.from(vector.root_seed_hex, "hex"));
+  assert.equal(hex(publicKey), vector.public_key_hex);
+  assert.equal(hex(await pqhs.vrfProveDeterministic(suite, secretKey, input)), vector.proof_hex);
+  assert.equal(await pqhs.vrfVerify(suite, publicKey, input, proof), true);
+  const context = Buffer.from(vector.output_context_hex, "hex");
+  assert.equal(hex(await pqhs.vrfMakeBytes(suite, publicKey, input, proof, context)), vector.output_hex);
+});
 
 test("vrfMakeBytes is stable across two proofs of one input", async () => {
   const suite = "SR-ML-44";
@@ -323,24 +401,18 @@ test("vrfMakeBytes refuses a proof that does not verify", async () => {
   );
 });
 
-test("vrfProve refuses ED-SH and SR-SH and names deriveVrfStatelessKey", async () => {
+test("vrfProve and vrfProveDeterministic refuse ED-SH and SR-SH and name deriveVrfStatelessKey", async () => {
   // The placeholder key is 32 bytes, not a valid ED-SH/SR-SH secret key -- but the
   // suite gate runs before the key length is ever inspected, exactly as the
   // sibling sign() test above documents, so the placeholder is safe here.
-  for (const suite of STATEFUL_SUITES) {
-    await assert.rejects(
-      () => pqhs.vrfProve(suite, new Uint8Array(32), VRF_INPUT),
-      /deriveVrfStatelessKey/,
-    );
-  }
-});
-
-test("vrfProveDeterministic refuses ED-SH and SR-SH and names deriveVrfStatelessKey", async () => {
-  for (const suite of STATEFUL_SUITES) {
-    await assert.rejects(
-      () => pqhs.vrfProveDeterministic(suite, new Uint8Array(32), VRF_INPUT),
-      /deriveVrfStatelessKey/,
-    );
+  for (const prove of [pqhs.vrfProve, pqhs.vrfProveDeterministic]) {
+    for (const suite of STATEFUL_SUITES) {
+      await assert.rejects(
+        () => prove(suite, new Uint8Array(32), VRF_INPUT),
+        /deriveVrfStatelessKey/,
+        `${prove.name} ${suite}`,
+      );
+    }
   }
 });
 
@@ -362,3 +434,36 @@ for (const suite of STATEFUL_SUITES) {
     }
   });
 }
+
+test("budget read failures do not record or sign", async () => {
+  const suite = "ED-SH";
+  const { secretKey } = await pqhs.keygenStatefulFromSeed(suite, seed(0x32), 4);
+  const handle = await pqhs.openStatefulKey(suite, secretKey);
+  const { key: vrfKey } = await pqhs.deriveVrfStatelessKey(suite, seed(0x32));
+  try {
+    // `undefined` is not `null`: a callback that forgets to return must not
+    // read as a key that has never spent anything.
+    for (const invalid of ["exception", undefined, "invalid count", -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      let count = 42;
+      let writes = 0;
+      const budget = {
+        consumed() {
+          if (invalid === "exception") throw new Error("read failed");
+          return invalid;
+        },
+        record(_key, next) { writes++; count = next; },
+      };
+      const error = invalid === "exception" ? /read failed/ : /non-negative integer/;
+      await assert.rejects(() => pqhs.signStateless(suite, secretKey, budget, MSG, CTX), error);
+      if (invalid === undefined) {
+        await assert.rejects(() => handle.signStateless(budget, MSG, CTX), error);
+        await assert.rejects(() => vrfKey.prove(budget, VRF_INPUT), error);
+      }
+      assert.equal(writes, 0);
+      assert.equal(count, 42);
+    }
+  } finally {
+    handle.free();
+    vrfKey.free();
+  }
+});

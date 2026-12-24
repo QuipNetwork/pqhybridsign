@@ -11,16 +11,5 @@ error[E0308]: mismatched types
 note: associated function defined here
   --> src/stateful.rs
    |
-   | pub trait StatefulHybridSignatureScheme {
-...
    |     fn sign_stateful(
    |        ^^^^^^^^^^^^^
-note: associated function provided through this blanket `impl`
-  --> src/stateful_composite.rs
-   |
-   | impl<S: StatefulSuite> StatefulHybridSignatureScheme for S {
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-help: consider using `&mut` instead
-   |
-47 |     let _sig = EdSh::sign_stateful(&mut sk, &mut journal, b"hello", b"ctx");
-   |                                     +++

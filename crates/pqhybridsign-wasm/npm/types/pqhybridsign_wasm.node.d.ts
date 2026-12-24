@@ -172,7 +172,7 @@ export class StatefulKey {
      * # Errors
      *
      * A JavaScript `Error` if the stateless budget is spent
-     * (`StatelessBudgetExhausted`), or if the store could not durably
+     * (`StatelessBudgetExhausted`), or if the store could not read or durably
      * record (`BudgetStoreFailed`). Any exception a budget method itself
      * threw is re-thrown unchanged.
      */
@@ -219,9 +219,13 @@ export class VrfKey {
      * # Errors
      *
      * A JavaScript `Error` if the stateless budget is spent
-     * (`StatelessBudgetExhausted`), or if the store could not durably
+     * (`StatelessBudgetExhausted`), or if the store could not read or durably
      * record (`BudgetStoreFailed`). Any exception a budget method itself
-     * threw is re-thrown unchanged.
+     * threw is re-thrown unchanged. Under SR-SH, a JavaScript `Error` if the
+     * runtime's random source reports a failure. That failure is transient
+     * and spends no budget unit, so the same call is safe to retry. The
+     * `Error` carries no code, so match its `message`, which is exactly
+     * `the entropy source failed; nothing spent, safe to retry`.
      */
     prove(budget: any, input: Uint8Array): Uint8Array;
 }
@@ -256,7 +260,25 @@ export class VrfKey {
 export function adoptKey(journal: any, identity: Uint8Array): void;
 
 /**
- * Derive a hard-junction child master seed.
+ * The 64-byte BIP-39 root seed of a recovery phrase. It is not a key: pass
+ * it to `pqSeed` and `ed25519Bip44Seed`.
+ *
+ * # Secret copies
+ *
+ * `mnemonic`, `passphrase` and the seed buffer are wiped on every path. This
+ * function cannot reach the JavaScript strings, the returned `Uint8Array`,
+ * or the partial copy that wasm-bindgen's `passStringToWasm0` can leave in
+ * linear memory when it reallocates for non-ASCII input. The same holds for
+ * `substrateSr25519Seed` and `substrateEd25519Seed`.
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `mnemonic` is not a valid English BIP39 mnemonic.
+ */
+export function bip39RootSeedFromMnemonic(mnemonic: string, passphrase?: string | null): Uint8Array;
+
+/**
+ * Derive a hard-junction child root seed.
  *
  * # The re-keygen hazard
  *
@@ -269,17 +291,17 @@ export function adoptKey(journal: any, identity: Uint8Array): void;
  *
  * # Errors
  *
- * A JavaScript `Error` if `parentMaster` or `chainCode` is not exactly 32
+ * A JavaScript `Error` if `parentRoot` or `chainCode` is not exactly 32
  * bytes, or if the key derivation function fails.
  */
-export function deriveHardJunction(parent_master: Uint8Array, chain_code: Uint8Array): Uint8Array;
+export function deriveHardJunction(parent_root: Uint8Array, chain_code: Uint8Array): Uint8Array;
 
 /**
  * Apply a sequence of chain codes in order, each child becoming the next
  * parent (`[a, b]` means `deriveHardJunction(deriveHardJunction(parent,
  * a), b)`).
  *
- * **An empty `chainCodes` returns `parentMaster` unchanged.** That is the
+ * **An empty `chainCodes` returns `parentRoot` unchanged.** That is the
  * identity a path of no junctions should have; see
  * `pqhybridsign_abi::derive_hard_junction_path`.
  *
@@ -288,15 +310,15 @@ export function deriveHardJunction(parent_master: Uint8Array, chain_code: Uint8A
  *
  * # Errors
  *
- * A JavaScript `Error` if `parentMaster` is not exactly 32 bytes, if any
+ * A JavaScript `Error` if `parentRoot` is not exactly 32 bytes, if any
  * element of `chainCodes` is not a 32-byte `Uint8Array` -- naming its
  * index -- or if the key derivation function fails.
  */
-export function deriveHardJunctionPath(parent_master: Uint8Array, chain_codes: Array<any>): Uint8Array;
+export function deriveHardJunctionPath(parent_root: Uint8Array, chain_codes: Array<any>): Uint8Array;
 
 /**
  * Derive a dedicated VRF key for a stateful `suite` (`"ED-SH"` or `"SR-SH"`)
- * from a 32-byte master seed, disjoint from the identity key
+ * from a 32-byte root seed, disjoint from the identity key
  * (`pqhs-1l6`).
  *
  * Returns a plain JavaScript object with two properties: `key`, the
@@ -306,10 +328,22 @@ export function deriveHardJunctionPath(parent_master: Uint8Array, chain_codes: A
  *
  * # Errors
  *
- * A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`, if `master` is
+ * A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`, if `root` is
  * not exactly 32 bytes, or if derivation fails.
  */
-export function deriveVrfStatelessKey(suite: string, master: Uint8Array): any;
+export function deriveVrfStatelessKey(suite: string, root: Uint8Array): any;
+
+/**
+ * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of the
+ * BIP-39 root seed `root`: the same ed25519 account as Ledger and Talisman.
+ * `account` and `index` default to 0.
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `root` is not 64 bytes, or if `account` or
+ * `index` is not an integer in `[0, 2^31)`.
+ */
+export function ed25519Bip44Seed(root: Uint8Array, account?: number | null, index?: number | null): Uint8Array;
 
 /**
  * The 32-byte identity of the key `public_key` describes, for a stateful
@@ -345,7 +379,20 @@ export function keyIdentity(suite: string, public_key: Uint8Array): Uint8Array;
 export function keyIdentityFromSecretKey(suite: string, secret_key: Uint8Array): Uint8Array;
 
 /**
- * Derive a keypair for `suite` from a 32-byte master seed.
+ * Derive a keypair for `suite` from separately derived component seeds:
+ * a 32-byte classical seed (`substrateSr25519Seed`, `substrateEd25519Seed` or
+ * `ed25519Bip44Seed`) and a 32-byte
+ * post-quantum seed (`pqSeed`).
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `suite` is not one of the four stateless
+ * suites, or if a seed is not exactly 32 bytes.
+ */
+export function keygenFromComponentSeeds(suite: string, classical_seed: Uint8Array, pq_seed: Uint8Array): KeyPair;
+
+/**
+ * Derive a keypair for `suite` from a 32-byte root seed.
  *
  * # Errors
  *
@@ -356,7 +403,7 @@ export function keygenFromSeed(suite: string, seed: Uint8Array): KeyPair;
 
 /**
  * Derive a stateful keypair for `suite` (`"ED-SH"` or `"SR-SH"`) from a 32-byte
- * master seed, with a budget of `max_stateful_signatures` one-time leaves.
+ * root seed, with a budget of `max_stateful_signatures` one-time leaves.
  *
  * Returns a [`KeyPair`] whose `secretKey` is the exported blob
  * [`signStateful`](sign_stateful) reads and
@@ -379,20 +426,20 @@ export function keygenFromSeed(suite: string, seed: Uint8Array): KeyPair;
 export function keygenStatefulFromSeed(suite: string, seed: Uint8Array, max_stateful_signatures: number): KeyPair;
 
 /**
- * Turn an English BIP39 recovery phrase into a 32-byte master seed.
- *
- * This is Substrate's derivation, not standard BIP39: see
- * `pqhybridsign_abi::master_seed_from_mnemonic` for exactly which KDF runs
- * and over what. `password` defaults to the empty string when omitted.
+ * The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and `index`
+ * of the BIP-39 root seed `root` (DESIGN.md, "Mnemonic derivation"). Pass it
+ * with a classical seed to `keygenFromComponentSeeds` with the same suite.
+ * `account` and `index` default to 0. They are JavaScript numbers, because a
+ * wasm-bindgen `u32` would silently wrap a negative or oversized number into
+ * another account.
  *
  * # Errors
  *
- * A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic:
- * a wrong word count, an unknown word, or a bad checksum. The three are
- * not distinguished, because telling an attacker which part of a guessed
- * phrase was wrong narrows the search.
+ * A JavaScript `Error` if `suite` is not a suite name, or is ED-SH or
+ * SR-SH ("this entry point does not accept this suite"), if `root` is not
+ * 64 bytes, or if `account` or `index` is not an integer in `[0, 2^31)`.
  */
-export function masterSeedFromMnemonic(phrase: string, password?: string | null): Uint8Array;
+export function pqSeed(suite: string, root: Uint8Array, account?: number | null, index?: number | null): Uint8Array;
 
 /**
  * The SHRINCS profile this build links against, for example
@@ -446,8 +493,13 @@ export function secretKeyLen(suite: string): number;
  * # Errors
  *
  * A JavaScript `Error` if `suite` is not one of the four stateless
- * suites, or if `secret_key` is not exactly
- * `pqhybridsign_wasm::secretKeyLen(suite)` bytes.
+ * suites, if `secret_key` is not exactly
+ * `pqhybridsign_wasm::secretKeyLen(suite)` bytes, if `secret_key` does
+ * not decode or a half of it is inconsistent with itself, or if the
+ * runtime's random source reports a failure. That last failure is
+ * transient and spends nothing, so the same call is safe to retry. The
+ * `Error` carries no code, so match its `message`, which is exactly
+ * `the entropy source failed; nothing spent, safe to retry`.
  */
 export function sign(suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
 
@@ -514,7 +566,7 @@ export function signStateful(suite: string, secret_key: Uint8Array, journal: any
  *
  * A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`, if `secret_key`
  * is not `secretKeyLen(suite)` bytes, if the stateless budget is spent
- * (`StatelessBudgetExhausted`), or if the store could not durably record
+ * (`StatelessBudgetExhausted`), or if the store could not read or durably record
  * (`BudgetStoreFailed`). Any exception a budget method itself threw is
  * re-thrown unchanged.
  */
@@ -561,6 +613,28 @@ export function signatureLen(suite: string): number;
  * A JavaScript `Error` if `suite` is not one of `"ED-ML-44"` through `"SR-SH"`.
  */
 export function storedPublicKeyLen(suite: string): number;
+
+/**
+ * The ed25519 seed of the Substrate secret URI `mnemonic` + `path`.
+ * Otherwise as `substrateSr25519Seed`.
+ *
+ * # Errors
+ *
+ * As `substrateSr25519Seed`.
+ */
+export function substrateEd25519Seed(mnemonic: string, password?: string | null, path?: string | null): Uint8Array;
+
+/**
+ * The sr25519 seed of the Substrate secret URI `mnemonic` + `path`, as
+ * `subkey`, polkadot.js and Talisman derive it. `path` is empty or absent
+ * for the root account, or hard junctions such as `//0` or `//polkadot//0`.
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `mnemonic` is not a valid English BIP39 mnemonic,
+ * or if `path` is not hard junctions only.
+ */
+export function substrateSr25519Seed(mnemonic: string, password?: string | null, path?: string | null): Uint8Array;
 
 /**
  * Verify `sig` over `msg` under `ctx` for `suite`, against `public_key`.
@@ -732,7 +806,11 @@ export function vrfProofLen(suite: string): number;
  * A JavaScript `Error` if `suite` is not one of `"ED-ML-44"` through `"SR-FN-512"`, if
  * `suite` is `"ED-SH"` or `"SR-SH"` (naming `deriveVrfStatelessKey` as the entry
  * point to use instead), if `secretKey` is not the suite's secret-key
- * length, or if either component rejects its key.
+ * length, if either component rejects its key, or if the runtime's random
+ * source reports a failure. That last failure is transient and spends
+ * nothing, so the same call is safe to retry. The `Error` carries no code,
+ * so match its `message`, which is exactly
+ * `the entropy source failed; nothing spent, safe to retry`.
  */
 export function vrfProve(suite: string, secret_key: Uint8Array, input: Uint8Array): Uint8Array;
 

@@ -1,17 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+use crate::secret_sha512::SecretSha512;
 use crate::{
-    classical::Wiped,
-    component::ClassicalScheme,
+    component::{check_transcript_len, ClassicalScheme},
     error::{Error, Result},
     seeded_rng::SeededRng,
 };
+use curve25519_dalek::traits::IsIdentity;
 use schnorrkel::context::attach_rng;
 use schnorrkel::{signing_context, ExpansionMode, MiniSecretKey, PublicKey, SecretKey, Signature};
-use sha2::{Digest, Sha512};
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 /// sr25519 classical component, Schnorr over Ristretto.
+///
+/// A public key must decode to a Ristretto point other than the identity. The
+/// secret scalar of the identity key is zero, so for any scalar `s` the
+/// signature `(R = s·B, s)` verifies for every message and signing context, and
+/// the hybrid would rest on its post-quantum half alone.
+/// [`public_key_is_valid`](ClassicalScheme::public_key_is_valid) applies the
+/// rule at key admission, and verification and the VRF functions apply it to
+/// every public key they decode.
 #[derive(Clone, Copy, Debug)]
 pub struct Sr25519;
 
@@ -24,21 +32,38 @@ pub struct Sr25519;
 const NONCE_SEED_DOMAIN: &[u8] = b"pqhybridsign/nonce-seed/sr25519/v1\0";
 
 impl ClassicalScheme for Sr25519 {
+    // Merlin encodes the length of each transcript field as a `u32` and
+    // panics on a longer one. Every slice that reaches a schnorrkel
+    // transcript is checked against this first.
+    const MAX_TRANSCRIPT_FIELD_LEN: usize = u32::MAX as usize;
     const NAME: &'static str = "sr25519";
     const PUBLIC_KEY_LEN: usize = 32;
     const SECRET_KEY_LEN: usize = 64;
     const SIGNATURE_LEN: usize = 64;
 
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
+        check_len(secret, 64)?;
+        check_len(out, 32)?;
+        let key =
+            Zeroizing::new(SecretKey::from_bytes(secret).map_err(|_| Error::ComponentFailure)?);
+        out.copy_from_slice(&key.to_public().to_bytes());
+        Ok(())
+    }
+
+    fn public_key_is_valid(pk: &[u8]) -> bool {
+        parse_public_key(pk).is_ok()
+    }
+
     fn derive(seed: &[u8; 32], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()> {
         check_len(sk_out, Self::SECRET_KEY_LEN)?;
         check_len(pk_out, Self::PUBLIC_KEY_LEN)?;
-        let mini = Wiped(MiniSecretKey::from_bytes(seed).map_err(|_| Error::ComponentFailure)?);
-        let keypair = mini.0.expand_to_keypair(ExpansionMode::Ed25519);
-        // `to_bytes` returns an owned array with no drop glue, so wipe the
-        // temporary once it has been copied into the caller's buffer.
-        let mut secret_bytes = keypair.secret.to_bytes();
-        sk_out.copy_from_slice(&secret_bytes);
-        secret_bytes.zeroize();
+        // schnorrkel's `MiniSecretKey` and `SecretKey` derive `Zeroize` but
+        // have no destructor, so they are held in `Zeroizing` here and below.
+        let mini =
+            Zeroizing::new(MiniSecretKey::from_bytes(seed).map_err(|_| Error::ComponentFailure)?);
+        let keypair = mini.expand_to_keypair(ExpansionMode::Ed25519);
+        let secret_bytes = Zeroizing::new(keypair.secret.to_bytes());
+        sk_out.copy_from_slice(&*secret_bytes);
         pk_out.copy_from_slice(&keypair.public.to_bytes());
         Ok(())
     }
@@ -50,11 +75,13 @@ impl ClassicalScheme for Sr25519 {
         rng: &mut impl rand_core::CryptoRngCore,
         sig_out: &mut [u8],
     ) -> Result<()> {
-        let mut seed = [0u8; 32];
-        rng.fill_bytes(&mut seed);
-        let result = sign_with_rng(sk, msg, label, &mut SeededRng::new(seed), sig_out);
-        seed.zeroize();
-        result
+        check_transcript_len::<Self>(label.len().max(msg.len()))?;
+        check_len(sk, Self::SECRET_KEY_LEN)?;
+        check_len(sig_out, Self::SIGNATURE_LEN)?;
+        let mut seed = Zeroizing::new([0u8; 32]);
+        rng.try_fill_bytes(&mut *seed)
+            .map_err(|_| Error::EntropyFailure)?;
+        sign_with_rng(sk, msg, label, &mut SeededRng::new(*seed), sig_out)
     }
 
     fn sign_deterministic(
@@ -64,15 +91,19 @@ impl ClassicalScheme for Sr25519 {
         label: &'static [u8],
         sig_out: &mut [u8],
     ) -> Result<()> {
+        check_transcript_len::<Self>(label.len().max(msg.len()))?;
         check_len(sk, Self::SECRET_KEY_LEN)?;
-        let mut seed = nonce_seed(sk, nonce, msg);
-        let result = sign_with_rng(sk, msg, label, &mut SeededRng::new(seed), sig_out);
-        seed.zeroize();
-        result
+        // Before the nonce seed, which hashes the whole key and message.
+        check_len(sig_out, Self::SIGNATURE_LEN)?;
+        let seed = nonce_seed(sk, nonce, msg);
+        sign_with_rng(sk, msg, label, &mut SeededRng::new(*seed), sig_out)
     }
 
     fn verify(pk: &[u8], msg: &[u8], label: &'static [u8], sig: &[u8]) -> Choice {
-        let Ok(public) = PublicKey::from_bytes(pk) else {
+        if check_transcript_len::<Self>(label.len().max(msg.len())).is_err() {
+            return Choice::from(0u8);
+        }
+        let Ok(public) = parse_public_key(pk) else {
             return Choice::from(0u8);
         };
         let Ok(signature) = Signature::from_bytes(sig) else {
@@ -81,6 +112,17 @@ impl ClassicalScheme for Sr25519 {
         let ctx = signing_context(label);
         Choice::from(u8::from(public.verify(ctx.bytes(msg), &signature).is_ok()))
     }
+}
+
+/// Decode a public key and reject the identity, which
+/// `schnorrkel::PublicKey::from_bytes` accepts. Every function here that takes
+/// a public key calls this, so admission and verification use one rule.
+fn parse_public_key(pk: &[u8]) -> Result<PublicKey> {
+    let public = PublicKey::from_bytes(pk).map_err(|_| Error::ComponentFailure)?;
+    if public.as_point().is_identity() {
+        return Err(Error::ComponentFailure);
+    }
+    Ok(public)
 }
 
 fn check_len(buf: &[u8], want: usize) -> Result<()> {
@@ -105,27 +147,27 @@ fn check_len(buf: &[u8], want: usize) -> Result<()> {
 /// 4 bytes on a 32-bit target and 8 on a 64-bit one, and a nonce seed
 /// that depended on the pointer width of the machine that computed it
 /// would not survive being written down.
-fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> [u8; 32] {
+fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> Zeroizing<[u8; 32]> {
     nonce_seed_in(NONCE_SEED_DOMAIN, sk, nonce, msg)
 }
 
 /// [`nonce_seed`] with the domain separator as a parameter, so the VRF path
 /// below can reach the same layout under a domain of its own.
-fn nonce_seed_in(domain: &[u8], sk: &[u8], nonce: &[u8], msg: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha512::new();
+fn nonce_seed_in(domain: &[u8], sk: &[u8], nonce: &[u8], msg: &[u8]) -> Zeroizing<[u8; 32]> {
+    let mut hasher = SecretSha512::new();
     hasher.update(domain);
-    hasher.update((sk.len() as u64).to_be_bytes());
+    hasher.update(&(sk.len() as u64).to_be_bytes());
     hasher.update(sk);
-    hasher.update((nonce.len() as u64).to_be_bytes());
+    hasher.update(&(nonce.len() as u64).to_be_bytes());
     hasher.update(nonce);
-    hasher.update((msg.len() as u64).to_be_bytes());
+    hasher.update(&(msg.len() as u64).to_be_bytes());
     hasher.update(msg);
-    let mut digest = hasher.finalize();
-    let mut seed = [0u8; 32];
-    seed.copy_from_slice(&digest[..32]);
     // The digest is secret: its first half is the nonce seed and it is
     // derived from the secret key.
-    digest.zeroize();
+    let mut digest = Zeroizing::new([0u8; 64]);
+    hasher.finalize_into(&mut digest);
+    let mut seed = Zeroizing::new([0u8; 32]);
+    seed.copy_from_slice(&digest[..32]);
     seed
 }
 
@@ -138,15 +180,15 @@ fn sign_with_rng(
 ) -> Result<()> {
     check_len(sk, 64)?;
     check_len(sig_out, 64)?;
-    let secret = Wiped(SecretKey::from_bytes(sk).map_err(|_| Error::ComponentFailure)?);
-    let public = secret.0.to_public();
+    let secret = Zeroizing::new(SecretKey::from_bytes(sk).map_err(|_| Error::ComponentFailure)?);
+    let public = secret.to_public();
     let ctx = signing_context(label);
     // schnorrkel 0.11.5 has no `SigningTranscript::with_rng`; the caller-
     // supplied RNG is attached via `schnorrkel::context::attach_rng`, which
     // wraps the transcript so `witness_bytes_rng` draws from it instead of
     // the OS RNG (`getrandom_or_panic`). The nonce derived here is seeded
     // from `nonce_seed`, so it never depends on public data alone.
-    let sig = secret.0.sign(attach_rng(ctx.bytes(msg), rng), &public);
+    let sig = secret.sign(attach_rng(ctx.bytes(msg), rng), &public);
     sig_out.copy_from_slice(&sig.to_bytes());
     Ok(())
 }
@@ -170,16 +212,16 @@ fn sign_with_rng(
 #[cfg(feature = "vrf")]
 mod vrf_impl {
     use super::{
-        check_len, nonce_seed_in, SeededRng, Sr25519, Wiped, {Error, Result},
+        check_len, nonce_seed_in, parse_public_key, SeededRng, Sr25519, {Error, Result},
     };
-    use crate::component::ClassicalScheme;
+    use crate::component::{check_transcript_len, ClassicalScheme};
     use crate::vrf::{ClassicalVrf, PRE_OUTPUT_LEN};
     use merlin::Transcript;
     use schnorrkel::context::attach_rng;
     use schnorrkel::vrf::{VRFPreOut, VRFProof, KUSAMA_VRF};
-    use schnorrkel::{signing_context, PublicKey, SecretKey};
+    use schnorrkel::{signing_context, SecretKey};
     use subtle::Choice;
-    use zeroize::Zeroize;
+    use zeroize::Zeroizing;
 
     /// Domain separator for the VRF proof's deterministic nonce seed.
     ///
@@ -206,18 +248,21 @@ mod vrf_impl {
             pre_output_out: &mut [u8],
             proof_out: &mut [u8],
         ) -> Result<()> {
-            let mut seed = [0u8; 32];
-            rng.fill_bytes(&mut seed);
-            let result = evaluate_with_rng(
+            check_transcript_len::<Self>(label.len().max(input.len()))?;
+            check_len(sk, Self::SECRET_KEY_LEN)?;
+            check_len(pre_output_out, PRE_OUTPUT_LEN)?;
+            check_len(proof_out, Self::PROOF_LEN)?;
+            let mut seed = Zeroizing::new([0u8; 32]);
+            rng.try_fill_bytes(&mut *seed)
+                .map_err(|_| Error::EntropyFailure)?;
+            evaluate_with_rng(
                 sk,
                 label,
                 input,
-                &mut SeededRng::new(seed),
+                &mut SeededRng::new(*seed),
                 pre_output_out,
                 proof_out,
-            );
-            seed.zeroize();
-            result
+            )
         }
 
         fn vrf_evaluate_deterministic(
@@ -227,18 +272,20 @@ mod vrf_impl {
             pre_output_out: &mut [u8],
             proof_out: &mut [u8],
         ) -> Result<()> {
+            check_transcript_len::<Self>(label.len().max(input.len()))?;
             check_len(sk, Self::SECRET_KEY_LEN)?;
-            let mut seed = nonce_seed_in(VRF_NONCE_SEED_DOMAIN, sk, label, input);
-            let result = evaluate_with_rng(
+            // Before the nonce seed, which hashes the whole key and input.
+            check_len(pre_output_out, PRE_OUTPUT_LEN)?;
+            check_len(proof_out, Self::PROOF_LEN)?;
+            let seed = nonce_seed_in(VRF_NONCE_SEED_DOMAIN, sk, label, input);
+            evaluate_with_rng(
                 sk,
                 label,
                 input,
-                &mut SeededRng::new(seed),
+                &mut SeededRng::new(*seed),
                 pre_output_out,
                 proof_out,
-            );
-            seed.zeroize();
-            result
+            )
         }
 
         fn vrf_verify(
@@ -248,7 +295,10 @@ mod vrf_impl {
             pre_output: &[u8],
             proof: &[u8],
         ) -> Choice {
-            let Ok(public) = PublicKey::from_bytes(pk) else {
+            if check_transcript_len::<Self>(label.len().max(input.len())).is_err() {
+                return Choice::from(0u8);
+            }
+            let Ok(public) = parse_public_key(pk) else {
                 return Choice::from(0u8);
             };
             let Ok(pre_out) = VRFPreOut::from_bytes(pre_output) else {
@@ -272,13 +322,25 @@ mod vrf_impl {
             pre_output: &[u8],
             context: &[u8],
         ) -> Result<B> {
-            let public = PublicKey::from_bytes(pk).map_err(|_| Error::ComponentFailure)?;
+            check_transcript_len::<Self>(label.len().max(input.len()).max(context.len()))?;
+            let public = parse_public_key(pk)?;
             let pre_out = VRFPreOut::from_bytes(pre_output).map_err(|_| Error::ComponentFailure)?;
             let ctx = signing_context(label);
             let inout = pre_out
                 .attach_input_hash(&public, ctx.bytes(input))
                 .map_err(|_| Error::ComponentFailure)?;
-            Ok(inout.make_bytes(context))
+            // The body of schnorrkel's `VRFInOut::make_bytes`, written out so
+            // that the length check and the challenge see one slice. `B` can
+            // return a different slice from each `as_mut` call, so a check on
+            // one call says nothing about the next.
+            let mut output = B::default();
+            let bytes = output.as_mut();
+            check_transcript_len::<Self>(bytes.len())?;
+            let mut transcript = Transcript::new(b"VRFResult");
+            transcript.append_message(b"", context);
+            inout.commit(&mut transcript);
+            transcript.challenge_bytes(b"", bytes);
+            Ok(output)
         }
     }
 
@@ -303,10 +365,11 @@ mod vrf_impl {
 
         // `to_keypair` consumes the `SecretKey`, and `Keypair` is the one
         // schnorrkel type with a `Drop` that wipes, so the expanded secret
-        // leaves no unwiped copy behind. `Wiped` still guards the pre-expansion
-        // value for the window before the move.
-        let secret = Wiped(SecretKey::from_bytes(sk).map_err(|_| Error::ComponentFailure)?);
-        let keypair = secret.0.clone().to_keypair();
+        // leaves no unwiped copy behind. `Zeroizing` still guards the
+        // pre-expansion value for the window before the move.
+        let secret =
+            Zeroizing::new(SecretKey::from_bytes(sk).map_err(|_| Error::ComponentFailure)?);
+        let keypair = (*secret).clone().to_keypair();
         let ctx = signing_context(label);
         let inout = keypair.vrf_create_hash(ctx.bytes(input));
 
@@ -354,7 +417,7 @@ mod tests {
     #[test]
     fn a_signature_does_not_verify_under_another_suite_context() {
         // The signing context is the suite label. This is the second
-        // separation layer below M-prime, per beads pqhs-8ep.9.
+        // separation layer below M-prime.
         let (sk, pk) = keypair(2);
         let mut sig = [0u8; 64];
         Sr25519::sign_deterministic(&sk, b"msg", b"nonce", SR_ML44, &mut sig).expect("sign");

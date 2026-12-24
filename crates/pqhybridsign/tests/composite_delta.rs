@@ -20,8 +20,53 @@
 mod common;
 
 use common::{HashClassical, HashClassicalSr, HashPqDelta};
-use pqhybridsign::composite_delta::{keypair_from_seed, sign, sign_deterministic, verify};
+#[path = "lattice/mod.rs"]
+mod lattice;
+#[path = "signing_key/mod.rs"]
+mod signing_key;
+
+use lattice::composite_delta::{keypair_from_seed, sign, sign_deterministic, verify};
 use pqhybridsign::{error::Error, hybrid_delta_suite, suite::DeltaSuite};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+std::thread_local! {
+    /// Bytes the current thread has asked the heap for. Framing has no hook
+    /// that a test double can count: the frame-length check is a crate
+    /// function and the copy is internal. The heap buffer of a frame too
+    /// large for the stack is the one effect of framing that is visible from
+    /// outside the library. Per thread, so tests that run in parallel do not
+    /// see each other's allocations.
+    static HEAP_BYTES_REQUESTED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The system allocator, counting into [`HEAP_BYTES_REQUESTED`].
+struct CountingAllocator;
+
+#[expect(
+    unsafe_code,
+    reason = "`GlobalAlloc` is an unsafe trait; this impl only counts and forwards"
+)]
+// SAFETY: every call forwards its arguments unchanged to `System`, which
+// upholds the `GlobalAlloc` contract. The counter is const-initialised and
+// has no destructor, so touching it neither allocates nor unwinds. That
+// relies on native thread-local storage, where the first access does not
+// allocate; every target these tests run on has it.
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        HEAP_BYTES_REQUESTED.with(|n| n.set(n.get() + layout.size()));
+        // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract.
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` came from `alloc` above, so from `System`, with
+        // this `layout`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 /// `HashPqDelta::SIGNATURE_LEN` is 96; `min_pq_sig_len` sits well below it
 /// so the wire `DeltaLen` byte is not pinned at either edge of its range.
@@ -82,17 +127,72 @@ fn keys<S: DeltaSuite>(seed: u8) -> (Vec<u8>, Vec<u8>) {
 fn a_signature_round_trips() {
     let (sk, pk) = keys::<DeltaH2Test>(1);
     let mut sig = vec![0u8; DeltaH2Test::MAX_SIGNATURE_LEN];
-    let written =
-        sign_deterministic::<DeltaH2Test>(&sk, b"m", b"chain", b"n", &mut sig).expect("sign");
+    let written = sign_deterministic::<DeltaH2Test>(
+        &signing_key::delta::<DeltaH2Test>(&sk),
+        b"m",
+        b"chain",
+        b"n",
+        &mut sig,
+    )
+    .expect("sign");
     sig.truncate(written);
     assert!(verify::<DeltaH2Test>(&pk, b"m", b"chain", &sig));
+}
+
+// The heap frame is what this test observes, and without `alloc` there is
+// none: a message this long is refused.
+#[cfg(feature = "alloc")]
+#[test]
+fn delta_structure_is_checked_before_message_framing() {
+    use common::HASH_PQ_VERIFICATIONS;
+    // Longer than the stack buffer `M'` is built in, so framing it allocates.
+    let msg = [0x5au8; 600];
+    let (sk, pk) = keys::<DeltaH4Test>(1);
+    let mut sig = vec![0u8; DeltaH4Test::MAX_SIGNATURE_LEN];
+    let written = sign_deterministic::<DeltaH4Test>(
+        &signing_key::delta::<DeltaH4Test>(&sk),
+        &msg,
+        b"",
+        b"n",
+        &mut sig,
+    )
+    .expect("sign");
+    sig.truncate(written);
+    let mut trailing = sig.clone();
+    trailing.push(0);
+
+    HASH_PQ_VERIFICATIONS.set(0);
+    let before = HEAP_BYTES_REQUESTED.get();
+    for malformed in [&[][..], &sig[..written - 1], &trailing] {
+        assert!(!verify::<DeltaH4Test>(&pk, &msg, b"", malformed));
+    }
+    assert_eq!(HEAP_BYTES_REQUESTED.get(), before, "no frame was built");
+    assert_eq!(HASH_PQ_VERIFICATIONS.get(), 0);
+
+    // The control: a well-formed signature does reach the heap frame, so the
+    // zero above is the decode order and not a blind counter.
+    assert!(verify::<DeltaH4Test>(&pk, &msg, b"", &sig));
+    assert!(HEAP_BYTES_REQUESTED.get() - before >= msg.len());
+    assert_eq!(HASH_PQ_VERIFICATIONS.get(), 1);
+
+    // A failing classical half does not skip the post-quantum half.
+    sig[0] ^= 1;
+    assert!(!verify::<DeltaH4Test>(&pk, &msg, b"", &sig));
+    assert_eq!(HASH_PQ_VERIFICATIONS.get(), 2);
 }
 
 #[test]
 fn the_wire_layout_carries_a_real_delta_field() {
     let (sk, _pk) = keys::<DeltaH2Test>(2);
     let mut sig = vec![0u8; DeltaH2Test::MAX_SIGNATURE_LEN];
-    let written = sign_deterministic::<DeltaH2Test>(&sk, b"m", b"", b"n", &mut sig).expect("sign");
+    let written = sign_deterministic::<DeltaH2Test>(
+        &signing_key::delta::<DeltaH2Test>(&sk),
+        b"m",
+        b"",
+        b"n",
+        &mut sig,
+    )
+    .expect("sign");
     sig.truncate(written);
 
     let pq_len = <HashPqDelta as pqhybridsign::component::PqScheme>::SIGNATURE_LEN;
@@ -105,7 +205,14 @@ fn hedged_signatures_verify() {
     let (sk, pk) = keys::<DeltaH2Test>(3);
     let mut sig = vec![0u8; DeltaH2Test::MAX_SIGNATURE_LEN];
     let mut rng = CountingRng(1);
-    let written = sign::<DeltaH2Test>(&sk, b"hello", b"", &mut rng, &mut sig).expect("sign");
+    let written = sign::<DeltaH2Test>(
+        &signing_key::delta::<DeltaH2Test>(&sk),
+        b"hello",
+        b"",
+        &mut rng,
+        &mut sig,
+    )
+    .expect("sign");
     sig.truncate(written);
     assert!(verify::<DeltaH2Test>(&pk, b"hello", b"", &sig));
 }
@@ -114,15 +221,27 @@ fn hedged_signatures_verify() {
 fn a_signature_made_under_one_suite_does_not_verify_under_the_other() {
     let (sk2, pk2) = keys::<DeltaH2Test>(4);
     let mut sig2 = vec![0u8; DeltaH2Test::MAX_SIGNATURE_LEN];
-    let written =
-        sign_deterministic::<DeltaH2Test>(&sk2, b"m", b"", b"n", &mut sig2).expect("sign");
+    let written = sign_deterministic::<DeltaH2Test>(
+        &signing_key::delta::<DeltaH2Test>(&sk2),
+        b"m",
+        b"",
+        b"n",
+        &mut sig2,
+    )
+    .expect("sign");
     sig2.truncate(written);
 
     // Same-shaped key material under the other suite's label.
     let (sk4, pk4) = keys::<DeltaH4Test>(4);
     let mut sig4 = vec![0u8; DeltaH4Test::MAX_SIGNATURE_LEN];
-    let written =
-        sign_deterministic::<DeltaH4Test>(&sk4, b"m", b"", b"n", &mut sig4).expect("sign");
+    let written = sign_deterministic::<DeltaH4Test>(
+        &signing_key::delta::<DeltaH4Test>(&sk4),
+        b"m",
+        b"",
+        b"n",
+        &mut sig4,
+    )
+    .expect("sign");
     sig4.truncate(written);
 
     assert_ne!(sig2, sig4, "different suite labels must not collide");
@@ -134,7 +253,14 @@ fn a_signature_made_under_one_suite_does_not_verify_under_the_other() {
 fn a_flipped_byte_anywhere_fails() {
     let (sk, pk) = keys::<DeltaH2Test>(5);
     let mut sig = vec![0u8; DeltaH2Test::MAX_SIGNATURE_LEN];
-    let written = sign_deterministic::<DeltaH2Test>(&sk, b"m", b"", b"n", &mut sig).expect("sign");
+    let written = sign_deterministic::<DeltaH2Test>(
+        &signing_key::delta::<DeltaH2Test>(&sk),
+        b"m",
+        b"",
+        b"n",
+        &mut sig,
+    )
+    .expect("sign");
     sig.truncate(written);
 
     for i in 0..sig.len() {
@@ -156,7 +282,14 @@ fn a_declared_length_that_overruns_the_buffer_is_rejected_not_panicked_on() {
 fn trailing_bytes_are_rejected() {
     let (sk, pk) = keys::<DeltaH2Test>(7);
     let mut sig = vec![0u8; DeltaH2Test::MAX_SIGNATURE_LEN];
-    let written = sign_deterministic::<DeltaH2Test>(&sk, b"m", b"", b"n", &mut sig).expect("sign");
+    let written = sign_deterministic::<DeltaH2Test>(
+        &signing_key::delta::<DeltaH2Test>(&sk),
+        b"m",
+        b"",
+        b"n",
+        &mut sig,
+    )
+    .expect("sign");
     sig.truncate(written);
     assert!(verify::<DeltaH2Test>(&pk, b"m", b"", &sig));
 
@@ -168,7 +301,14 @@ fn trailing_bytes_are_rejected() {
 fn a_truncated_signature_is_rejected() {
     let (sk, pk) = keys::<DeltaH2Test>(8);
     let mut sig = vec![0u8; DeltaH2Test::MAX_SIGNATURE_LEN];
-    let written = sign_deterministic::<DeltaH2Test>(&sk, b"m", b"", b"n", &mut sig).expect("sign");
+    let written = sign_deterministic::<DeltaH2Test>(
+        &signing_key::delta::<DeltaH2Test>(&sk),
+        b"m",
+        b"",
+        b"n",
+        &mut sig,
+    )
+    .expect("sign");
     sig.truncate(written - 1);
     assert!(!verify::<DeltaH2Test>(&pk, b"m", b"", &sig));
 }
@@ -178,7 +318,13 @@ fn signing_reports_a_buffer_that_is_too_small() {
     let (sk, _pk) = keys::<DeltaH2Test>(9);
     let mut sig = vec![0u8; DeltaH2Test::MAX_SIGNATURE_LEN - 1];
     assert_eq!(
-        sign_deterministic::<DeltaH2Test>(&sk, b"m", b"", b"n", &mut sig),
+        sign_deterministic::<DeltaH2Test>(
+            &signing_key::delta::<DeltaH2Test>(&sk),
+            b"m",
+            b"",
+            b"n",
+            &mut sig
+        ),
         Err(Error::OutputBufferTooSmall {
             needed: DeltaH2Test::MAX_SIGNATURE_LEN,
             actual: DeltaH2Test::MAX_SIGNATURE_LEN - 1,
@@ -200,7 +346,7 @@ fn keypair_from_seed_rejects_wrong_length_buffers() {
 }
 
 #[test]
-fn two_suites_from_one_master_seed_have_independent_keys() {
+fn two_suites_from_one_root_seed_have_independent_keys() {
     let (sk2, pk2) = keys::<DeltaH2Test>(11);
     let (sk4, pk4) = keys::<DeltaH4Test>(11);
     assert_ne!(sk2, sk4);
@@ -217,17 +363,27 @@ fn sig_out_accepts_exact_or_larger_and_rejects_shorter() {
     fn check<S: DeltaSuite>(seed: u8) {
         let (sk, pk) = keys::<S>(seed);
 
-        let mut short = vec![0u8; S::MAX_SIGNATURE_LEN - 1];
+        let mut short = vec![0x55u8; S::MAX_SIGNATURE_LEN - 1];
         assert_eq!(
-            sign_deterministic::<S>(&sk, b"m", b"", b"n", &mut short),
+            sign_deterministic::<S>(&signing_key::delta::<S>(&sk), b"m", b"", b"n", &mut short),
             Err(Error::OutputBufferTooSmall {
                 needed: S::MAX_SIGNATURE_LEN,
                 actual: S::MAX_SIGNATURE_LEN - 1,
             })
         );
+        assert!(
+            short.iter().all(|byte| *byte == 0),
+            "a refused call must leave a zeroed buffer"
+        );
         let mut rng = CountingRng(1);
         assert_eq!(
-            sign::<S>(&sk, b"m", b"", &mut rng, &mut short),
+            sign::<S>(
+                &signing_key::delta::<S>(&sk),
+                b"m",
+                b"",
+                &mut rng,
+                &mut short
+            ),
             Err(Error::OutputBufferTooSmall {
                 needed: S::MAX_SIGNATURE_LEN,
                 actual: S::MAX_SIGNATURE_LEN - 1,
@@ -236,12 +392,19 @@ fn sig_out_accepts_exact_or_larger_and_rejects_shorter() {
 
         let mut exact = vec![0u8; S::MAX_SIGNATURE_LEN];
         let written =
-            sign_deterministic::<S>(&sk, b"m", b"", b"n", &mut exact).expect("exact-size sig_out");
+            sign_deterministic::<S>(&signing_key::delta::<S>(&sk), b"m", b"", b"n", &mut exact)
+                .expect("exact-size sig_out");
         assert!(verify::<S>(&pk, b"m", b"", &exact[..written]));
 
         let mut oversized = vec![0xffu8; S::MAX_SIGNATURE_LEN + 64];
-        let written = sign_deterministic::<S>(&sk, b"m", b"", b"n", &mut oversized)
-            .expect("oversized sig_out");
+        let written = sign_deterministic::<S>(
+            &signing_key::delta::<S>(&sk),
+            b"m",
+            b"",
+            b"n",
+            &mut oversized,
+        )
+        .expect("oversized sig_out");
         assert_eq!(
             oversized[..written],
             exact[..written],

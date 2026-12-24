@@ -85,22 +85,15 @@ impl LeafJournal for MemoryJournal {
 // 1. keygen -> sign_stateful -> verify, for both EdSh and SrSh.
 
 #[test]
-fn ed_sh_stateful_round_trip_verifies() {
-    let (mut sk, pk) = keygen::<EdSh>(&[1u8; 32], 4).expect("keygen");
+fn stateful_round_trip_verifies_for_both_suites() {
+    let (mut sk, pk) = keygen::<EdSh>(&[1u8; 32], 4).expect("EdSh keygen");
     let mut journal = MemoryJournal::adopted(sk.key_identity());
-
     let sig = EdSh::sign_stateful(&mut sk, &mut journal, b"hello EdSh", b"ctx").expect("sign");
-
     assert!(EdSh::verify_stateful(&pk, b"hello EdSh", b"ctx", &sig));
-}
 
-#[test]
-fn sr_sh_stateful_round_trip_verifies() {
-    let (mut sk, pk) = keygen::<SrSh>(&[1u8; 32], 4).expect("keygen");
+    let (mut sk, pk) = keygen::<SrSh>(&[1u8; 32], 4).expect("SrSh keygen");
     let mut journal = MemoryJournal::adopted(sk.key_identity());
-
     let sig = SrSh::sign_stateful(&mut sk, &mut journal, b"hello SrSh", b"ctx").expect("sign");
-
     assert!(SrSh::verify_stateful(&pk, b"hello SrSh", b"ctx", &sig));
 }
 

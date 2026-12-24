@@ -51,7 +51,7 @@ use pqhybridsign::message::m_prime;
 use pqhybridsign::rotation::{RotationPayload, ROTATION_PAYLOAD_LEN};
 use pqhybridsign::{
     error::Error,
-    message::{m_prime_len, write_m_prime},
+    message::{m_prime_len, write_m_prime, KEY_COMMITMENT_LEN},
 };
 use proptest::prelude::*;
 
@@ -157,7 +157,7 @@ proptest! {
         // return `Error::ContextTooLong`.
         let len = m_prime_len(&label, &ctx, &msg).expect("ctx is within range");
         let mut out = vec![0u8; len];
-        let written = write_m_prime(&mut out, &label, &ctx, &msg)
+        let written = write_m_prime(&mut out, &label, &[7; KEY_COMMITMENT_LEN], &ctx, &msg)
             .expect("write must succeed for a buffer m_prime_len sized");
         prop_assert_eq!(written, len);
     }
@@ -174,8 +174,9 @@ proptest! {
     ) {
         prop_assume!(ctx_a != ctx_b);
         let label = b"prop-label\0";
-        let a = m_prime(label, &ctx_a, &msg).expect("M' a");
-        let b = m_prime(label, &ctx_b, &msg).expect("M' b");
+        let key = [7; KEY_COMMITMENT_LEN];
+        let a = m_prime(label, &key, &ctx_a, &msg).expect("M' a");
+        let b = m_prime(label, &key, &ctx_b, &msg).expect("M' b");
         prop_assert_ne!(a, b);
     }
 
