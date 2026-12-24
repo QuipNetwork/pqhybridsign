@@ -6,7 +6,8 @@
 //! `#[non_exhaustive]`, so a match against it must always keep a catch-all
 //! arm ready for a variant this crate does not yet know, and pyo3's
 //! `eq_int` enum support needs an exhaustive match to generate `__eq__`.
-//! This local copy is kept in lock-step by `suite_round_trips_every_value`.
+//! This local copy is kept in lock-step by the pytest
+//! `test_suite_round_trips_every_value`.
 
 // PyO3 exposes each variant's Rust spelling to Python as-is, and Python
 // enum members are conventionally upper snake case, not Rust type names.
@@ -111,34 +112,6 @@ impl From<PySuite> for pqhybridsign_abi::Suite {
             PySuite::SR_FN_512 => Self::SrFn512,
             PySuite::ED_SH => Self::EdSh,
             PySuite::SR_SH => Self::SrSh,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every `PySuite` variant maps to the `pqhybridsign_abi::Suite`
-    /// variant for the same suite, so the two enums cannot drift apart.
-    ///
-    /// `test = false` on this crate's lib target means `cargo test`
-    /// does not run this function. The pytest
-    /// `test_suite_round_trips_every_value` is the running pin.
-    #[test]
-    fn suite_round_trips_every_value() {
-        for (py_suite, expected) in [
-            (PySuite::ED_ML_44, pqhybridsign_abi::Suite::EdMl44),
-            (PySuite::ED_FN_512, pqhybridsign_abi::Suite::EdFn512),
-            (PySuite::SR_ML_44, pqhybridsign_abi::Suite::SrMl44),
-            (PySuite::SR_FN_512, pqhybridsign_abi::Suite::SrFn512),
-            (PySuite::ED_SH, pqhybridsign_abi::Suite::EdSh),
-            (PySuite::SR_SH, pqhybridsign_abi::Suite::SrSh),
-        ] {
-            let converted: pqhybridsign_abi::Suite = py_suite.into();
-            assert_eq!(converted, expected);
-            assert_eq!(PySuite::from_abi(expected), Some(py_suite));
-            assert_eq!(py_suite as u8, expected.code());
         }
     }
 }

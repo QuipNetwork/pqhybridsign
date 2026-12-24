@@ -2,6 +2,184 @@
 
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.0 (unreleased)
+
+Reworks the `mnemonic` feature, which is now on by default. A recovery
+phrase derives the classical and the post-quantum half of a key on separate
+paths. The classical half can then be an existing Polkadot, Ledger or
+Talisman account, and it does not expose the post-quantum half.
+Every signature, VRF proof and rotation authorization now binds the full
+composite public key, so none made by an earlier release verifies. Every key
+from a raw root seed is unchanged. The version is 0.2.0 because public
+functions are removed or changed, and every version field is 0.2.0.
+
+### Changed
+
+- Breaking: every signature, VRF proof and rotation statement binds the full
+  composite public key. `M'` is now `0x02 || Label || C || len(ctx) || ctx ||
+  M`, where `C` commits to the complete public key. See DESIGN.md, "Message
+  binding". A classical half from one key and a post-quantum half from
+  another no longer verify together. Signatures and proofs from earlier
+  releases do not verify, and there is no compatibility mode. Key derivation
+  is unchanged.
+- Lattice signing and VRF evaluation take a `composite::SigningKey`, built by
+  `composite::signing_key` or `signing_key_from_secret`, or by the
+  `composite_delta` functions of the same names. `signing_key` derives the
+  public key from the secret and refuses a supplied public key that differs
+  from it. `signing_key_from_secret` derives the public key and commits to
+  it, with nothing to compare it with, so a secret assembled from the halves
+  of two keys is a signing key for that composite identity. Neither
+  function takes a secret that does not decode, an ML-DSA-44 secret whose
+  stored public-key hash does not match its public key, or a secret whose
+  classical public key verification refuses.
+- `stateful_composite::SecretKey::import` refuses a blob whose cached verify
+  key or classical half does not belong to the secret. EdSh and SrSh
+  signing, `vrf::sign_stateless` and `rotation::sign_rotation` make the same
+  check before they spend a leaf or budget.
+  `stateful_composite::SecretKey::validated_public_key` returns the checked
+  key.
+- `rotation::sign_rotation` now requires `S::Pq: CommittedVerifyKey`. Before
+  it charges the budget, it refuses a payload whose current commitment is
+  not the key's, and a payload whose next classical public key verification
+  refuses.
+- `ClassicalScheme` and `PqScheme` require `public_key_from_secret`, and
+  `PqStatefulScheme` requires `verify_key_from_secret`.
+- `message::write_m_prime` and `m_prime` take the key commitment from
+  `message::public_key_commitment`, and `message::PREFIX` is `0x02`.
+  `rotation::write_m_prime_rotation` and `m_prime_rotation` take the current
+  verify-form public key. `vrf::bound_input` and `vrf::VRF_DOMAIN` give the
+  bound VRF input and domain.
+- New golden vectors `tests/vectors/h1.json` to `h4.json` and new stateless
+  fixtures replace the old ones. The H5 and H6 vectors move to
+  `tests/vectors/shrincs-<profile>/`, one pair per SHRINCS profile.
+- The 32-byte hybrid seed is now called the root seed, and the 64-byte
+  BIP-39 output is the BIP-39 root seed. `MASTER_SEED_LEN` becomes
+  `ROOT_SEED_LEN` (32) in the ABI, and C `PQHS_MASTER_SEED_LEN` becomes
+  `PQHS_ROOT_SEED_LEN` (32). The 64-byte length is `BIP39_ROOT_SEED_LEN`,
+  and `PQHS_BIP39_ROOT_SEED_LEN` in C. The hard-junction parameter
+  `parent_master` is `parent_root` in Python, and `parentMaster` is
+  `parentRoot` in JavaScript. The VRF key parameter `master` is `root` in
+  every binding. The fixture and golden vector key `master_seed_hex` is
+  `root_seed_hex`. No key or vector value changes.
+- A stateless budget store now reports a failed read as an error, and the
+  call fails with `BudgetStoreFailed` before the store records a spend.
+  `StatelessBudgetStore::consumed` returns `Result<Option<u64>, Error>`. A C
+  `consumed` callback writes zero and returns zero for material it has never
+  tracked, and any nonzero return is a read failure. A JavaScript `consumed`
+  callback returns `null` for that material, and `undefined` is now an error.
+  A Python `consumed` callback must not return `True` or `False`.
+- After any error from a signing or proving call, the caller's output buffer
+  holds zeros. The call zeroes the whole passed buffer, including bytes past
+  the signature or proof length. The rule covers the signing functions in
+  `composite` and `composite_delta`, the proving functions in `vrf`,
+  `rotation::sign_rotation`, and every signing and proving function in the
+  ABI and in C, the stateful ones included. It covers an argument rejection
+  and a panic. In C, an output pointer that is itself rejected cannot be
+  cleared.
+- `Falcon512::sign` and `Falcon512::sign_deterministic` return `BadLength`,
+  not `ComponentFailure`, for a secret key of the wrong length.
+- Breaking for a build without `alloc`: `composite::verify` and
+  `composite_delta::verify` need the `alloc` feature. Without it they
+  returned `false` for a valid signature when `M'` was longer than the
+  512-byte stack buffer. Call `verify_with_scratch` in such a build. A build
+  with `alloc` does not change.
+
+- The C, Python and WebAssembly bindings erase the stack that a
+  secret-handling call used before the call returns. Such a call needs more
+  stack for that. On x86-64 the need is 229 KiB for the FN-DSA suites
+  (177 KiB before), 177 KiB for the ML-DSA suites (136 KiB before) and
+  17 KiB for seed derivation and for ED-SH and SR-SH (10 KiB before).
+  Deriving VRF output bytes needs 125 KiB for the ML-DSA suites (96 KiB
+  before) and 17 KiB for the others. Verification is not changed.
+
+### Removed
+
+- `mnemonic::master_seed_from_mnemonic`, with
+  `pqhybridsign_abi::master_seed_from_mnemonic`, C
+  `pqhs_master_seed_from_mnemonic`, Python `master_seed_from_mnemonic` and
+  JavaScript `masterSeedFromMnemonic`. Its output was the Substrate secret
+  seed, which is also the classical key of an ordinary Substrate account
+  made from the same phrase. Used as a hybrid root seed, that classical
+  key gave every hybrid key, post-quantum half included.
+  `bip39_root_seed_from_mnemonic` replaces it and returns the 64-byte BIP-39
+  root seed, which is never a key. The Substrate seed is now
+  `mnemonic::substrate_sr25519_seed` and `substrate_ed25519_seed`, and it
+  seeds only the classical half.
+
+### Added
+
+- `mnemonic::bip39_root_seed_from_mnemonic`: the 64-byte BIP-39 root seed.
+- `mnemonic::pq_seed` and `HybridSuite`: the post-quantum seed of a stateless
+  suite's key at an `account` and `index` of the BIP-39 root seed, by QUIP
+  HD v1 as the QUIP EVM SDK's `hd.ts` derives it. The algorithm levels are
+  provisional.
+- `mnemonic::ed25519_bip44_seed`: the ed25519 seed at the BIP-44 path
+  `m/44'/354'/account'/0'/index'` of the BIP-39 root seed, as Ledger,
+  Talisman and polkadot.js `hdLedger` derive it.
+- `mnemonic::substrate_sr25519_seed` and `substrate_ed25519_seed`: the
+  classical seed of a Substrate secret URI with hard junctions, such as
+  `phrase//0` or `phrase//polkadot//0`, as `subkey`, polkadot.js and
+  Talisman derive it.
+- `composite::keypair_from_component_seeds` and
+  `composite_delta::keypair_from_component_seeds`: a keypair from separate
+  classical and post-quantum seeds. See DESIGN.md, "Mnemonic derivation".
+- `Error::HdIndexOutOfRange` and `Error::InvalidDerivationPath`, behind the
+  feature.
+- `Error::EntropyFailure`: hedged signing and hedged VRF generation return it
+  when the random source reports an error. The failure is transient and
+  spends nothing, so a retry is safe. The ABI has `AbiError::EntropyFailure`
+  (25), C has `PQHS_ERR_ENTROPY_FAILURE` (25) and Python has
+  `EntropyFailureError`. JavaScript throws an `Error` whose message names the
+  entropy failure.
+- `composite::verify_with_scratch`, `sign_with_scratch` and
+  `sign_deterministic_with_scratch`, and the `composite_delta` functions of
+  the same names. Each builds `M'` in storage that the caller passes as
+  `Some(&mut buffer)`, sized with `message::m_prime_len`, and wipes the bytes
+  that it used. `None` selects the built-in storage. Storage shorter than
+  `M'` returns `OutputBufferTooSmall { needed, actual }`. The verifiers
+  return `Result<bool>`, and that error is not a rejection.
+- `Error::TranscriptTooLong` and `StatefulSignError::TranscriptTooLong`:
+  signing returns it for a message that sr25519 cannot take, where it
+  panicked before. The ABI reports `AbiError::BadLength` (1). A classical
+  component states its limit in the new provided constant
+  `ClassicalScheme::MAX_TRANSCRIPT_FIELD_LEN`.
+- Bindings: the five seed functions and `keygen_from_component_seeds`, with
+  `AbiError::HdIndexOutOfRange` (23) and `AbiError::InvalidDerivationPath`
+  (24) in the ABI. C has the same names with a `pqhs_` prefix,
+  `PQHS_BIP39_ROOT_SEED_LEN`, `PQHS_ERR_HD_INDEX_OUT_OF_RANGE` (23) and
+  `PQHS_ERR_INVALID_DERIVATION_PATH` (24). Python has the same names,
+  `HdIndexOutOfRangeError` and `InvalidDerivationPathError`. JavaScript has
+  `bip39RootSeedFromMnemonic`, `pqSeed`, `ed25519Bip44Seed`,
+  `substrateSr25519Seed`, `substrateEd25519Seed` and
+  `keygenFromComponentSeeds`.
+
+### Dependencies
+
+- The default `mnemonic` feature adds `bip39`, `unicode-normalization`
+  0.1.26, `tinyvec` 1.13.3 and `blake2` 0.10.6 to every default build, and
+  makes `hmac` a direct dependency. A build that never handles a recovery phrase can turn
+  default features off.
+- `pbkdf2` is no longer a dependency, and `sha2` gains its `compress`
+  feature. PBKDF2-HMAC-SHA512 runs in this crate so its state can be wiped.
+
+## 0.1.0
+
+### Changed
+
+- `hashsigs-rs` moves from `0.2.1-rc6` to `0.2.1`. That changes the SHRINCS
+  key and signature bytes relative to rc6, so EdSh and SrSh keys and
+  signatures from 0.0.0 do not carry over. The four per-profile fixtures
+  and the stateful golden vectors `h5` and `h6` are regenerated, as is the
+  wasm stored-public-key fixture. Their suite, profile, label, master seed,
+  message and context fields are unchanged. The stateless suites EdMl44
+  through SrFn512 do not change.
+- Every version field is 0.1.0.
+
+### Added
+
+- The ci-templates dependency gate, with a cooldown allowlist entry for
+  `hashsigs-rs` 0.2.1.
+
 ## 0.0.0
 
 This is the first stable release. It carries the two audit fixes below and

@@ -42,10 +42,15 @@ JavaScript secret key handle from forking its counter. A bare
 the key's post-quantum security. `verify`, `verifyWithStoredPublicKey` and
 the length accessors work as documented for every suite.
 
-`masterSeedFromMnemonic`, `deriveHardJunction` and `deriveHardJunctionPath`
-derive a 32-byte master seed from an English recovery phrase or from an
-existing master seed, using Substrate's key derivation rather than standard
-BIP39.
+A recovery phrase derives each half of a key on its own path.
+`bip39RootSeedFromMnemonic` gives the BIP-39 root seed. From it, `pqSeed` gives
+the post-quantum seed by QUIP HD v1 and `ed25519Bip44Seed` the BIP-44
+classical seed that Ledger and Talisman use. `substrateSr25519Seed` and
+`substrateEd25519Seed` give the classical seed of a Substrate secret URI such
+as `phrase//0`, as polkadot.js and `subkey` do. Each `account`, `index` or
+`//` junction is a subwallet. `keygenFromComponentSeeds` takes one classical
+and one post-quantum seed. `deriveHardJunction` and
+`deriveHardJunctionPath` derive a root seed from an existing one.
 
 `vrfProofLen`, `vrfProve`, `vrfProveDeterministic`, `vrfVerify` and
 `vrfMakeBytes` cover the hybrid verifiable random function for ED-ML-44
@@ -69,3 +74,8 @@ continuous integration) regenerates the wasm-bindgen TypeScript definitions
 and fails if they differ from the checked-in copies under `types/`. Run
 `scripts/regenerate-types.sh` and commit the result whenever
 `src/lib.rs`'s public surface changes.
+
+`build-npm.sh`, `check-types.sh`, and `regenerate-types.sh` sort the
+`InitOutput` properties before they write or compare declarations, because the
+Wasm export order can differ between builds. An `InitOutput` member in an
+unexpected format stops the script.

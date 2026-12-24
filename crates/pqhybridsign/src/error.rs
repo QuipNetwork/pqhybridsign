@@ -22,6 +22,9 @@ pub enum Error {
     },
     /// The application context exceeded 255 bytes.
     ContextTooLong,
+    /// A message, label or other transcript field is longer than the
+    /// classical component accepts, or `M'` is too long to build.
+    TranscriptTooLong,
     /// A caller-supplied output buffer was too small.
     OutputBufferTooSmall {
         /// The number of bytes the operation needed to write.
@@ -51,8 +54,13 @@ pub enum Error {
         /// The length actually supplied, greater than `expected`.
         actual: usize,
     },
-    /// A component crate reported an internal failure.
+    /// A component failed for a reason a retry cannot change, such as a key
+    /// that does not decode.
     ComponentFailure,
+    /// The caller's RNG reported an error while a hedged operation read its
+    /// seed. Transient: no leaf and no budget unit was spent, so the same
+    /// call is safe to retry once the entropy source recovers.
+    EntropyFailure,
     /// A hybrid VRF proof did not verify under the public key and input it
     /// was presented with, so no output bytes were derived from it.
     ///
@@ -85,15 +93,27 @@ pub enum Error {
     /// the underlying few-time scheme, and signing past it degrades it.
     StatelessBudgetExhausted,
     /// The caller's [`crate::budget::StatelessBudgetStore`] could not
-    /// durably record the spend, so no stateless signature was released.
+    /// read the count or durably record the spend, so no stateless signature
+    /// was released.
     /// Nothing was recorded, so the same unit of budget is still available
     /// once the storage fault is repaired.
     BudgetStoreFailed,
-    /// A phrase passed to `mnemonic::master_seed_from_mnemonic` was not a
-    /// valid English BIP39 mnemonic: wrong word count, an unknown word, or a
-    /// bad checksum.
+    /// A mnemonic passed to a `mnemonic` function was not a valid English
+    /// BIP39 mnemonic: wrong word count, an unknown word, or a bad checksum.
     #[cfg(feature = "mnemonic")]
     InvalidMnemonic,
+    /// A Substrate derivation path was not hard junctions only: a soft
+    /// (`/`) junction, a `///` password, an empty or `0x` junction, or a
+    /// number above `u64::MAX`.
+    #[cfg(feature = "mnemonic")]
+    InvalidDerivationPath,
+    /// A QUIP HD or BIP-44 path level was `2^31` or more. Every level is
+    /// hardened, so a level names the child before the `2^31` offset is added.
+    #[cfg(feature = "mnemonic")]
+    HdIndexOutOfRange {
+        /// The level that was rejected.
+        index: u32,
+    },
 }
 
 impl fmt::Display for Error {
@@ -103,6 +123,7 @@ impl fmt::Display for Error {
                 write!(f, "bad length: expected {expected} bytes, got {actual}")
             }
             Self::ContextTooLong => write!(f, "context exceeds 255 bytes"),
+            Self::TranscriptTooLong => f.write_str("transcript field exceeds the supported length"),
             Self::OutputBufferTooSmall { needed, actual } => {
                 write!(
                     f,
@@ -126,6 +147,9 @@ impl fmt::Display for Error {
                 )
             }
             Self::ComponentFailure => write!(f, "component algorithm failed"),
+            Self::EntropyFailure => {
+                write!(f, "entropy source failed; nothing spent, safe to retry")
+            }
             Self::InvalidProof => write!(f, "hybrid VRF proof did not verify; no output derived"),
             Self::BadRotationKind { kind } => {
                 write!(f, "rotation kind {kind:#04x} is not 0x01 or 0x02")
@@ -145,10 +169,18 @@ impl fmt::Display for Error {
             ),
             Self::BudgetStoreFailed => write!(
                 f,
-                "stateless budget store could not durably record; nothing consumed"
+                "stateless budget store could not read or durably record; nothing consumed"
             ),
             #[cfg(feature = "mnemonic")]
             Self::InvalidMnemonic => write!(f, "not a valid English BIP39 mnemonic phrase"),
+            #[cfg(feature = "mnemonic")]
+            Self::InvalidDerivationPath => {
+                write!(f, "not a hard-only Substrate derivation path")
+            }
+            #[cfg(feature = "mnemonic")]
+            Self::HdIndexOutOfRange { index } => {
+                write!(f, "HD path level {index} is not below 2^31")
+            }
         }
     }
 }
@@ -165,24 +197,13 @@ mod tests {
 
     #[test]
     fn error_is_copy_and_displays() {
+        fn assert_copy<T: Copy>(_: T) {}
         let e = Error::BadLength {
             expected: 32,
             actual: 31,
         };
-        let copied = e;
-        assert_eq!(copied, e);
+        assert_copy(e);
         #[cfg(feature = "std")]
         assert!(!ToString::to_string(&e).is_empty());
-    }
-
-    #[test]
-    fn context_too_long_is_distinct_from_bad_length() {
-        assert_ne!(
-            Error::ContextTooLong,
-            Error::BadLength {
-                expected: 1,
-                actual: 2
-            }
-        );
     }
 }

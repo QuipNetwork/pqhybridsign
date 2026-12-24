@@ -3,84 +3,42 @@ use crate::{
     component::ClassicalScheme,
     error::{Error, Result},
 };
+use curve25519_dalek::edwards::CompressedEdwardsY;
 use ed25519_zebra::{SigningKey, VerificationKey};
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
-/// ed25519 classical component of suites EdMl44, EdFn512, EdSh.
+/// Ed25519 classical component of suites EdMl44, EdFn512, EdSh.
 ///
-/// Signing follows RFC 8032. Verification follows [ZIP-215], which
-/// `ed25519-zebra` implements, and the two sides are deliberately
-/// asymmetric:
+/// Signing follows RFC 8032. Verification follows [ZIP-215], except that a
+/// public key that decodes to a small-order point is rejected. For such a key
+/// `[8][k]A` is the identity, so a fixed `R` and `s` verify for every message
+/// without a secret key, and the hybrid would rest on its post-quantum half
+/// alone. [`public_key_is_valid`](ClassicalScheme::public_key_is_valid)
+/// applies the same rule at key admission. Keys from [`derive`] and
+/// signatures from [`sign`] are valid under both ZIP-215 and strict RFC 8032.
 ///
-/// * What this component **produces** is valid under both ZIP-215 and
-///   strict RFC 8032, so any verifier accepts it. [`derive`] emits a
-///   canonical, torsion-free public key and [`sign`] emits a signature
-///   that satisfies the exact equation `[s]B = R + [k]A`, not only the
-///   cofactored `[8][s]B = [8]R + [8][k]A`. `tests/ed25519_strict.rs`
-///   pins both, with hard-failing tests: this half of the contract is fully
-///   under this crate's control and a regression here is a real bug.
-/// * What this component **accepts** is a strict superset of RFC 8032.
-///   ZIP-215 requires accepting non-canonical encodings of `A` and `R`,
-///   which RFC 8032 section 5.1.3 rejects, and requires the cofactored
-///   equation. A verifier that instead takes the alternative equation
-///   RFC 8032 section 5.1.7 permits -- `ed25519-dalek`'s `verify_strict`,
-///   Go's `crypto/ed25519`, the common Solidity ports -- rejects
-///   signatures this component accepts.
+/// # One key for raw signing and for the VRF is not supported
 ///
-/// The second bullet is a consensus hazard, not a malleability one:
-/// malleability is closed, because `s` must be canonical and `R_bytes` is
-/// hashed into `k`. The hazard is that two conforming implementations can
-/// disagree about whether one attacker-chosen signature is valid.
-/// `tests/vectors/ed25519_zip215_negative.json` pins triples that show the
-/// disagreement, and `tests/ed25519_strict.rs` prints a detailed warning for
-/// each one, visible on a plain `cargo test` with no extra flag, rather than
-/// failing the build, because the exact set of accepted triples is a
-/// property of `ed25519-zebra`/`curve25519-dalek`, not something this
-/// crate's own specification can bind a second implementation to.
+/// This component signs the message bytes as given. The `label` argument
+/// has no effect, because RFC 8032 has no place for one, so it does not
+/// separate one use of a key from another. With the `vrf` feature the same
+/// secret key also evaluates the RFC 9381 VRF. Both operations derive their
+/// nonce from the same secret prefix: signing hashes it with the message,
+/// and the VRF hashes it with the 32-byte encoding of the point `H`, which
+/// anyone can compute from the public key and the VRF input. A signature
+/// over those 32 bytes and a VRF proof for that input then share a nonce
+/// under two challenges, and the two together reveal the secret scalar.
 ///
-/// # Reproducing this in a second implementation
+/// Do not put one key behind both a signer that accepts arbitrary bytes and
+/// a VRF evaluator. An application that needs both derives a separate key
+/// for each purpose. The composite functions of this crate use one key for
+/// both and are not affected: every message they sign is a framed `M'`,
+/// which is longer than 32 bytes, so it is never the encoding of `H`.
 ///
-/// This crate's specification states ZIP-215 acceptance as this
-/// implementation's behavior, and recommends (does not require) that a
-/// second, independent implementation reproduce it. A second implementation
-/// that instead verifies with a stock strict library -- `ed25519-dalek`'s
-/// `verify_strict`, Go's `crypto/ed25519`, or a common Solidity ed25519
-/// port -- stays specification-conformant, but takes on the following
-/// disadvantages:
-///
-/// * **Which peers it can disagree with.** The three verifiers named above
-///   all reject the triples `tests/vectors/ed25519_zip215_negative.json`
-///   pins; this crate's own `verify` accepts them. Two otherwise-conformant
-///   parties running one implementation each can reach opposite verdicts on
-///   the identical wire bytes.
-/// * **Who can trigger the disagreement, and at what cost.** The attacker
-///   needs no secret key at all for the classical half: an ed25519 public
-///   key of order 8 (or 4, or 2) makes the cofactored check pass for
-///   essentially any message, with `R` and `s` fixed constants. There is no
-///   private key to steal or brute-force, because none is used --
-///   `weak_classical_forgery` in `tests/support/mod.rs` builds one from
-///   public curve constants alone.
-/// * **What that means for a consensus system.** For an on-chain registry
-///   or any protocol where independent parties must agree on validity, this
-///   is not "a malformed transaction gets rejected" -- both verifiers
-///   reject genuinely malformed input identically. It is "a well-formed,
-///   attacker-supplied input is accepted by one honest verifier and
-///   rejected by another," which is the shape of a chain split.
-///   `tests/ed25519_strict.rs`'s `a_low_order_ed25519_half_splits_ed_ml44_verification`
-///   shows this survives into the EdMl44 composite signature, not only the bare
-///   ed25519 component: an EdMl44 signature with this classical forgery spliced
-///   in and an honest ML-DSA-44 half still verifies under this crate,
-///   because composite verification is `classical_ok & pq_ok`.
-///
-/// This crate's own outputs never trigger the hazard (see the first bullet
-/// above), so the disadvantage is specific to a second implementation that
-/// deliberately chooses a stricter verifier than this specification
-/// recommends -- not to any signature this crate itself produces.
-///
-/// [ZIP-215]: https://zips.z.cash/zip-0215
 /// [`derive`]: ClassicalScheme::derive
 /// [`sign`]: ClassicalScheme::sign
+/// [ZIP-215]: https://zips.z.cash/zip-0215
 #[derive(Clone, Copy, Debug)]
 pub struct Ed25519;
 
@@ -90,14 +48,38 @@ impl ClassicalScheme for Ed25519 {
     const SECRET_KEY_LEN: usize = 64;
     const SIGNATURE_LEN: usize = 64;
 
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
+        check_len(secret, 64)?;
+        check_len(out, 32)?;
+        let mut seed = Zeroizing::new([0u8; 32]);
+        seed.copy_from_slice(&secret[..32]);
+        let signing = Zeroizing::new(SigningKey::from(*seed));
+        let public: [u8; 32] = VerificationKey::from(&*signing).into();
+        if secret[32..] != public {
+            return Err(Error::ComponentFailure);
+        }
+        out.copy_from_slice(&public);
+        Ok(())
+    }
+
+    fn public_key_is_valid(pk: &[u8]) -> bool {
+        let Ok(encoded) = <[u8; 32]>::try_from(pk) else {
+            return false;
+        };
+        // Screen the decoded point, not a list of encodings: ZIP-215 permits
+        // alternate encodings of the same small-order point.
+        CompressedEdwardsY(encoded)
+            .decompress()
+            .is_some_and(|point| !point.is_small_order())
+    }
+
     fn derive(seed: &[u8; 32], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()> {
         check_len(sk_out, Self::SECRET_KEY_LEN)?;
         check_len(pk_out, Self::PUBLIC_KEY_LEN)?;
-        let mut signing = SigningKey::from(*seed);
-        let public: [u8; 32] = VerificationKey::from(&signing).into();
         // `SigningKey` is `Copy`, so it has no drop glue and its copy of the
         // seed would otherwise stay on the stack.
-        signing.zeroize();
+        let signing = Zeroizing::new(SigningKey::from(*seed));
+        let public: [u8; 32] = VerificationKey::from(&*signing).into();
         sk_out[..32].copy_from_slice(seed);
         sk_out[32..].copy_from_slice(&public);
         pk_out.copy_from_slice(&public);
@@ -142,6 +124,9 @@ impl ClassicalScheme for Ed25519 {
         let Ok(sig): core::result::Result<[u8; 64], _> = sig.try_into() else {
             return Choice::from(0u8);
         };
+        if !Self::public_key_is_valid(&pk) {
+            return Choice::from(0u8);
+        }
         let Ok(vk) = VerificationKey::try_from(pk) else {
             return Choice::from(0u8);
         };
@@ -163,13 +148,10 @@ fn check_len(buf: &[u8], want: usize) -> Result<()> {
 fn raw_sign(sk: &[u8], msg: &[u8], sig_out: &mut [u8]) -> Result<()> {
     check_len(sk, 64)?;
     check_len(sig_out, 64)?;
-    let mut seed = [0u8; 32];
-    seed.copy_from_slice(&sk[..32]);
-    let mut signing = SigningKey::from(seed);
-    seed.zeroize();
+    let seed: &[u8; 32] = sk[..32].try_into().map_err(|_| Error::ComponentFailure)?;
+    // `SigningKey` is `Copy`, so it has no drop glue of its own.
+    let signing = Zeroizing::new(SigningKey::from(*seed));
     let sig: [u8; 64] = signing.sign(msg).into();
-    // `SigningKey` is `Copy`, so it has no drop glue: wipe it explicitly.
-    signing.zeroize();
     sig_out.copy_from_slice(&sig);
     Ok(())
 }
@@ -233,11 +215,8 @@ fn raw_sign(sk: &[u8], msg: &[u8], sig_out: &mut [u8]) -> Result<()> {
 /// Without it the VRF has trial uniqueness but not *full* uniqueness (RFC 9381
 /// section 3.1), meaning a prover holding a chosen, malformed key could show
 /// two different outputs on one input -- and this crate's whole reason to have
-/// a VRF is that exactly one output exists per key and input. The same
-/// low-order structure is what
-/// `tests/ed25519_strict.rs::a_low_order_ed25519_half_splits_ed_ml44_verification`
-/// exercises against the signature path, where ZIP-215 acceptance leaves it
-/// open; here it is closed.
+/// a VRF is that exactly one output exists per key and input. Signature
+/// verification rejects small-order public keys for the same reason.
 ///
 /// Point decoding is likewise strict, unlike [`ClassicalScheme::verify`]:
 /// `string_to_point` requires the encoding to round-trip through
@@ -248,8 +227,8 @@ fn raw_sign(sk: &[u8], msg: &[u8], sig_out: &mut [u8]) -> Result<()> {
 #[cfg(feature = "vrf")]
 mod vrf_impl {
     use super::{check_len, Ed25519, Error, Result};
-    use crate::classical::Wiped;
     use crate::component::ClassicalScheme;
+    use crate::secret_sha512::SecretSha512;
     use crate::vrf::{ClassicalVrf, PRE_OUTPUT_LEN};
     use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
     use curve25519_dalek::scalar::Scalar;
@@ -257,7 +236,7 @@ mod vrf_impl {
     use hkdf::Hkdf;
     use sha2::{Digest, Sha512};
     use subtle::{Choice, ConstantTimeEq};
-    use zeroize::Zeroize;
+    use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
     /// RFC 9381 section 5.5, `suite_string` for ECVRF-EDWARDS25519-SHA512-TAI.
     const SUITE_STRING: u8 = 0x03;
@@ -360,18 +339,12 @@ mod vrf_impl {
 
     /// The RFC 8032 expansion of a secret seed: the clamped secret scalar and
     /// the 32-octet prefix RFC 9381 section 5.4.2.2 hashes into the nonce.
+    #[derive(Zeroize, ZeroizeOnDrop)]
     struct Expanded {
         /// `x`, the secret scalar, reduced modulo the group order.
         x: Scalar,
         /// `truncated_hashed_sk_string`.
         prefix: [u8; 32],
-    }
-
-    impl Zeroize for Expanded {
-        fn zeroize(&mut self) {
-            self.x.zeroize();
-            self.prefix.zeroize();
-        }
     }
 
     /// RFC 8032 section 5.1.5 steps 1 to 3.
@@ -384,18 +357,24 @@ mod vrf_impl {
     /// alternative, `Scalar::from_bits`, is deprecated in `curve25519-dalek`
     /// 4 precisely because an unreduced scalar is unsafe in general.
     fn expand_secret(seed: &[u8; 32]) -> Expanded {
-        let mut hashed = Sha512::digest(seed);
-        let mut clamped = [0u8; 32];
+        let mut hasher = SecretSha512::new();
+        hasher.update(seed);
+        let mut hashed = Zeroizing::new([0u8; 64]);
+        hasher.finalize_into(&mut hashed);
+        let mut clamped = Zeroizing::new([0u8; 32]);
         clamped.copy_from_slice(&hashed[..32]);
         clamped[0] &= 248;
         clamped[31] &= 127;
         clamped[31] |= 64;
-        let mut prefix = [0u8; 32];
-        prefix.copy_from_slice(&hashed[32..]);
-        let x = Scalar::from_bytes_mod_order(clamped);
-        clamped.zeroize();
-        hashed.zeroize();
-        Expanded { x, prefix }
+        // Filled in place, so the prefix and the scalar are never in a local
+        // that is not wiped on drop.
+        let mut expanded = Expanded {
+            x: Scalar::ZERO,
+            prefix: [0u8; 32],
+        };
+        expanded.prefix.copy_from_slice(&hashed[32..]);
+        expanded.x = Scalar::from_bytes_mod_order(*clamped);
+        expanded
     }
 
     /// RFC 9381 section 5.4.2.2, `ECVRF_nonce_generation_RFC8032`.
@@ -404,17 +383,13 @@ mod vrf_impl {
     /// component: the nonce is a function of the secret key and `H`, so there
     /// is no witness to draw and nothing that could reach `getrandom` and
     /// panic on a target that has none.
-    fn nonce(prefix: &[u8; 32], h_string: &[u8; 32]) -> Scalar {
-        let mut hasher = Sha512::new();
+    fn nonce(prefix: &[u8; 32], h_string: &[u8; 32]) -> Zeroizing<Scalar> {
+        let mut hasher = SecretSha512::new();
         hasher.update(prefix);
         hasher.update(h_string);
-        let mut k_string = hasher.finalize();
-        let mut wide = [0u8; 64];
-        wide.copy_from_slice(&k_string);
-        let k = Scalar::from_bytes_mod_order_wide(&wide);
-        wide.zeroize();
-        k_string.zeroize();
-        k
+        let mut wide = Zeroizing::new([0u8; 64]);
+        hasher.finalize_into(&mut wide);
+        Zeroizing::new(Scalar::from_bytes_mod_order_wide(&wide))
     }
 
     /// RFC 9381 section 5.2, `ECVRF_proof_to_hash`, starting from a decoded
@@ -447,6 +422,13 @@ mod vrf_impl {
 
     /// RFC 9381 section 5.1, `ECVRF_prove`, writing `Gamma` and `c || s` into
     /// separate buffers.
+    ///
+    /// The secret scalars are multiplied by reference, so the operators do not
+    /// take by-value copies of them that nothing wipes.
+    #[expect(
+        clippy::op_ref,
+        reason = "borrow secret scalars to avoid unwiped copies"
+    )]
     fn prove(
         sk: &[u8],
         alpha: &[&[u8]],
@@ -457,29 +439,32 @@ mod vrf_impl {
         check_len(pre_output_out, PRE_OUTPUT_LEN)?;
         check_len(proof_out, Ed25519::PROOF_LEN)?;
 
-        let mut seed = [0u8; 32];
-        seed.copy_from_slice(&sk[..32]);
-        let secret = Wiped(expand_secret(&seed));
-        seed.zeroize();
+        // Borrowed in place: a copy of the seed would need its own wipe.
+        let seed: &[u8; 32] = sk[..32].try_into().map_err(|_| Error::ComponentFailure)?;
+        let secret = expand_secret(seed);
 
         // `Y` is recomputed rather than read from the second half of `sk`, the
         // same choice `sr25519::sign_with_rng` makes. `Y` is hashed into both
         // `H` and `c`, so a secret key whose two halves disagree would emit a
         // proof that verifies under neither of them; recomputing removes that
         // failure mode instead of documenting it.
-        let y_point = EdwardsPoint::mul_base(&secret.0.x);
+        let y_point = EdwardsPoint::mul_base(&secret.x);
         let y_string = y_point.compress().to_bytes();
 
         let h_point = encode_to_curve(&y_string, alpha).ok_or(Error::ComponentFailure)?;
         let h_string = h_point.compress().to_bytes();
-        let gamma = h_point * secret.0.x;
+        let gamma = &h_point * &secret.x;
 
-        let k = Wiped(nonce(&secret.0.prefix, &h_string));
-        let u_point = EdwardsPoint::mul_base(&k.0);
-        let v_point = h_point * k.0;
+        let k = nonce(&secret.prefix, &h_string);
+        let u_point = EdwardsPoint::mul_base(&k);
+        let v_point = &h_point * &*k;
 
         let c = challenge([&y_point, &h_point, &gamma, &u_point, &v_point]);
-        let s = k.0 + challenge_scalar(&c) * secret.0.x;
+        // `c * x` is secret, and so is `s` until it is written out. Both are
+        // formed in place in one wiping buffer: `s = c`, `s *= x`, `s += k`.
+        let mut s = Zeroizing::new(challenge_scalar(&c));
+        *s *= &secret.x;
+        *s += &*k;
 
         pre_output_out.copy_from_slice(&gamma.compress().to_bytes());
         proof_out[..C_LEN].copy_from_slice(&c);
@@ -632,7 +617,7 @@ mod vrf_impl {
         };
         use crate::component::ClassicalScheme;
         use crate::vrf::{ClassicalVrf, PRE_OUTPUT_LEN};
-        use alloc::vec::Vec;
+        use std::vec::Vec;
 
         const LABEL: &[u8] = b"hybrid-ed25519-mldsa44-v1\0";
 

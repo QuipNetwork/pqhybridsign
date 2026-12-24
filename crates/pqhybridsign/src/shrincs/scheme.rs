@@ -34,7 +34,7 @@ use hashsigs_rs::shrincs::{
     Keys, PublicKey as ShrincsBundlePublicKey, ShrincsSigner, ShrincsVerifier,
 };
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::shrincs::{action, bundle};
 
@@ -114,9 +114,13 @@ impl ShrincsSecretKey {
 
 impl Zeroize for ShrincsSecretKey {
     fn zeroize(&mut self) {
-        // Dropping the taken value runs `ZeroizeOnDrop` on both private
-        // halves, which is the only wipe upstream makes reachable.
-        drop(self.keys.take());
+        // Dropping the value runs `ZeroizeOnDrop` on both private halves,
+        // which is the only wipe upstream makes reachable. The assignment
+        // drops the old value where it is. `take()` would move it out
+        // first, and then the wipe reaches the moved copy and leaves the
+        // original bytes behind, in freed heap memory when the key lives in
+        // a `Box`.
+        self.keys = None;
     }
 }
 
@@ -147,6 +151,26 @@ impl PqStatefulScheme for ShrincsScheme {
     const STATELESS_BUDGET: u64 = 1 << 18;
 
     type SecretKey = ShrincsSecretKey;
+
+    fn verify_key_from_secret(secret: &Self::SecretKey, out: &mut [u8]) -> Result<()> {
+        if out.len() != bundle::BUNDLE_LEN {
+            return Err(Error::BadLength {
+                expected: bundle::BUNDLE_LEN,
+                actual: out.len(),
+            });
+        }
+        let keys = secret.keys()?;
+        let stateful = keys.stateful().public_key().to_bytes();
+        let stateless = &keys.stateless().public_key;
+        let public = ShrincsBundlePublicKey {
+            stateful_public_key: stateful.to_vec(),
+            public_key_commitment: keys.public_key_commitment().as_bytes().to_vec(),
+            pk_seed: stateless.pk_seed.as_bytes().to_vec(),
+            hypertree_root: stateless.root.as_bytes().to_vec(),
+        };
+        write_bundle(&public, out);
+        Ok(())
+    }
 
     fn keygen_from_seed(
         seed: &[u8],
@@ -205,9 +229,8 @@ impl PqStatefulScheme for ShrincsScheme {
         }
         // `keys()` is what makes a wiped key export as an error rather than
         // as zeros.
-        let mut blob = sk.keys()?.to_bytes();
-        out.copy_from_slice(&blob);
-        blob.zeroize();
+        let blob = Zeroizing::new(sk.keys()?.to_bytes());
+        out.copy_from_slice(&*blob);
         Ok(())
     }
 
@@ -730,8 +753,8 @@ mod tests {
     impl StatelessBudgetStore for MemoryBudget {
         type Error = core::convert::Infallible;
 
-        fn consumed(&self, key: &BudgetKey) -> Option<u64> {
-            self.0.get(key.as_bytes()).copied()
+        fn consumed(&self, key: &BudgetKey) -> core::result::Result<Option<u64>, Self::Error> {
+            Ok(self.0.get(key.as_bytes()).copied())
         }
 
         // `core::result::Result`, spelled out: `use super::*` pulls in this

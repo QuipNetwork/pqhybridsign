@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+use crate::secret_sha512::SecretSha512;
 use crate::{
     component::PqScheme,
     error::{Error, Result},
@@ -9,11 +10,14 @@ use fn_dsa::{
     KeyPairGenerator512, SigningKey, SigningKey512, VerifyingKey, VerifyingKey512, DOMAIN_NONE,
     FN_DSA_LOGN_512, HASH_ID_RAW,
 };
-use sha2::{Digest, Sha512};
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 /// FN-DSA-512 post-quantum component (Falcon), `fn-dsa` crate 0.4.0.
+///
+/// Both signing modes return [`Error::BadLength`] for an incorrectly sized
+/// signature buffer or secret key, checking the buffer first. A correctly
+/// sized secret key that fails to decode returns [`Error::ComponentFailure`].
 ///
 /// Specification section 6 pins `MIN_FALCON512_SIG_LEN` for the
 /// delta-length wire encoding this component's EdFn512 and SrFn512 suites use; that
@@ -45,6 +49,14 @@ impl PqScheme for Falcon512 {
     /// derives its own seed instead.
     const IS_DETERMINISTIC: bool = false;
 
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()> {
+        check_len(secret, Self::SECRET_KEY_LEN)?;
+        check_len(out, Self::PUBLIC_KEY_LEN)?;
+        let key = SigningKey512::decode(secret).ok_or(Error::ComponentFailure)?;
+        key.to_verifying_key(out);
+        Ok(())
+    }
+
     fn derive(seed: &[u8], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()> {
         let seed: &[u8; 32] = seed.try_into().map_err(|_| Error::BadLength {
             expected: 32,
@@ -66,24 +78,32 @@ impl PqScheme for Falcon512 {
         rng: &mut impl rand_core::CryptoRngCore,
         sig_out: &mut [u8],
     ) -> Result<()> {
-        let mut seed = [0u8; 32];
-        rng.fill_bytes(&mut seed);
-        let result = sign_with_seed(sk, msg, &seed, sig_out);
-        seed.zeroize();
-        result
+        // Before the entropy read, so a malformed call neither consumes
+        // entropy nor reports an entropy failure.
+        check_signing_lengths(sk, sig_out)?;
+        let mut seed = Zeroizing::new([0u8; 32]);
+        rng.try_fill_bytes(&mut *seed)
+            .map_err(|_| Error::EntropyFailure)?;
+        sign_with_seed(sk, msg, &seed, sig_out)
     }
 
     /// See `nonce_seed` for the seed construction: the same length-prefixed
     /// layout `Sr25519` uses, with a domain constant distinct to this
     /// component.
     fn sign_deterministic(sk: &[u8], msg: &[u8], nonce: &[u8], sig_out: &mut [u8]) -> Result<()> {
-        let mut seed = nonce_seed(sk, nonce, msg);
-        let result = sign_with_seed(sk, msg, &seed, sig_out);
-        seed.zeroize();
-        result
+        // Before the nonce seed, which hashes the whole key and message.
+        check_signing_lengths(sk, sig_out)?;
+        let seed = nonce_seed(sk, nonce, msg);
+        sign_with_seed(sk, msg, &seed, sig_out)
     }
 
     fn verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Choice {
+        // The decoder hashes the key before it checks the length.
+        if pk.len() != Self::PUBLIC_KEY_LEN {
+            return Choice::from(0u8);
+        }
+        #[cfg(test)]
+        tests::PUBLIC_KEY_DECODES.set(tests::PUBLIC_KEY_DECODES.get() + 1);
         let Some(vk) = VerifyingKey512::decode(pk) else {
             return Choice::from(0u8);
         };
@@ -92,12 +112,17 @@ impl PqScheme for Falcon512 {
 }
 
 fn sign_with_seed(sk: &[u8], msg: &[u8], seed: &[u8; 32], sig_out: &mut [u8]) -> Result<()> {
-    check_len(sig_out, Falcon512::SIGNATURE_LEN)?;
+    check_signing_lengths(sk, sig_out)?;
     let mut signing_key = SigningKey512::decode(sk).ok_or(Error::ComponentFailure)?;
     let mut rng = SeededRng::new(*seed);
     signing_key
         .sign(&mut rng, &EMPTY_DOMAIN, &HASH_ID_RAW, msg, sig_out)
         .ok_or(Error::ComponentFailure)
+}
+
+fn check_signing_lengths(sk: &[u8], sig_out: &[u8]) -> Result<()> {
+    check_len(sig_out, Falcon512::SIGNATURE_LEN)?;
+    check_len(sk, Falcon512::SECRET_KEY_LEN)
 }
 
 fn check_len(buf: &[u8], want: usize) -> Result<()> {
@@ -122,19 +147,21 @@ fn check_len(buf: &[u8], want: usize) -> Result<()> {
 /// 4 bytes on a 32-bit target and 8 on a 64-bit one, and a nonce seed
 /// that depended on the pointer width of the machine that computed it
 /// would not survive being written down.
-fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha512::new();
+fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> Zeroizing<[u8; 32]> {
+    #[cfg(test)]
+    tests::NONCE_SEED_CALLS.set(tests::NONCE_SEED_CALLS.get() + 1);
+    let mut hasher = SecretSha512::new();
     hasher.update(NONCE_SEED_DOMAIN);
-    hasher.update((sk.len() as u64).to_be_bytes());
+    hasher.update(&(sk.len() as u64).to_be_bytes());
     hasher.update(sk);
-    hasher.update((nonce.len() as u64).to_be_bytes());
+    hasher.update(&(nonce.len() as u64).to_be_bytes());
     hasher.update(nonce);
-    hasher.update((msg.len() as u64).to_be_bytes());
+    hasher.update(&(msg.len() as u64).to_be_bytes());
     hasher.update(msg);
-    let mut digest = hasher.finalize();
-    let mut seed = [0u8; 32];
+    let mut digest = Zeroizing::new([0u8; 64]);
+    hasher.finalize_into(&mut digest);
+    let mut seed = Zeroizing::new([0u8; 32]);
     seed.copy_from_slice(&digest[..32]);
-    digest.zeroize();
     seed
 }
 
@@ -142,6 +169,13 @@ fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> [u8; 32] {
 mod tests {
     use super::*;
     use crate::component::PqScheme;
+
+    // Per-thread counters of the work the length checks must come before.
+    // Each test resets its counter first, so the counts do not interfere.
+    std::thread_local! {
+        pub(super) static PUBLIC_KEY_DECODES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+        pub(super) static NONCE_SEED_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
 
     fn keypair(
         seed: u8,
@@ -182,6 +216,70 @@ mod tests {
         Falcon512::sign_deterministic(&sk, b"msg", b"ignored", &mut sig).expect("sign");
         assert!(bool::from(Falcon512::verify(&pk, b"msg", &sig)));
         assert!(!bool::from(Falcon512::verify(&pk, b"other", &sig)));
+    }
+
+    #[test]
+    fn verification_rejects_short_and_long_public_keys() {
+        let (sk, pk) = keypair(3);
+        let mut sig = [0; Falcon512::SIGNATURE_LEN];
+        Falcon512::sign_deterministic(&sk, b"msg", b"", &mut sig).unwrap();
+        let mut extended = [0; Falcon512::PUBLIC_KEY_LEN + 1];
+        extended[..pk.len()].copy_from_slice(&pk);
+        PUBLIC_KEY_DECODES.set(0);
+        assert!(!bool::from(Falcon512::verify(
+            &pk[..pk.len() - 1],
+            b"msg",
+            &sig
+        )));
+        assert!(!bool::from(Falcon512::verify(&extended, b"msg", &sig)));
+        assert_eq!(PUBLIC_KEY_DECODES.get(), 0);
+        assert!(bool::from(Falcon512::verify(&pk, b"msg", &sig)));
+        assert_eq!(PUBLIC_KEY_DECODES.get(), 1);
+    }
+
+    #[test]
+    fn signing_length_errors_precede_nonce_derivation() {
+        const SK: usize = Falcon512::SECRET_KEY_LEN;
+        const SIG: usize = Falcon512::SIGNATURE_LEN;
+        let (sk, _) = keypair(4);
+        let mut extended = [0; SK + 1];
+        extended[..SK].copy_from_slice(&sk);
+        let mut out = [0; SIG + 1];
+        NONCE_SEED_CALLS.set(0);
+        for (key_len, out_len, expected, actual) in [
+            (SK - 1, SIG, SK, SK - 1),
+            (SK + 1, SIG, SK, SK + 1),
+            (SK, SIG - 1, SIG, SIG - 1),
+            (SK, SIG + 1, SIG, SIG + 1),
+            (SK - 1, SIG - 1, SIG, SIG - 1),
+        ] {
+            let key = &extended[..key_len];
+            let out = &mut out[..out_len];
+            let err = Err(Error::BadLength { expected, actual });
+            assert_eq!(
+                Falcon512::sign_deterministic(key, b"msg", b"nonce", out),
+                err
+            );
+            assert_eq!(sign_with_seed(key, b"msg", &[0; 32], out), err);
+        }
+        assert_eq!(NONCE_SEED_CALLS.get(), 0);
+        Falcon512::sign_deterministic(&sk, b"msg", b"nonce", &mut out[..SIG]).unwrap();
+        assert_eq!(NONCE_SEED_CALLS.get(), 1);
+    }
+
+    #[test]
+    fn correctly_sized_undecodable_secret_returns_component_failure() {
+        let sk = [0; Falcon512::SECRET_KEY_LEN];
+        let mut out = [0; Falcon512::SIGNATURE_LEN];
+        let mut rng = SeededRng::new([7; 32]);
+        assert_eq!(
+            Falcon512::sign(&sk, b"m", &mut rng, &mut out),
+            Err(Error::ComponentFailure)
+        );
+        assert_eq!(
+            Falcon512::sign_deterministic(&sk, b"m", b"n", &mut out),
+            Err(Error::ComponentFailure)
+        );
     }
 
     #[test]

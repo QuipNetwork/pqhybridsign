@@ -14,8 +14,8 @@ struct NoopBudget;
 impl StatelessBudgetStore for NoopBudget {
     type Error = core::convert::Infallible;
 
-    fn consumed(&self, _key: &BudgetKey) -> Option<u64> {
-        None
+    fn consumed(&self, _key: &BudgetKey) -> Result<Option<u64>, Self::Error> {
+        Ok(None)
     }
 
     fn record(&mut self, _key: &BudgetKey, _count: u64) -> Result<(), Self::Error> {

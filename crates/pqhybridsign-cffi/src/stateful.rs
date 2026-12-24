@@ -17,7 +17,7 @@ use pqhybridsign_abi::{
 };
 
 use crate::error::{PQHS_ERR_ALIASED_BUFFERS, PQHS_ERR_BAD_LENGTH, PQHS_ERR_NULL_POINTER, PQHS_OK};
-use crate::ffi::{borrow_slice, borrow_slice_mut, guard, ranges_overlap, write_out};
+use crate::ffi::{borrow_slice, borrow_slice_mut, guard, guard_output, ranges_overlap, write_out};
 use crate::suite::suite_from_code;
 
 /// Width in bytes of a key identity: the value
@@ -246,13 +246,11 @@ pub struct PqhsStatelessBudget {
     pub ctx: *mut c_void,
     /// Report how many stateless signatures have already been produced for
     /// the `PQHS_BUDGET_KEY_LEN`-byte budget key at `key`. Returns `0` and
-    /// writes the count to `out_consumed` if this material is tracked, or
-    /// any nonzero value -- writing nothing -- if it has never been tracked.
-    ///
-    /// Nonzero MUST mean "never tracked", never "could not read". A storage
-    /// error reported as "never tracked" is read here as a count of zero,
-    /// which hands the caller a full budget for material that may have spent
-    /// most of it. Fail before constructing the store instead.
+    /// writes the count to `out_consumed`, zero for material that has never
+    /// been tracked. A `0` return without that write is a read failure. Any nonzero value reports a read failure, and the call
+    /// then fails with `PQHS_ERR_BUDGET_STORE_FAILED` before recording or
+    /// signing. A read failure must never be reported as a zero count,
+    /// because zero reads as a full budget.
     pub consumed: Option<
         extern "C" fn(
             ctx: *mut c_void,
@@ -285,20 +283,17 @@ impl StatelessBudgetStore for FfiBudget<'_> {
     /// boundary for this path (see [`PqhsStatelessBudget::record`]).
     type Error = ();
 
-    fn consumed(&self, key: &BudgetKey) -> Option<u64> {
-        let consumed = self.0.consumed?;
+    fn consumed(&self, key: &BudgetKey) -> Result<Option<u64>, Self::Error> {
+        let consumed = self.0.consumed.ok_or(())?;
         let bytes = key.as_bytes();
-        let mut out = 0u64;
-        // A missing callback and a nonzero return both read as "never
-        // tracked". That is the permissive answer rather than the
-        // fail-closed one, which is why the callback's contract forbids
-        // reporting a read failure this way: the store, not this crate, is
-        // the only place that can tell a missing entry from an unreadable
-        // one.
-        if consumed(self.0.ctx, bytes.as_ptr(), bytes.len(), &mut out) != 0 {
-            return None;
+        // No real count reaches `u64::MAX`, because every budget is far
+        // smaller. A callback that returns success without writing leaves the
+        // value in place, and that is a store fault, not a fresh key.
+        let mut out = u64::MAX;
+        if consumed(self.0.ctx, bytes.as_ptr(), bytes.len(), &mut out) != 0 || out == u64::MAX {
+            return Err(());
         }
-        Some(out)
+        Ok(Some(out))
     }
 
     fn record(&mut self, key: &BudgetKey, count: u64) -> Result<(), Self::Error> {
@@ -521,6 +516,11 @@ fn write_identity(
 /// Copy `sk` into `sk_out`'s buffer afterwards if that is the shape the
 /// integration wants.
 ///
+/// After any nonzero return, all of `sig_out` holds zeros, including bytes
+/// past the signature length. A `sig_out` pointer that is itself rejected
+/// cannot be cleared. That holds whether or not the failed call spent a
+/// leaf, so `sig_out` says nothing about the key.
+///
 /// # Performance
 ///
 /// This function calls `SecretKey::import`, which re-derives the hypertree
@@ -576,7 +576,7 @@ pub unsafe extern "C" fn pqhs_sign_stateful(
     sig_out_len: usize,
     sig_written: *mut usize,
 ) -> c_int {
-    guard(move || {
+    let call = move || {
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -661,7 +661,10 @@ pub unsafe extern "C" fn pqhs_sign_stateful(
             },
             Err(e) => crate::error::code_of(e),
         }
-    })
+    };
+    // SAFETY: the caller guarantees `sig_out`, if non-null, is valid for writes
+    // of `sig_out_len` bytes, and `call` keeps no reference to it.
+    unsafe { guard_output(sig_out, sig_out_len, call) }
 }
 
 /// Sign `msg` under `ctx` for `suite` without spending any leaf state, using
@@ -673,6 +676,10 @@ pub unsafe extern "C" fn pqhs_sign_stateful(
 /// `budget` before the signature is built -- the same order
 /// [`pqhs_sign_stateful`] commits its leaf in. See [`PqhsStatelessBudget`]
 /// for the durability contract the callbacks must honour.
+///
+/// After any nonzero return, all of `sig_out` holds zeros, including bytes
+/// past the signature length. A `sig_out` pointer that is itself rejected
+/// cannot be cleared.
 ///
 /// # Errors
 ///
@@ -712,7 +719,7 @@ pub unsafe extern "C" fn pqhs_sign_stateless(
     sig_out_len: usize,
     sig_written: *mut usize,
 ) -> c_int {
-    guard(move || {
+    let call = move || {
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -731,8 +738,8 @@ pub unsafe extern "C" fn pqhs_sign_stateless(
         // Both callbacks are checked here rather than at the point of use.
         // A missing `record` would otherwise surface as
         // `PQHS_ERR_BUDGET_STORE_FAILED`, which tells a caller their storage
-        // is broken when in fact their vtable is incomplete, and a missing
-        // `consumed` would silently read as a full budget.
+        // is broken when in fact their vtable is incomplete. The same holds
+        // for a missing `consumed`, which would surface as a read failure.
         if budget_ref.consumed.is_none() || budget_ref.record.is_none() {
             return PQHS_ERR_NULL_POINTER;
         }
@@ -760,7 +767,10 @@ pub unsafe extern "C" fn pqhs_sign_stateless(
             },
             Err(e) => crate::error::code_of(e),
         }
-    })
+    };
+    // SAFETY: the caller guarantees `sig_out`, if non-null, is valid for writes
+    // of `sig_out_len` bytes, and `call` keeps no reference to it.
+    unsafe { guard_output(sig_out, sig_out_len, call) }
 }
 
 /// Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
@@ -1345,6 +1355,11 @@ pub unsafe extern "C" fn pqhs_stateful_key_identity(
 /// signer, including a failed one.** Export and persist it either way.
 /// See [`PqhsStatefulKey`].
 ///
+/// After any nonzero return, all of `sig_out` holds zeros, including bytes
+/// past the signature length. A `sig_out` pointer that is itself rejected
+/// cannot be cleared. That holds whether or not the failed call spent a
+/// leaf, so `sig_out` says nothing about the key.
+///
 /// # Errors
 ///
 /// `PQHS_ERR_JOURNAL_KEY_MISMATCH` if `journal` is not bound to this key;
@@ -1381,7 +1396,7 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign(
     sig_out_len: usize,
     written: *mut usize,
 ) -> c_int {
-    guard(move || {
+    let call = move || {
         if key.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
@@ -1440,7 +1455,10 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign(
             },
             Err(e) => crate::error::code_of(e),
         }
-    })
+    };
+    // SAFETY: the caller guarantees `sig_out`, if non-null, is valid for writes
+    // of `sig_out_len` bytes, and `call` keeps no reference to it.
+    unsafe { guard_output(sig_out, sig_out_len, call) }
 }
 
 /// Sign `msg` under `ctx` with `key` without spending any leaf, using
@@ -1451,6 +1469,10 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign(
 /// required and no leaf journal substitutes for it, on the same terms.
 /// The stateless path does not advance the key, so there is nothing new
 /// to export afterwards.
+///
+/// After any nonzero return, all of `sig_out` holds zeros, including bytes
+/// past the signature length. A `sig_out` pointer that is itself rejected
+/// cannot be cleared.
 ///
 /// # Errors
 ///
@@ -1487,7 +1509,7 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign_stateless(
     sig_out_len: usize,
     written: *mut usize,
 ) -> c_int {
-    guard(move || {
+    let call = move || {
         if key.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
@@ -1505,8 +1527,8 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign_stateless(
         // Both callbacks are checked here rather than at the point of use.
         // A missing `record` would otherwise surface as
         // `PQHS_ERR_BUDGET_STORE_FAILED`, which tells a caller their storage
-        // is broken when in fact their vtable is incomplete, and a missing
-        // `consumed` would silently read as a full budget.
+        // is broken when in fact their vtable is incomplete. The same holds
+        // for a missing `consumed`, which would surface as a read failure.
         if budget_ref.consumed.is_none() || budget_ref.record.is_none() {
             return PQHS_ERR_NULL_POINTER;
         }
@@ -1539,7 +1561,10 @@ pub unsafe extern "C" fn pqhs_stateful_key_sign_stateless(
             },
             Err(e) => crate::error::code_of(e),
         }
-    })
+    };
+    // SAFETY: the caller guarantees `sig_out`, if non-null, is valid for writes
+    // of `sig_out_len` bytes, and `call` keeps no reference to it.
+    unsafe { guard_output(sig_out, sig_out_len, call) }
 }
 
 #[cfg(test)]
@@ -1618,9 +1643,11 @@ mod tests {
             .unwrap_or([0u8; PQHS_BUDGET_KEY_LEN]);
         SPENT.with(
             |spent| match spent.borrow().iter().find(|(k, _)| *k == bytes) {
-                // Never tracked: the store has nothing to report for this
-                // material, which is a different answer from "zero spent".
-                None => 1,
+                // Never tracked: report a successful zero count.
+                None => {
+                    unsafe { *out_consumed = 0 };
+                    0
+                }
                 Some((_, count)) => {
                     // SAFETY: `out_consumed` is non-null, checked above, and the
                     // caller passes a live `u64`.
@@ -2203,8 +2230,8 @@ mod tests {
         COMMITTED.with(|c| c.borrow_mut().clear());
         let (sk, _pk) = ed_sh_keypair(16);
         let journal = test_journal();
-        let mut sk_out = vec![0u8; sk.len()];
-        let mut sig = vec![0u8; pqhybridsign_abi::signature_len(pqhybridsign_abi::Suite::EdSh)];
+        let mut sk_out = vec![0xa5u8; sk.len()];
+        let mut sig = vec![0xa5u8; pqhybridsign_abi::signature_len(pqhybridsign_abi::Suite::EdSh)];
         // SAFETY: every pointer below is either null with a zero length, the
         // null `sig_written` under test, or a live, correctly sized local
         // buffer for the duration of the call.
@@ -2230,8 +2257,12 @@ mod tests {
             COMMITTED.with(|c| c.borrow().is_empty()),
             "no leaf may be spent for a call that is refused"
         );
-        assert!(sk_out.iter().all(|&b| b == 0), "sk_out must be untouched");
-        assert!(sig.iter().all(|&b| b == 0), "sig_out must be untouched");
+        assert!(
+            sk_out.iter().all(|&b| b == 0xa5),
+            "sk_out must be untouched"
+        );
+        assert!(sig.iter().all(|&b| b == 0), "sig_out must hold zeros");
+        sig.fill(0xa5);
 
         // The stateless path takes the same check.
         // SAFETY: as above.
@@ -2251,7 +2282,7 @@ mod tests {
             )
         };
         assert_eq!(rc, PQHS_ERR_NULL_POINTER);
-        assert!(sig.iter().all(|&b| b == 0), "sig_out must be untouched");
+        assert!(sig.iter().all(|&b| b == 0), "sig_out must hold zeros");
     }
 
     /// A wrong-length `sk_out` must be caught before the signer runs. When
@@ -2819,7 +2850,7 @@ mod tests {
     fn a_budget_store_that_cannot_record_refuses_the_signature() {
         let (sk, pk) = ed_sh_keypair(0x32);
         provision_journal(5, &pk);
-        let mut sig = vec![0u8; pqhybridsign_abi::signature_len(pqhybridsign_abi::Suite::EdSh)];
+        let mut sig = vec![0xa5u8; pqhybridsign_abi::signature_len(pqhybridsign_abi::Suite::EdSh)];
         let mut n = 0usize;
 
         let failing = PqhsStatelessBudget {
@@ -2848,6 +2879,7 @@ mod tests {
             SPENT.with(|spent| spent.borrow().is_empty()),
             "a failed record must leave nothing on record"
         );
+        assert!(sig.iter().all(|&b| b == 0), "sig_out must hold zeros");
 
         // The working store then signs, proving the refusal above was the
         // store and not the key.
@@ -3552,6 +3584,88 @@ mod tests {
         };
         assert_eq!(rc, PQHS_OK);
         assert!(valid);
+        // SAFETY: `handle` was opened above and has not been freed.
+        unsafe { pqhs_stateful_key_free(handle) };
+    }
+
+    /// The handle calls keep the same rule as the key-blob calls: after any
+    /// nonzero return `sig_out` holds zeros, and a refused call spends
+    /// nothing.
+    #[test]
+    fn a_refused_handle_call_leaves_a_zeroed_sig_out_and_spends_nothing() {
+        let (sk, _pk) = ed_sh_keypair(45);
+        let mut handle: *mut PqhsStatefulKey = std::ptr::null_mut();
+        // SAFETY: `sk` is a live local of `sk.len()` bytes; `handle` is a
+        // live local written through as the out-parameter.
+        assert_eq!(
+            unsafe { pqhs_stateful_key_open(5, sk.as_ptr(), sk.len(), &mut handle) },
+            PQHS_OK
+        );
+        // A journal that was never bound to this key.
+        COMMITTED.with(|c| c.borrow_mut().clear());
+        BOUND.with(|b| *b.borrow_mut() = None);
+        SPENT.with(|spent| spent.borrow_mut().clear());
+        let journal = test_journal();
+        let mut sig = vec![0xa5u8; pqhybridsign_abi::signature_len(pqhybridsign_abi::Suite::EdSh)];
+        let mut written = 0usize;
+
+        // SAFETY: `handle` is the opened pointer; every other pointer is
+        // null under test or a live local of the length passed.
+        let rc = unsafe {
+            pqhs_stateful_key_sign(
+                handle,
+                &journal,
+                b"m".as_ptr(),
+                1,
+                std::ptr::null(),
+                0,
+                sig.as_mut_ptr(),
+                sig.len(),
+                &mut written,
+            )
+        };
+        assert_eq!(rc, crate::error::PQHS_ERR_JOURNAL_KEY_MISMATCH);
+        assert!(sig.iter().all(|&b| b == 0), "unbound journal");
+        assert!(COMMITTED.with(|c| c.borrow().is_empty()));
+
+        sig.fill(0xa5);
+        // SAFETY: as above.
+        let rc = unsafe {
+            pqhs_stateful_key_sign(
+                handle,
+                &journal,
+                b"m".as_ptr(),
+                1,
+                std::ptr::null(),
+                0,
+                sig.as_mut_ptr(),
+                sig.len(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_NULL_POINTER);
+        assert!(sig.iter().all(|&b| b == 0), "null written");
+        assert!(COMMITTED.with(|c| c.borrow().is_empty()));
+
+        sig.fill(0xa5);
+        // SAFETY: as above.
+        let rc = unsafe {
+            pqhs_stateful_key_sign_stateless(
+                handle,
+                &test_budget(),
+                b"m".as_ptr(),
+                1,
+                std::ptr::null(),
+                0,
+                sig.as_mut_ptr(),
+                sig.len(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_NULL_POINTER);
+        assert!(sig.iter().all(|&b| b == 0), "stateless, null written");
+        assert!(SPENT.with(|spent| spent.borrow().is_empty()));
+
         // SAFETY: `handle` was opened above and has not been freed.
         unsafe { pqhs_stateful_key_free(handle) };
     }

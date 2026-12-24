@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! An imported stateful secret key, held across signing calls.
 
-use zeroize::Zeroize;
-
 use pqhybridsign::budget::StatelessBudgetStore;
 use pqhybridsign::shrincs::{EdSh, SrSh};
 use pqhybridsign::stateful::{KeyIdentity, LeafJournal, StatefulHybridSignatureScheme};
@@ -10,6 +8,7 @@ use pqhybridsign::stateful_composite::SecretKey;
 use pqhybridsign::suite::StatefulSuite;
 
 use crate::error::AbiError;
+use crate::stack::{wiped, StackDepth};
 use crate::suite::Suite;
 
 /// An imported stateful secret key, held across signing calls.
@@ -44,7 +43,9 @@ use crate::suite::Suite;
 /// [`StatefulKeyHandle::open`] rejects them with
 /// [`AbiError::WrongEntryPointForSuite`].
 pub struct StatefulKeyHandle {
-    inner: Inner,
+    // Boxed, so moving a handle moves a pointer and leaves no copy of the
+    // key in the frames the handle passes through.
+    inner: Box<Inner>,
 }
 
 enum Inner {
@@ -64,14 +65,21 @@ impl StatefulKeyHandle {
     /// [`AbiError::WrongEntryPointForSuite`] for EdMl44-SrFn512.
     /// [`AbiError::BadLength`] if `sk` is not [`crate::secret_key_len`]
     /// bytes for `suite`, checked before `import` runs.
-    /// [`AbiError::ComponentFailure`] if the blob does not import.
+    /// [`AbiError::ComponentFailure`] if the blob does not import, which
+    /// includes a blob whose cached verify key or classical half does not
+    /// belong to its secret key.
     pub fn open(suite: Suite, sk: &[u8]) -> Result<Self, AbiError> {
+        wiped(StackDepth::Small, || Self::open_unwiped(suite, sk))
+    }
+
+    /// The body of [`Self::open`], which runs it under the stack wipe.
+    fn open_unwiped(suite: Suite, sk: &[u8]) -> Result<Self, AbiError> {
         match suite {
             Suite::EdSh => Ok(Self {
-                inner: Inner::EdSh(import_checked::<EdSh>(sk)?),
+                inner: Box::new(Inner::EdSh(import_checked::<EdSh>(sk)?)),
             }),
             Suite::SrSh => Ok(Self {
-                inner: Inner::SrSh(import_checked::<SrSh>(sk)?),
+                inner: Box::new(Inner::SrSh(import_checked::<SrSh>(sk)?)),
             }),
             Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
                 Err(AbiError::WrongEntryPointForSuite)
@@ -82,7 +90,7 @@ impl StatefulKeyHandle {
     /// The suite this handle was opened for.
     #[must_use]
     pub fn suite(&self) -> Suite {
-        match self.inner {
+        match *self.inner {
             Inner::EdSh(_) => Suite::EdSh,
             Inner::SrSh(_) => Suite::SrSh,
         }
@@ -95,7 +103,7 @@ impl StatefulKeyHandle {
     /// public; no secret byte reaches it.
     #[must_use]
     pub fn key_identity(&self) -> KeyIdentity {
-        match &self.inner {
+        match &*self.inner {
             Inner::EdSh(sk) => sk.key_identity(),
             Inner::SrSh(sk) => sk.key_identity(),
         }
@@ -114,7 +122,12 @@ impl StatefulKeyHandle {
     /// [`crate::secret_key_len`] bytes. [`AbiError::ComponentFailure`] if
     /// the key does not export.
     pub fn export(&self, sk_out: &mut [u8]) -> Result<usize, AbiError> {
-        match &self.inner {
+        wiped(StackDepth::Small, || self.export_unwiped(sk_out))
+    }
+
+    /// The body of [`Self::export`], which runs it under the stack wipe.
+    fn export_unwiped(&self, sk_out: &mut [u8]) -> Result<usize, AbiError> {
+        match &*self.inner {
             Inner::EdSh(sk) => export_checked::<EdSh>(sk, sk_out),
             Inner::SrSh(sk) => export_checked::<SrSh>(sk, sk_out),
         }
@@ -143,15 +156,9 @@ fn export_checked<S: StatefulSuite>(
     if sk_out.len() != SecretKey::<S>::exported_len() {
         return Err(AbiError::BadLength);
     }
-    // The temporary is wiped rather than dropped: it is a full plaintext
-    // copy of the composite secret key carrying the leaf counter, so one
-    // recovered from freed heap is a usable signer, not a fragment. This
-    // matches `sign_stateful_suite` in `stateful_suites.rs`.
-    let mut exported = sk.export()?;
+    let exported = sk.export()?;
     sk_out.copy_from_slice(&exported);
-    let written = exported.len();
-    exported.zeroize();
-    Ok(written)
+    Ok(exported.len())
 }
 
 /// Sign `msg` under `ctx` with `handle`, spending one leaf.
@@ -170,6 +177,9 @@ fn export_checked<S: StatefulSuite>(
 ///
 /// Returns the number of bytes written into `sig_out`.
 ///
+/// After any error, all of `sig_out` holds zeros, including bytes past the
+/// signature length.
+///
 /// # Errors
 ///
 /// [`AbiError::JournalKeyMismatch`] if `journal` is not bound to this key;
@@ -186,10 +196,23 @@ pub fn sign_stateful_with_handle(
     ctx: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    match &mut handle.inner {
+    wiped(StackDepth::Small, || {
+        sign_stateful_with_handle_unwiped(handle, journal, msg, ctx, sig_out)
+    })
+}
+
+/// The body of [`sign_stateful_with_handle`], which runs it under the stack wipe.
+fn sign_stateful_with_handle_unwiped(
+    handle: &mut StatefulKeyHandle,
+    journal: &mut impl LeafJournal,
+    msg: &[u8],
+    ctx: &[u8],
+    sig_out: &mut [u8],
+) -> Result<usize, AbiError> {
+    crate::output::zeroed_on_error(sig_out, |sig_out| match &mut *handle.inner {
         Inner::EdSh(sk) => sign_one::<EdSh>(sk, journal, msg, ctx, sig_out),
         Inner::SrSh(sk) => sign_one::<SrSh>(sk, journal, msg, ctx, sig_out),
-    }
+    })
 }
 
 fn sign_one<S: StatefulSuite>(
@@ -215,6 +238,9 @@ fn sign_one<S: StatefulSuite>(
 ///
 /// Returns the number of bytes written into `sig_out`.
 ///
+/// After any error, all of `sig_out` holds zeros, including bytes past the
+/// signature length.
+///
 /// # Errors
 ///
 /// [`AbiError::StatelessBudgetExhausted`] if this key's few-time budget is
@@ -228,10 +254,23 @@ pub fn sign_stateless_with_handle(
     ctx: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    match &handle.inner {
+    wiped(StackDepth::Small, || {
+        sign_stateless_with_handle_unwiped(handle, budget, msg, ctx, sig_out)
+    })
+}
+
+/// The body of [`sign_stateless_with_handle`], which runs it under the stack wipe.
+fn sign_stateless_with_handle_unwiped(
+    handle: &StatefulKeyHandle,
+    budget: &mut impl StatelessBudgetStore,
+    msg: &[u8],
+    ctx: &[u8],
+    sig_out: &mut [u8],
+) -> Result<usize, AbiError> {
+    crate::output::zeroed_on_error(sig_out, |sig_out| match &*handle.inner {
         Inner::EdSh(sk) => sign_one_stateless::<EdSh>(sk, budget, msg, ctx, sig_out),
         Inner::SrSh(sk) => sign_one_stateless::<SrSh>(sk, budget, msg, ctx, sig_out),
-    }
+    })
 }
 
 fn sign_one_stateless<S: StatefulSuite>(
