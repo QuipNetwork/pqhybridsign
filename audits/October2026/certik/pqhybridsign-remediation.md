@@ -20,7 +20,7 @@ together through !39 (`8d6d93f`), and !43 then merged this branch into
 | Stack head | `85ba585`, version 0.2.0 |
 | Rollup head before the merge | `681f0a8` |
 | Sync merge S1 | `34abeb9`: merges `audit-october-2026` at `b1edc8b` (the Aeon remediation, and fips204 0.5.2 from !52) into the stack head. In `.gitlab-ci.yml` the stack's side is kept (`timeout: 20m` and the runner tags). In `deny.toml` the target's RUSTSEC-2026-0620 ignore is kept, and the stack's serde_json and pin-project-lite ignores are dropped because the lock has the fixed versions. |
-| Sync merge S2 | `708a630`: merges this branch at `681f0a8` into S1. `deny.toml` and `scripts/cooldown-allowlist.toml` take the target's side, which keeps the fips204 0.5.2 cooldown entry until 2026-12-27 19:20 UTC. |
+| Sync merge S2 | `708a630`: merges this branch at `681f0a8` into S1. `deny.toml` and `scripts/cooldown-allowlist.toml` keep S1's side, which carries `audit-october-2026`'s text, including the fips204 0.5.2 cooldown entry until 2026-12-27 19:20 UTC. |
 | Snapshot fix S3 | `3fb0e2c`: restores the two trybuild `compile_fail` snapshots for rustc 1.100.1, the compiler of the CI image `ci-toolchain:b781f7168aa0aec7`. S1 had brought in !52's snapshots, blessed for rustc 1.101.0. |
 | Merge into this branch | `8d6d93f`, the merge of !39 (parents `681f0a8` and `3fb0e2c`) |
 | Merge into `audit-october-2026` | `287f743`, the merge of !43 (parents `b1edc8b` and `8d6d93f`) |
