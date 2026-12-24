@@ -44,13 +44,13 @@ messages name the wp-2 findings G-002 and G-003.
 | Finding | Commit | Remediation |
 |---|---|---|
 | W2-002 | none on this branch | Fixed. The polkadot-sdk fork refuses the sr25519 identity and small-order ed25519 halves before it calls this crate (polkadot-sdk !17). This crate's own checks come from the CertiK stack, now in `audit-october-2026`: weak ed25519 public keys are refused by QPA-01 (!26, `014547b`) and the sr25519 identity public key by QPA-02 (!27, `96f7838`). The internal audit's F-02 (`eba71f8`) then makes ed25519 verification strict RFC 8032, which also refuses small-order `R`. |
-| W2-003 | `4b3a7f5`, `6d196e4`, `23f4212`, `5bba8c4`, `0c4cdba`, `d58d9f6` | Fixed, by the CertiK derivation. This branch fixed it first with QUIP HD v1 (`quip-hd` feature, `hybrid_leaf`): a hard junction derived both halves from one HKDF chain, so a derived H4 key kept its FN-DSA half. The CertiK stack merged that branch at `1ad3912` and then replaced it with the `mnemonic` derivation of version 0.2.0 (QPA-03, !28), which derives the classical and post-quantum halves on separate paths. **QUIP HD does not ship**: `audit-october-2026` has no `quip_hd.rs`, no `quip-hd` feature and no `hybrid_leaf`, and the fork and `quip-validator` move to `mnemonic`. The commits listed here stay in the history. |
+| W2-003 | `4b3a7f5`, `6d196e4`, `23f4212`, `5bba8c4`, `0c4cdba`, `d58d9f6` | Fixed, by the CertiK derivation. This branch fixed it first with QUIP HD v1 (`quip-hd` feature, `hybrid_leaf`): a hard junction derived both halves from one HKDF chain, so a derived H4 key kept its FN-DSA half. The CertiK stack merged that branch at `1ad3912` and then replaced it with the `mnemonic` derivation of version 0.2.0 (QPA-03, !28), which derives the classical and post-quantum halves on separate paths. **Grego's `hybrid_leaf` does not ship**: `audit-october-2026` has no `quip_hd.rs`, no `quip-hd` feature and no `hybrid_leaf`, which derived both halves from one chain. 0.2.0 keeps QUIP HD v1 only for the post-quantum seed (`mnemonic::pq_seed`, DESIGN.md, "Mnemonic derivation") and derives the classical seed on a separate path (BIP-44 or Substrate junctions). The fork and `quip-validator` move to `mnemonic`. The commits listed here stay in the history. |
 
 ## Open work before a release
 
 1. Publish `pqhybridsign` 0.2.0 from `audit-october-2026`, and replace the git
-   pins in the fork and in `quip-validator`. Their remaining QUIP HD code
-   (`hybrid_leaf`) moves to the `mnemonic` derivation in their own merges.
+   pins in the fork and in `quip-validator`. Their remaining `hybrid_leaf` code
+   moves to the `mnemonic` derivation in their own merges.
 2. Remove the cooldown entries once each has aged out: `serde_json` 1.0.157 and
    `pin-project-lite` 0.2.19 (already past their dates) and fips204 0.5.2
    (after 2026-12-27 19:20 UTC). Remove the RUSTSEC-2026-0620 ignore when the
