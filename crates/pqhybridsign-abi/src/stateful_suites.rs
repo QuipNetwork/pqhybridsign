@@ -16,10 +16,14 @@
 //! [`sign_stateful`]'s documentation for why `sk_out` is written even when
 //! the call fails.
 
+use zeroize::Zeroize;
+
 use pqhybridsign::budget::StatelessBudgetStore;
 use pqhybridsign::shrincs::{EdSh, SrSh};
 use pqhybridsign::stateful::{KeyIdentity, LeafJournal, StatefulHybridSignatureScheme};
-use pqhybridsign::stateful_composite::{keygen, CommittedVerifyKey, PublicKey, SecretKey};
+use pqhybridsign::stateful_composite::{
+    keygen, verify_stateful_slice, verify_stateless_slice, CommittedVerifyKey, PublicKey, SecretKey,
+};
 use pqhybridsign::suite::StatefulSuite;
 
 use crate::error::AbiError;
@@ -78,9 +82,18 @@ fn keygen_stateful<S: StatefulSuite>(
     pk_out: &mut [u8],
 ) -> Result<(), AbiError> {
     let seed: &[u8; 32] = seed.try_into().map_err(|_| AbiError::BadLength)?;
-    let (sk, pk) = keygen::<S>(seed, max_stateful_signatures)?;
-    write_exact(sk_out, &sk.export()?)?;
-    write_exact(pk_out, pk.as_ref())
+    if sk_out.len() != SecretKey::<S>::exported_len() || pk_out.len() != S::VERIFY_PUBLIC_KEY_LEN {
+        return Err(AbiError::BadLength);
+    }
+    let result = (|| {
+        let (sk, pk) = keygen::<S>(seed, max_stateful_signatures)?;
+        write_exact(sk_out, &sk.export()?)?;
+        write_exact(pk_out, pk.as_ref())
+    })();
+    if result.is_err() {
+        sk_out.zeroize();
+    }
+    result
 }
 
 /// The identity of the key `public_key` describes.
@@ -285,6 +298,41 @@ fn sign_stateful_unwiped(
     })
 }
 
+/// Exact wire signature length for the next stateful signature of `sk`
+/// (`CLASSICAL_SIG_LEN + SELECTOR_LEN + LEAF_COUNT_LEN + FIXED_STATEFUL_SIG_LEN + AUTH_PATH_NODE_LEN * (next_leaf + 1)`).
+///
+/// Returns `None` when `sk` is already exhausted (`next_leaf >= leaf_capacity`)
+/// so the subsequent `sign_stateful` call surfaces `LeavesExhausted` rather
+/// than `OutputBufferTooSmall`.
+pub(crate) fn next_stateful_wire_sig_len<S: StatefulSuite>(sk: &SecretKey<S>) -> Option<usize> {
+    let public = sk.validated_public_key().ok()?;
+    let leaf_capacity =
+        <S::Pq as pqhybridsign::component::PqStatefulScheme>::max_signatures_from_vk(
+            public.pq_verify_key(),
+        )
+        .ok()?;
+    let next_leaf = sk.next_leaf();
+    if next_leaf >= leaf_capacity {
+        return None;
+    }
+    let leaf_count = next_leaf.checked_add(1)? as usize;
+    Some(
+        pqhybridsign::encoding_path::CLASSICAL_SIG_LEN
+            + pqhybridsign::encoding_path::SELECTOR_LEN
+            + pqhybridsign::encoding_path::LEAF_COUNT_LEN
+            + <S::Pq as pqhybridsign::component::PqStatefulScheme>::FIXED_STATEFUL_SIG_LEN
+            + pqhybridsign::encoding_path::AUTH_PATH_NODE_LEN * leaf_count,
+    )
+}
+
+/// Exact wire signature length for a stateless signature of `S`
+/// (`CLASSICAL_SIG_LEN + SELECTOR_LEN + STATELESS_SIG_LEN`).
+pub(crate) fn stateless_wire_sig_len<S: StatefulSuite>() -> usize {
+    pqhybridsign::encoding_path::CLASSICAL_SIG_LEN
+        + pqhybridsign::encoding_path::SELECTOR_LEN
+        + <S::Pq as pqhybridsign::component::PqStatefulScheme>::STATELESS_SIG_LEN
+}
+
 fn sign_stateful_suite<S: StatefulSuite>(
     sk: &[u8],
     journal: &mut impl LeafJournal,
@@ -293,23 +341,17 @@ fn sign_stateful_suite<S: StatefulSuite>(
     sk_out: &mut [u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    // Both key buffers are measured first, before `import` and before the
-    // component signer runs. The signer durably commits a leaf to the
-    // caller's journal before it can fail, so any length rejected after
-    // this point returns `BadLength` for a call that already spent a leaf
-    // and never wrote the advanced key back: the journal moves on, the
-    // caller's key does not, and `stateful_composite` then refuses every
-    // later call because the two counters disagree. An off-by-one in the
-    // caller's buffer arithmetic is enough to reach that, and `BadLength`
-    // reads like a call that was rejected outright, so the caller has no
-    // reason to suspect state moved. `exported_len` is exactly what
-    // `crate::secret_key_len` reports for this suite.
     let expected_len = SecretKey::<S>::exported_len();
     if sk.len() != expected_len || sk_out.len() != expected_len {
         return Err(AbiError::BadLength);
     }
 
     let mut sk = SecretKey::<S>::import(sk)?;
+    if let Some(needed) = next_stateful_wire_sig_len(&sk) {
+        if sig_out.len() < needed {
+            return Err(AbiError::OutputBufferTooSmall);
+        }
+    }
 
     let outcome = <S as StatefulHybridSignatureScheme>::sign_stateful(&mut sk, journal, msg, ctx);
 
@@ -394,6 +436,9 @@ fn sign_stateless_suite<S: StatefulSuite>(
     ctx: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
+    if sig_out.len() < stateless_wire_sig_len::<S>() {
+        return Err(AbiError::OutputBufferTooSmall);
+    }
     let sk = SecretKey::<S>::import(sk)?;
     let sig = <S as StatefulHybridSignatureScheme>::sign_stateless(&sk, budget, msg, ctx)
         .map_err(AbiError::from)?;
@@ -498,7 +543,7 @@ pub fn verify_with_stored_public_key_stateful(
             msg,
             ctx,
             sig,
-            <EdSh as StatefulHybridSignatureScheme>::verify_stateful,
+            verify_stateful_slice::<EdSh>,
         )),
         Suite::SrSh => Ok(verify_stored::<SrSh>(
             stored_public_key,
@@ -506,7 +551,7 @@ pub fn verify_with_stored_public_key_stateful(
             msg,
             ctx,
             sig,
-            <SrSh as StatefulHybridSignatureScheme>::verify_stateful,
+            verify_stateful_slice::<SrSh>,
         )),
         Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
             Err(AbiError::WrongEntryPointForSuite)
@@ -542,7 +587,7 @@ pub fn verify_with_stored_public_key_stateless(
             msg,
             ctx,
             sig,
-            <EdSh as StatefulHybridSignatureScheme>::verify_stateless,
+            verify_stateless_slice::<EdSh>,
         )),
         Suite::SrSh => Ok(verify_stored::<SrSh>(
             stored_public_key,
@@ -550,7 +595,7 @@ pub fn verify_with_stored_public_key_stateless(
             msg,
             ctx,
             sig,
-            <SrSh as StatefulHybridSignatureScheme>::verify_stateless,
+            verify_stateless_slice::<SrSh>,
         )),
         Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
             Err(AbiError::WrongEntryPointForSuite)
@@ -564,17 +609,20 @@ fn verify_stored<S: StatefulSuite>(
     msg: &[u8],
     ctx: &[u8],
     sig: &[u8],
-    verify: impl FnOnce(&PublicKey<S>, &[u8], &[u8], &Vec<u8>) -> bool,
+    verify: impl FnOnce(&PublicKey<S>, &[u8], &[u8], &[u8]) -> bool,
 ) -> bool
 where
     S::Pq: CommittedVerifyKey,
 {
+    if sig.len() > crate::sizes::stateful_signature_max_len::<S>() {
+        return false;
+    }
     let Ok(pk) =
         PublicKey::<S>::from_stored_commitment_and_bundle(stored_public_key, pq_verify_key)
     else {
         return false;
     };
-    verify(&pk, msg, ctx, &sig.to_vec())
+    verify(&pk, msg, ctx, sig)
 }
 
 /// Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
@@ -649,18 +697,24 @@ pub(crate) fn verify_stateful_pk<S: StatefulSuite>(
     ctx: &[u8],
     sig: &[u8],
 ) -> bool {
+    if sig.len() > crate::sizes::stateful_signature_max_len::<S>() {
+        return false;
+    }
     let Ok(pk) = PublicKey::<S>::from_bytes(pk) else {
         return false;
     };
-    <S as StatefulHybridSignatureScheme>::verify_stateful(&pk, msg, ctx, &sig.to_vec())
+    verify_stateful_slice::<S>(&pk, msg, ctx, sig)
 }
 
 /// The stateless-path counterpart of [`verify_stateful_pk`].
 fn verify_stateless_pk<S: StatefulSuite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
+    if sig.len() > crate::sizes::stateful_signature_max_len::<S>() {
+        return false;
+    }
     let Ok(pk) = PublicKey::<S>::from_bytes(pk) else {
         return false;
     };
-    <S as StatefulHybridSignatureScheme>::verify_stateless(&pk, msg, ctx, &sig.to_vec())
+    verify_stateless_slice::<S>(&pk, msg, ctx, sig)
 }
 
 fn write_exact(out: &mut [u8], src: &[u8]) -> Result<(), AbiError> {
@@ -1291,5 +1345,81 @@ mod tests {
             stored_public_key(suite, &pk, &mut [0u8; 7]).unwrap_err(),
             AbiError::BadLength
         );
+    }
+
+    #[test]
+    fn sign_stateless_rejects_short_sig_out_before_importing_secret_key() {
+        let mut budget = MemoryBudget::default();
+        let mut short_sig = [0u8; 4];
+        // Even with a malformed secret key, an undersized `sig_out` must fail
+        // immediately with `OutputBufferTooSmall` before `SecretKey::import`
+        // runs its hypertree root derivation.
+        for suite in [Suite::EdSh, Suite::SrSh] {
+            assert_eq!(
+                sign_stateless(suite, &[], &mut budget, b"m", b"", &mut short_sig),
+                Err(AbiError::OutputBufferTooSmall)
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_signatures_reject_without_copying() {
+        for suite in [Suite::EdSh, Suite::SrSh] {
+            let max_len = crate::signature_len(suite);
+            let oversized = vec![0u8; max_len + 1];
+            let pk = vec![0u8; crate::public_key_len(suite)];
+            let stored = vec![0u8; crate::stored_public_key_len(suite)];
+            let bundle = vec![0u8; pk.len() - 32];
+            assert_eq!(
+                verify_stateful(suite, &pk, b"m", b"", &oversized),
+                Ok(false)
+            );
+            assert_eq!(
+                verify_stateless(suite, &pk, b"m", b"", &oversized),
+                Ok(false)
+            );
+            assert_eq!(
+                verify_with_stored_public_key_stateful(
+                    suite, &stored, &bundle, b"m", b"", &oversized
+                ),
+                Ok(false)
+            );
+            assert_eq!(
+                verify_with_stored_public_key_stateless(
+                    suite, &stored, &bundle, b"m", b"", &oversized
+                ),
+                Ok(false)
+            );
+        }
+    }
+
+    #[test]
+    fn keygen_stateful_preflights_pk_out_and_leaves_sk_out_clean() {
+        for suite in [Suite::EdSh, Suite::SrSh] {
+            let mut sk_out = vec![0xAAu8; crate::secret_key_len(suite)];
+            // 64 bytes is `stored_public_key_len`, a common mistake for `pk_out`
+            // (which must be `public_key_len`, 196 bytes).
+            let mut wrong_pk_out = vec![0u8; crate::stored_public_key_len(suite)];
+            assert_eq!(
+                keygen_stateful_from_seed(suite, &[7u8; 32], 4, &mut sk_out, &mut wrong_pk_out),
+                Err(AbiError::BadLength)
+            );
+            assert!(
+                sk_out.iter().all(|&b| b == 0xAA),
+                "bad pk_out length must fail before keygen writes secret bytes into sk_out"
+            );
+        }
+    }
+
+    #[test]
+    fn keygen_stateful_checks_suite_family_before_seed_length() {
+        for suite in [Suite::EdMl44, Suite::EdFn512, Suite::SrMl44, Suite::SrFn512] {
+            let mut sk = [0u8; 4];
+            let mut pk = [0u8; 4];
+            assert_eq!(
+                keygen_stateful_from_seed(suite, &[], 4, &mut sk, &mut pk),
+                Err(AbiError::WrongEntryPointForSuite)
+            );
+        }
     }
 }

@@ -81,6 +81,7 @@ pub mod message;
 pub mod mnemonic;
 pub mod policy;
 pub mod rotation;
+mod rotation_types;
 mod secret_sha512;
 mod seeded_rng;
 pub mod stateful;
@@ -113,3 +114,6 @@ pub use suites::{EdFn512, EdMl44, SrFn512, SrMl44, MIN_FALCON512_SIG_LEN};
     feature = "profile-128s-q20"
 ))]
 pub mod shrincs;
+
+#[cfg(all(test, feature = "alloc"))]
+mod lean_internal_conformance;

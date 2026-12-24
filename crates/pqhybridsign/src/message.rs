@@ -28,7 +28,7 @@ pub const KEY_COMMITMENT_LEN: usize = 32;
 
 // A fixed domain string. The `v2` in it is part of the bytes, not a version
 // selector.
-const KEY_COMMITMENT_DOMAIN: &[u8] = b"pqhybridsign/composite-public-key/v2\0";
+pub(crate) const KEY_COMMITMENT_DOMAIN: &[u8] = b"pqhybridsign/composite-public-key/v2\0";
 
 /// Commit to the exact serialized complete public key for the given suite.
 ///

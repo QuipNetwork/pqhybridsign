@@ -23,19 +23,14 @@
 //! derivation", has the input rules and the provisional algorithm levels.
 
 use crate::error::{Error, Result};
-use crate::secret_sha512::{pbkdf2_hmac_sha512, SecretHmacSha512};
+use crate::secret_sha512::{
+    pbkdf2_hmac_sha512, SecretBlake2b256, SecretHmacSha256, SecretHmacSha512,
+};
 use alloc::string::String;
 use alloc::vec::Vec;
-use blake2::digest::{consts::U32, generic_array::GenericArray};
-use blake2::{Blake2b, Digest};
-use hmac::{digest::KeyInit, Hmac, Mac};
 use schnorrkel::{derive::ChainCode, ExpansionMode, MiniSecretKey};
-use sha2::Sha256;
 use unicode_normalization::{is_nfc, UnicodeNormalization};
-use zeroize::Zeroizing;
-
-/// BLAKE2b with a 32-byte output, Substrate's `blake2_256`.
-type Blake2b256 = Blake2b<U32>;
+use zeroize::{Zeroize, Zeroizing};
 
 /// The BIP-32 hardened offset.
 const HARDENED_OFFSET: u32 = 0x8000_0000;
@@ -100,7 +95,7 @@ pub fn bip39_root_seed_from_mnemonic(
     let mut seed = Zeroizing::new([0u8; BIP39_ROOT_SEED_LEN]);
     pbkdf2_hmac_sha512(
         mnemonic.as_bytes(),
-        &[b"mnemonic", passphrase.as_bytes()],
+        &[BIP39_SALT_PREFIX, passphrase.as_bytes()],
         PBKDF2_ROUNDS,
         &mut seed,
     );
@@ -176,11 +171,11 @@ pub fn substrate_sr25519_seed(
             MiniSecretKey::from_bytes(&seed[..]).map_err(|_| Error::ComponentFailure)?,
         );
         let secret = Zeroizing::new(mini.expand(ExpansionMode::Ed25519));
-        let child = Zeroizing::new(
-            secret
-                .hard_derive_mini_secret_key(Some(ChainCode(*code)), b"")
-                .0,
-        );
+        let mut cc = ChainCode(*code);
+        let (child_key, mut child_cc) = secret.hard_derive_mini_secret_key(Some(cc), b"");
+        cc.0.zeroize();
+        child_cc.0.zeroize();
+        let child = Zeroizing::new(child_key);
         seed.copy_from_slice(child.as_bytes());
     }
     Ok(seed)
@@ -203,15 +198,15 @@ pub fn substrate_ed25519_seed(
     let codes = chain_codes(path)?;
     let mut seed = mini_secret(mnemonic, password)?;
     for code in codes.iter() {
-        let mut hash = Blake2b256::new();
+        let mut hash = SecretBlake2b256::new();
         // SCALE encoding of the string: a compact length, then the bytes.
-        hash.update([(ED25519_HDKD.len() as u8) << 2]);
+        hash.update(&[(ED25519_HDKD.len() as u8) << 2]);
         hash.update(ED25519_HDKD);
         hash.update(&seed[..]);
         hash.update(code);
-        // Written straight into the wiping buffer: `finalize` would return
-        // the child seed in a plain temporary.
-        hash.finalize_into(GenericArray::from_mut_slice(&mut seed[..]));
+        // Written straight into the wiping buffer; `SecretBlake2b256` wipes
+        // its internal state and block buffer before returning.
+        hash.finalize_into(&mut seed);
     }
     Ok(seed)
 }
@@ -234,7 +229,7 @@ fn mini_secret(mnemonic: &str, password: &str) -> Result<Zeroizing<[u8; 32]>> {
     let mut seed = Zeroizing::new([0u8; 64]);
     pbkdf2_hmac_sha512(
         &entropy[..len],
-        &[b"mnemonic", password.as_bytes()],
+        &[BIP39_SALT_PREFIX, password.as_bytes()],
         PBKDF2_ROUNDS,
         &mut seed,
     );
@@ -243,8 +238,14 @@ fn mini_secret(mnemonic: &str, password: &str) -> Result<Zeroizing<[u8; 32]>> {
     Ok(out)
 }
 
+pub(crate) const BIP39_SALT_PREFIX: &[u8] = b"mnemonic";
+
+pub(crate) const QUIP_SEED_KEY: &[u8] = b"QUIP seed";
+
+pub(crate) const BIP32_ED25519_KEY: &[u8] = b"ed25519 seed";
+
 /// The domain string of Substrate's ed25519 hard derivation.
-const ED25519_HDKD: &[u8] = b"Ed25519HDKD";
+pub(crate) const ED25519_HDKD: &[u8] = b"Ed25519HDKD";
 
 /// The 32-byte chain codes of a hard-only Substrate path, as `sp-core`'s
 /// `DeriveJunction` encodes them: a decimal number as a little-endian `u64`,
@@ -256,7 +257,7 @@ const ED25519_HDKD: &[u8] = b"Ed25519HDKD";
 /// polkadot.js as text, and a path not in NFC, which polkadot.js normalizes
 /// and `sp-core` does not. A hard path can be private, so the codes are
 /// wiped.
-fn chain_codes(path: &str) -> Result<Zeroizing<Vec<[u8; 32]>>> {
+pub(crate) fn chain_codes(path: &str) -> Result<Zeroizing<Vec<[u8; 32]>>> {
     if path.is_empty() {
         return Ok(Zeroizing::new(Vec::new()));
     }
@@ -266,34 +267,37 @@ fn chain_codes(path: &str) -> Result<Zeroizing<Vec<[u8; 32]>>> {
     let rest = path
         .strip_prefix("//")
         .ok_or(Error::InvalidDerivationPath)?;
-    rest.split("//")
-        .map(|junction| {
-            if junction.is_empty()
-                || junction.contains('/')
-                || junction.starts_with("0x")
-                || junction.starts_with('+')
-                || junction.len() >= MAX_JUNCTION_LEN
-            {
-                return Err(Error::InvalidDerivationPath);
-            }
-            let mut code = [0u8; 32];
-            if junction.bytes().all(|b| b.is_ascii_digit()) {
-                let n: u64 = junction.parse().map_err(|_| Error::InvalidDerivationPath)?;
-                code[..8].copy_from_slice(&n.to_le_bytes());
-                return Ok(code);
-            }
-            let mut encoded = Zeroizing::new(Vec::with_capacity(junction.len() + 4));
-            scale_compact_len(junction.len(), &mut encoded);
-            encoded.extend_from_slice(junction.as_bytes());
-            if encoded.len() > code.len() {
-                code.copy_from_slice(&Blake2b256::digest(&encoded));
-            } else {
-                code[..encoded.len()].copy_from_slice(&encoded);
-            }
-            Ok(code)
-        })
-        .collect::<Result<Vec<_>>>()
-        .map(Zeroizing::new)
+    let count = rest.split("//").count();
+    let mut codes = Zeroizing::new(Vec::with_capacity(count));
+    for junction in rest.split("//") {
+        if junction.is_empty()
+            || junction.contains('/')
+            || junction.starts_with("0x")
+            || junction.starts_with('+')
+            || junction.len() >= MAX_JUNCTION_LEN
+        {
+            return Err(Error::InvalidDerivationPath);
+        }
+        let mut code = Zeroizing::new([0u8; 32]);
+        if junction.bytes().all(|b| b.is_ascii_digit()) {
+            let n: u64 = junction.parse().map_err(|_| Error::InvalidDerivationPath)?;
+            code[..8].copy_from_slice(&n.to_le_bytes());
+            codes.push(*code);
+            continue;
+        }
+        let mut encoded = Zeroizing::new(Vec::with_capacity(junction.len() + 4));
+        scale_compact_len(junction.len(), &mut encoded);
+        encoded.extend_from_slice(junction.as_bytes());
+        if encoded.len() > code.len() {
+            let mut hash = SecretBlake2b256::new();
+            hash.update(&encoded);
+            hash.finalize_into(&mut code);
+        } else {
+            code[..encoded.len()].copy_from_slice(&encoded);
+        }
+        codes.push(*code);
+    }
+    Ok(codes)
 }
 
 /// The first junction length that the four-byte SCALE compact mode cannot
@@ -327,7 +331,7 @@ fn check_levels(account: u32, index: u32) -> Result<()> {
 /// index'`. Every level must be below `2^31`.
 fn quip_leaf(seed: &[u8], algorithm: u32, account: u32, index: u32) -> Zeroizing<[u8; 32]> {
     let mut i = Zeroizing::new([0u8; 64]);
-    let mut mac = SecretHmacSha512::new(b"QUIP seed");
+    let mut mac = SecretHmacSha512::new(QUIP_SEED_KEY);
     mac.update(seed);
     mac.finalize_into(&mut i);
     for level in [QUIP_PURPOSE, algorithm, QUIP_NETWORK, account, index] {
@@ -345,25 +349,22 @@ fn quip_leaf(seed: &[u8], algorithm: u32, account: u32, index: u32) -> Zeroizing
 
 /// polkadot.js `ledgerMaster`: the extended key `kL || kR || chain code`.
 fn bip32_ed25519_root(seed: &[u8]) -> Zeroizing<[u8; 96]> {
-    const KEY: &[u8] = b"ed25519 seed";
     let mut node = Zeroizing::new([0u8; 96]);
-    // HMAC pads a short key with zeros to the block size, so the padded key
-    // is the same key, and `new` with a full block cannot fail.
-    let mut block = [0u8; 64];
-    block[..KEY.len()].copy_from_slice(KEY);
-    let mut chain = <Hmac<Sha256> as KeyInit>::new(&block.into());
+    let mut chain = SecretHmacSha256::new(BIP32_ED25519_KEY);
     chain.update(&[1]);
     chain.update(seed);
-    node[64..].copy_from_slice(&chain.finalize().into_bytes());
+    let mut chain_code = Zeroizing::new([0u8; 32]);
+    chain.finalize_into(&mut chain_code);
+    node[64..].copy_from_slice(&*chain_code);
 
     let mut k = Zeroizing::new([0u8; 64]);
-    let mut mac = SecretHmacSha512::new(KEY);
+    let mut mac = SecretHmacSha512::new(BIP32_ED25519_KEY);
     mac.update(seed);
     mac.finalize_into(&mut k);
     // Repeat until the third-highest bit of kL is clear, as BIP32-Ed25519
     // requires of a root key.
     while k[31] & 0b0010_0000 != 0 {
-        let mut mac = SecretHmacSha512::new(KEY);
+        let mut mac = SecretHmacSha512::new(BIP32_ED25519_KEY);
         mac.update(&k[..]);
         mac.finalize_into(&mut k);
     }
@@ -416,12 +417,33 @@ fn is_js_whitespace(c: char) -> bool {
 }
 
 /// `hd.ts`'s `normalizeMnemonic`: `trim().replace(/\s+/g, " ")`.
-fn normalize_mnemonic(mnemonic: &str) -> String {
-    let words: Vec<&str> = mnemonic
+///
+/// Pre-computes the exact byte length and writes straight into a
+/// `Zeroizing<String>` so growth never reallocates and leaves partial mnemonic
+/// bytes in freed heap memory.
+fn normalize_mnemonic(mnemonic: &str) -> Zeroizing<String> {
+    let mut byte_len = 0usize;
+    let mut word_count = 0usize;
+    for word in mnemonic.split(is_js_whitespace).filter(|w| !w.is_empty()) {
+        byte_len += word.len();
+        word_count += 1;
+    }
+    if word_count > 1 {
+        byte_len += word_count - 1;
+    }
+    let mut out = Zeroizing::new(String::with_capacity(byte_len));
+    for (idx, word) in mnemonic
         .split(is_js_whitespace)
         .filter(|w| !w.is_empty())
-        .collect();
-    words.join(" ")
+        .enumerate()
+    {
+        if idx > 0 {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    debug_assert_eq!(out.len(), byte_len);
+    out
 }
 
 /// NFKD of `text`, in a `String` that is wiped on drop. The capacity is
@@ -436,7 +458,7 @@ fn nfkd_wiped(text: &str) -> Zeroizing<String> {
 
 /// The mnemonic in NFKD with single spaces, and its parsed form.
 fn parse(mnemonic: &str) -> Result<(Zeroizing<String>, bip39::Mnemonic)> {
-    let normalized = Zeroizing::new(normalize_mnemonic(mnemonic));
+    let normalized = normalize_mnemonic(mnemonic);
     // scure splits on single spaces, so a word containing U+0085 is not in
     // its wordlist. `bip39` would split on it, so refuse it here.
     if normalized.chars().any(|c| c != ' ' && c.is_whitespace()) {

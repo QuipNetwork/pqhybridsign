@@ -3,20 +3,33 @@ use crate::{
     component::ClassicalScheme,
     error::{Error, Result},
 };
-use curve25519_dalek::edwards::CompressedEdwardsY;
+use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
+use curve25519_dalek::scalar::Scalar;
 use ed25519_zebra::{SigningKey, VerificationKey};
-use subtle::Choice;
+use sha2::{Digest, Sha512};
+use subtle::{Choice, ConstantTimeEq};
 use zeroize::Zeroizing;
 
 /// Ed25519 classical component of suites EdMl44, EdFn512, EdSh.
 ///
-/// Signing follows RFC 8032. Verification follows [ZIP-215], except that a
-/// public key that decodes to a small-order point is rejected. For such a key
-/// `[8][k]A` is the identity, so a fixed `R` and `s` verify for every message
-/// without a secret key, and the hybrid would rest on its post-quantum half
-/// alone. [`public_key_is_valid`](ClassicalScheme::public_key_is_valid)
-/// applies the same rule at key admission. Keys from [`derive`] and
-/// signatures from [`sign`] are valid under both ZIP-215 and strict RFC 8032.
+/// Both signing and verification follow strict RFC 8032:
+///
+/// * [`derive`] emits a canonical, prime-order public key and [`sign`] emits
+///   an RFC 8032 signature satisfying the exact cofactorless equation
+///   `[s]B = R + [k]A`.
+/// * [`public_key_is_valid`](ClassicalScheme::public_key_is_valid) and
+///   [`verify`](ClassicalScheme::verify) enforce strict RFC 8032 rules:
+///   canonical `s < L`, canonical encodings of `A` and `R` (RFC 8032 section
+///   5.1.3, rejecting `y >= p` and `x = 0` with the sign bit set), rejection
+///   of small-order `A` and `R` (matching `ed25519-dalek::verify_strict`), and
+///   the cofactorless verification equation `[s]B = R + [k]A`.
+///
+/// This closes both the small-order classical-key neutralization hazard (where
+/// `[8]A = O` lets a fixed `(R, s)` verify for every message under ZIP-215)
+/// and consensus splits against strict RFC 8032 verifiers (`ed25519-dalek`'s
+/// `verify_strict`, Go's `crypto/ed25519`, Solidity ports).
+/// `tests/ed25519_strict.rs` pins both positive outputs and negative ZIP-215
+/// rejection vectors.
 ///
 /// # One key for raw signing and for the VRF is not supported
 ///
@@ -66,11 +79,7 @@ impl ClassicalScheme for Ed25519 {
         let Ok(encoded) = <[u8; 32]>::try_from(pk) else {
             return false;
         };
-        // Screen the decoded point, not a list of encodings: ZIP-215 permits
-        // alternate encodings of the same small-order point.
-        CompressedEdwardsY(encoded)
-            .decompress()
-            .is_some_and(|point| !point.is_small_order())
+        decode_canonical_point(encoded).is_some_and(|point| !point.is_small_order())
     }
 
     fn derive(seed: &[u8; 32], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()> {
@@ -124,14 +133,44 @@ impl ClassicalScheme for Ed25519 {
         let Ok(sig): core::result::Result<[u8; 64], _> = sig.try_into() else {
             return Choice::from(0u8);
         };
-        if !Self::public_key_is_valid(&pk) {
-            return Choice::from(0u8);
-        }
-        let Ok(vk) = VerificationKey::try_from(pk) else {
+        let mut r_bytes = [0u8; 32];
+        r_bytes.copy_from_slice(&sig[..32]);
+        let mut s_bytes = [0u8; 32];
+        s_bytes.copy_from_slice(&sig[32..]);
+
+        let Some(s) = Option::<Scalar>::from(Scalar::from_canonical_bytes(s_bytes)) else {
             return Choice::from(0u8);
         };
-        Choice::from(u8::from(vk.verify(&sig.into(), msg).is_ok()))
+        let Some(a_point) = decode_canonical_point(pk) else {
+            return Choice::from(0u8);
+        };
+        let Some(r_point) = decode_canonical_point(r_bytes) else {
+            return Choice::from(0u8);
+        };
+        if a_point.is_small_order() || r_point.is_small_order() {
+            return Choice::from(0u8);
+        }
+
+        let mut hasher = Sha512::new();
+        hasher.update(r_bytes);
+        hasher.update(pk);
+        hasher.update(msg);
+        let k = Scalar::from_hash(hasher);
+
+        let expected_r = EdwardsPoint::vartime_double_scalar_mul_basepoint(&k, &(-a_point), &s);
+        expected_r.ct_eq(&r_point)
     }
+}
+
+/// RFC 8032 section 5.1.3 strict point decoding.
+///
+/// `CompressedEdwardsY::decompress` alone reduces `y` modulo `p` and ignores
+/// the sign bit when `x = 0`, so it accepts the non-canonical encodings that
+/// ZIP-215 permits. Checking that `compress` reproduces the exact input bytes
+/// rejects both `y >= p` and non-canonical `x = 0` with the sign bit set.
+fn decode_canonical_point(encoded: [u8; 32]) -> Option<EdwardsPoint> {
+    let point = CompressedEdwardsY(encoded).decompress()?;
+    (point.compress().to_bytes() == encoded).then_some(point)
 }
 
 fn check_len(buf: &[u8], want: usize) -> Result<()> {
@@ -216,21 +255,20 @@ fn raw_sign(sk: &[u8], msg: &[u8], sig_out: &mut [u8]) -> Result<()> {
 /// section 3.1), meaning a prover holding a chosen, malformed key could show
 /// two different outputs on one input -- and this crate's whole reason to have
 /// a VRF is that exactly one output exists per key and input. Signature
-/// verification rejects small-order public keys for the same reason.
+/// verification rejects small-order keys and commitments for the same reason.
 ///
-/// Point decoding is likewise strict, unlike [`ClassicalScheme::verify`]:
+/// Point decoding is likewise strict, matching [`ClassicalScheme::verify`]:
 /// `string_to_point` requires the encoding to round-trip through
 /// `point_to_string`, which is RFC 8032 section 5.1.3's rule that `y < p`, and
 /// rejects the non-canonical encodings ZIP-215 accepts. A VRF that two honest
 /// verifiers can read differently is a chain split, and here nothing forces
 /// the looser rule.
 #[cfg(feature = "vrf")]
-mod vrf_impl {
-    use super::{check_len, Ed25519, Error, Result};
-    use crate::component::ClassicalScheme;
+pub(crate) mod vrf_impl {
+    use super::{check_len, decode_canonical_point, Ed25519, Error, Result};
+    use crate::component::{ClassicalScheme, ClassicalVrf, PRE_OUTPUT_LEN};
     use crate::secret_sha512::SecretSha512;
-    use crate::vrf::{ClassicalVrf, PRE_OUTPUT_LEN};
-    use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
+    use curve25519_dalek::edwards::EdwardsPoint;
     use curve25519_dalek::scalar::Scalar;
     use curve25519_dalek::traits::IsIdentity;
     use hkdf::Hkdf;
@@ -258,7 +296,7 @@ mod vrf_impl {
     /// HKDF salt for [`make_bytes`]. RFC 9381 stops at `beta_string`, a fixed
     /// 64 octets with no notion of an output context, so the expansion below
     /// is this crate's and is separated from every other use of HKDF here.
-    const MAKE_BYTES_SALT: &[u8] = b"pqhybridsign/ecvrf-ed25519/make-bytes/v1\0";
+    pub(crate) const MAKE_BYTES_SALT: &[u8] = b"pqhybridsign/ecvrf-ed25519/make-bytes/v1\0";
 
     /// RFC 9381 `string_to_point`, which for this suite is RFC 8032
     /// section 5.1.3.
@@ -272,8 +310,7 @@ mod vrf_impl {
     /// alternative is two honest verifiers disagreeing on one wire value.
     fn string_to_point(bytes: &[u8]) -> Option<EdwardsPoint> {
         let encoded: [u8; 32] = bytes.try_into().ok()?;
-        let point = CompressedEdwardsY(encoded).decompress()?;
-        (point.compress().to_bytes() == encoded).then_some(point)
+        decode_canonical_point(encoded)
     }
 
     /// RFC 9381 section 5.4.1.1, `ECVRF_encode_to_curve_try_and_increment`,
@@ -615,8 +652,7 @@ mod vrf_impl {
             challenge_scalar, encode_to_curve, proof_to_hash, prove, string_to_point, verify_proof,
             Ed25519,
         };
-        use crate::component::ClassicalScheme;
-        use crate::vrf::{ClassicalVrf, PRE_OUTPUT_LEN};
+        use crate::component::{ClassicalScheme, ClassicalVrf, PRE_OUTPUT_LEN};
         use std::vec::Vec;
 
         const LABEL: &[u8] = b"hybrid-ed25519-mldsa44-v1\0";

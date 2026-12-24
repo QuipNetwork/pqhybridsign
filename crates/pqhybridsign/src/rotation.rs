@@ -39,7 +39,7 @@ use crate::{
 #[cfg(feature = "alloc")]
 use crate::budget::{sign_rotation_after_charge, StatelessBudgetStore};
 #[cfg(feature = "alloc")]
-use crate::composite::clear_on_error;
+use crate::error::clear_on_error;
 #[cfg(feature = "alloc")]
 use crate::{
     component::{ClassicalScheme, PqStatefulScheme},
@@ -49,127 +49,7 @@ use crate::{
 /// Width of one commitment or public-key field inside [`RotationPayload`].
 const FIELD_LEN: usize = 32;
 
-/// Total encoded width of [`RotationPayload`]: the 1-byte kind plus three
-/// 32-byte fields.
-pub const ROTATION_PAYLOAD_LEN: usize = 1 + 3 * FIELD_LEN;
-
-/// What a rotation authorizes: a stateful-only graft (fresh stateful tree
-/// onto the unchanged classical/stateless-verify half) or a full swap
-/// (stateless material and, possibly, the classical key both change).
-///
-/// **Not** `encoding_path::PathSelector`, despite sharing numeric values.
-/// Specification section 19.2 requires the two stay separate types with
-/// separate decoders, so a `PathSelector` byte from a signature encoding can
-/// never be misread as a rotation vote.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum RotationKind {
-    /// Fresh stateful tree grafted onto the unchanged stateless-verify half.
-    StatefulGraft = 0x01,
-    /// Full bundle swap: stateless material (and possibly the classical key)
-    /// both change.
-    FullSwap = 0x02,
-}
-
-impl RotationKind {
-    /// The wire value for this kind.
-    pub const fn to_u8(self) -> u8 {
-        self as u8
-    }
-}
-
-impl TryFrom<u8> for RotationKind {
-    type Error = Error;
-
-    /// Any byte other than `0x01` or `0x02` is rejected. There is no
-    /// fallback interpretation: an unrecognized kind must fail decoding
-    /// rather than default to either variant.
-    fn try_from(value: u8) -> Result<Self> {
-        match value {
-            0x01 => Ok(Self::StatefulGraft),
-            0x02 => Ok(Self::FullSwap),
-            kind => Err(Error::BadRotationKind { kind }),
-        }
-    }
-}
-
-/// The fixed-length rotation authorization payload, specification section
-/// 19.2.
-///
-/// Both component signatures over `M'_rotation` commit to every field here,
-/// including `next_classical_pk`: binding the next classical key into the
-/// stateless signature's domain separator (not just the classical
-/// co-signature) is what stops a holder of a compromised current classical
-/// key from splicing their own key in alongside an honest recovery. See
-/// section 19.2 for the attack this closes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RotationPayload {
-    /// What this rotation authorizes: a stateful-only graft or a full swap.
-    pub kind: RotationKind,
-    /// The commitment the currently installed public key carries. Ties this
-    /// authorization to a specific current key, so it cannot be replayed
-    /// against a key that has since rotated.
-    pub current_commitment: [u8; FIELD_LEN],
-    /// The commitment the key rotates to on success.
-    pub next_commitment: [u8; FIELD_LEN],
-    /// The classical public key the key rotates to on success.
-    pub next_classical_pk: [u8; FIELD_LEN],
-}
-
-impl RotationPayload {
-    /// Write the encoded payload into `out`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::OutputBufferTooSmall`] if `out` is shorter than
-    /// [`ROTATION_PAYLOAD_LEN`].
-    pub fn encode(&self, out: &mut [u8]) -> Result<usize> {
-        if out.len() < ROTATION_PAYLOAD_LEN {
-            return Err(Error::OutputBufferTooSmall {
-                needed: ROTATION_PAYLOAD_LEN,
-                actual: out.len(),
-            });
-        }
-        out[0] = self.kind.to_u8();
-        out[1..1 + FIELD_LEN].copy_from_slice(&self.current_commitment);
-        out[1 + FIELD_LEN..1 + 2 * FIELD_LEN].copy_from_slice(&self.next_commitment);
-        out[1 + 2 * FIELD_LEN..ROTATION_PAYLOAD_LEN].copy_from_slice(&self.next_classical_pk);
-        Ok(ROTATION_PAYLOAD_LEN)
-    }
-
-    /// Decode a payload, rejecting any length but [`ROTATION_PAYLOAD_LEN`]
-    /// and any byte value but `0x01`/`0x02` for the kind.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::BadLength`] if `bytes.len() != ROTATION_PAYLOAD_LEN`.
-    /// [`Error::BadRotationKind`] if the first byte is not `0x01` or `0x02`.
-    pub fn decode(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() != ROTATION_PAYLOAD_LEN {
-            return Err(Error::BadLength {
-                expected: ROTATION_PAYLOAD_LEN,
-                actual: bytes.len(),
-            });
-        }
-        let kind = RotationKind::try_from(bytes[0])?;
-        // Exact-width slices, checked above; the `try_into` cannot fail.
-        let current_commitment: [u8; FIELD_LEN] = bytes[1..1 + FIELD_LEN]
-            .try_into()
-            .map_err(|_| Error::ComponentFailure)?;
-        let next_commitment: [u8; FIELD_LEN] = bytes[1 + FIELD_LEN..1 + 2 * FIELD_LEN]
-            .try_into()
-            .map_err(|_| Error::ComponentFailure)?;
-        let next_classical_pk: [u8; FIELD_LEN] = bytes[1 + 2 * FIELD_LEN..ROTATION_PAYLOAD_LEN]
-            .try_into()
-            .map_err(|_| Error::ComponentFailure)?;
-        Ok(Self {
-            kind,
-            current_commitment,
-            next_commitment,
-            next_classical_pk,
-        })
-    }
-}
+pub use crate::rotation_types::{RotationKind, RotationPayload, ROTATION_PAYLOAD_LEN};
 
 /// Length of `M'_rotation` for a payload under this suite and `ctx`.
 ///
@@ -298,7 +178,8 @@ pub fn sign_rotation_classical_half<S: StatefulSuite>(
     sig_out: &mut [u8],
 ) -> Result<usize> {
     let public = sk.validated_public_key()?;
-    let m_prime_rotation = m_prime_rotation::<S>(public.as_ref(), payload, ctx)?;
+    let m_prime_rotation =
+        zeroize::Zeroizing::new(m_prime_rotation::<S>(public.as_ref(), payload, ctx)?);
     write_classical_half::<S>(sk, ctx, &m_prime_rotation, sig_out)
 }
 
@@ -424,12 +305,16 @@ where
             &payload.current_commitment,
             public.pq_verify_key(),
         )?;
-        // The verifier refuses a successor key that fails admission, so an
+        // The verifier refuses a successor key that fails admission or carries
+        // an all-zero commitment (`BundleError::ZeroCommitment`), so an
         // authorization that names one could never be installed.
-        if !<S::Classical as ClassicalScheme>::public_key_is_valid(&payload.next_classical_pk) {
+        if !<S::Classical as ClassicalScheme>::public_key_is_valid(&payload.next_classical_pk)
+            || payload.next_commitment == [0u8; FIELD_LEN]
+        {
             return Err(Error::ComponentFailure);
         }
-        let m_prime_rotation = m_prime_rotation::<S>(public.as_ref(), payload, ctx)?;
+        let m_prime_rotation =
+            zeroize::Zeroizing::new(m_prime_rotation::<S>(public.as_ref(), payload, ctx)?);
 
         // Everything that can fail without costing a unit of budget has now
         // run. `sign_rotation_after_charge` will not call the closure below
@@ -539,7 +424,8 @@ where
         return None;
     }
 
-    let m_prime_rotation = m_prime_rotation::<S>(current_pk.as_ref(), payload, ctx).ok()?;
+    let m_prime_rotation =
+        zeroize::Zeroizing::new(m_prime_rotation::<S>(current_pk.as_ref(), payload, ctx).ok()?);
     let (classical_sig, stateless_sig) = sig.split_at(encoding_path::CLASSICAL_SIG_LEN);
 
     // `S::ROTATE_LABEL`, matching `write_classical_half`: the classical
@@ -559,11 +445,14 @@ where
     );
 
     // A valid authorization must not install a key that loses the classical
-    // factor. Keep both signature checks unconditional, including on refusal.
+    // factor or targets an all-zero commitment (which `verify_bundle` rejects).
+    // Keep both signature checks unconditional, including on refusal.
     let next_key_ok = subtle::Choice::from(u8::from(
         <S::Classical as ClassicalScheme>::public_key_is_valid(&payload.next_classical_pk),
     ));
-    if bool::from(classical_ok & stateless_ok & next_key_ok) {
+    let next_commitment_ok =
+        !subtle::ConstantTimeEq::ct_eq(payload.next_commitment.as_slice(), &[0u8; FIELD_LEN][..]);
+    if bool::from(classical_ok & stateless_ok & next_key_ok & next_commitment_ok) {
         Some(NextStoredPublicKey {
             next_classical_pk: payload.next_classical_pk,
             next_commitment: payload.next_commitment,
@@ -1691,6 +1580,31 @@ mod tests {
                 )));
                 assert!(verify_rotation::<EdFakeH>(&pk, ctx, &p, &sig).is_none());
             }
+        }
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn valid_authorization_cannot_install_an_all_zero_next_commitment() {
+        let (sk, pk) = stateful_composite::keygen::<EdFakeH>(&[43; 32], 1).unwrap();
+        let ctx = b"zero commitment rotation";
+        let mut sig = alloc::vec![0; rotation_signature_len::<EdFakeH>()];
+        for kind in [RotationKind::FullSwap, RotationKind::StatefulGraft] {
+            let mut p = RotationPayload {
+                kind,
+                current_commitment: fake_commitment(pk.pq_verify_key()),
+                next_commitment: [2; 32],
+                next_classical_pk: pk.classical().try_into().unwrap(),
+            };
+            sign_rotation::<EdFakeH>(&sk, &mut MemoryStore::default(), ctx, &p, &mut sig).unwrap();
+            assert!(verify_rotation::<EdFakeH>(&pk, ctx, &p, &sig).is_some());
+
+            p.next_commitment = [0u8; 32];
+            refused_by_the_signer_then_signed_directly::<EdFakeH>(&sk, &pk, ctx, &p, &mut sig);
+            assert!(
+                verify_rotation::<EdFakeH>(&pk, ctx, &p, &sig).is_none(),
+                "zero next_commitment must be rejected even with valid signatures"
+            );
         }
     }
 }

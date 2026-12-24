@@ -6,38 +6,23 @@
 //! the two components' key material from ever overlapping.
 
 use crate::error::{Error, Result};
-use hkdf::Hkdf;
-use sha2::Sha256;
-use zeroize::{Zeroize, Zeroizing};
+use crate::secret_sha512::SecretHkdfSha256;
+use zeroize::Zeroizing;
 
 /// HKDF salt from specification section 9.
-const SALT: &[u8] = b"hybrid-sig";
+pub(crate) const SALT: &[u8] = b"hybrid-sig";
 /// Info prefix for the classical component.
-const CLASSICAL_INFO_PREFIX: &[u8] = b"classical/";
+pub(crate) const CLASSICAL_INFO_PREFIX: &[u8] = b"classical/";
 /// Info prefix for the post-quantum component.
-const PQ_INFO_PREFIX: &[u8] = b"pq/";
+pub(crate) const PQ_INFO_PREFIX: &[u8] = b"pq/";
 
 /// HKDF-SHA256 keyed by `root` under [`SALT`].
 ///
-/// `Hkdf::new` is `extract(..).1`: it materializes the pseudorandom key and
-/// drops the copy without wiping it. Extracting explicitly puts that copy in
-/// a local this function can wipe. The PRK is worth more than any one output,
-/// because it is not label-bound -- whoever holds it can re-expand every
-/// derivation below for every suite.
-///
-/// Residual, recorded rather than glossed over: the returned `Hkdf` holds the
-/// same key as an `hmac` 0.12 `HmacCore`, whose primed ipad and opad states
-/// expand exactly what the PRK expands. `hmac` implements neither `Drop` nor
-/// `Zeroize` on that type and exposes no field to reach, so nothing here or
-/// in a caller can wipe it. Wiping the PRK removes one of the two copies, not
-/// both.
-fn keyed(root: &[u8; 32]) -> Hkdf<Sha256> {
-    let (mut prk, hk) = Hkdf::<Sha256>::extract(Some(SALT), root);
-    // A manual wipe, because the PRK is a `GenericArray`, which has no
-    // `Zeroize` impl here and so cannot sit in `Zeroizing`. Nothing between
-    // the extract and this line can return or panic.
-    prk.as_mut_slice().zeroize();
-    hk
+/// Uses [`SecretHkdfSha256`] so both the extracted pseudorandom key and the
+/// keyed HMAC-SHA256 ipad/opad chaining states are zeroized on drop, leaving
+/// no unzeroized PRK residual in memory.
+fn keyed(root: &[u8; 32]) -> SecretHkdfSha256 {
+    SecretHkdfSha256::extract(Some(SALT), root)
 }
 
 /// Expand a root seed into the two component seeds.
@@ -65,7 +50,7 @@ pub fn derive_component_seeds(
 
 /// Info prefix for hard-junction derivation. Distinct from `classical/` and
 /// `pq/` above so a junction child can never collide with a component seed.
-const JUNCTION_INFO_PREFIX: &[u8] = b"junction/hard/";
+pub(crate) const JUNCTION_INFO_PREFIX: &[u8] = b"junction/hard/";
 /// Both fields have fixed widths: the prefix followed by a 32-byte chain code.
 const JUNCTION_INFO_LEN: usize = JUNCTION_INFO_PREFIX.len() + 32;
 
@@ -74,7 +59,7 @@ const JUNCTION_INFO_LEN: usize = JUNCTION_INFO_PREFIX.len() + 32;
 /// `junction/hard/` above in its very first byte, so no label of any length
 /// can make this info string equal one of theirs: the label follows the
 /// prefix, and the strings already differ at byte zero.
-const VRF_STATELESS_INFO_PREFIX: &[u8] = b"vrf-stateless/";
+pub(crate) const VRF_STATELESS_INFO_PREFIX: &[u8] = b"vrf-stateless/";
 
 /// Derives a root seed dedicated to one stateful suite's hybrid VRF
 /// stateless binding, specification section 20.3.
@@ -176,12 +161,12 @@ pub fn derive_hard_junction(
 ) -> Result<Zeroizing<[u8; 32]>> {
     let hk = keyed(parent_root);
 
-    let mut info = [0u8; JUNCTION_INFO_LEN];
+    let mut info = Zeroizing::new([0u8; JUNCTION_INFO_LEN]);
     info[..JUNCTION_INFO_PREFIX.len()].copy_from_slice(JUNCTION_INFO_PREFIX);
     info[JUNCTION_INFO_PREFIX.len()..].copy_from_slice(chain_code);
 
     let mut child = Zeroizing::new([0u8; 32]);
-    hk.expand(&info, &mut child[..])
+    hk.expand(&*info, &mut child[..])
         .map_err(|_| Error::ComponentFailure)?;
     Ok(child)
 }

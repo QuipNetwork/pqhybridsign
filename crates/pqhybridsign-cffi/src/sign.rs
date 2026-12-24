@@ -7,15 +7,20 @@ use std::os::raw::c_int;
 use rand_core::OsRng;
 
 use crate::error::{PQHS_ERR_NULL_POINTER, PQHS_OK};
-use crate::ffi::{borrow_slice, borrow_slice_mut, guard, guard_output, write_out};
+use crate::ffi::{
+    borrow_slice, borrow_slice_mut, check_no_aliasing, guard, guard_output, init_verify_out,
+    write_out,
+};
 use crate::suite::suite_from_code;
 
 /// Hedged (randomized) signing for `suite`. Writes the signature into
 /// `sig_out` and the number of bytes written into `*sig_written`.
 ///
-/// After any nonzero return, all of `sig_out` holds zeros, including bytes
-/// past the signature length. A `sig_out` pointer that is itself rejected cannot
-/// be cleared.
+/// After any nonzero return once pointer and aliasing validation succeeds, all
+/// of `sig_out` holds zeros, including bytes past the signature length. A
+/// pre-aliasing rejection (unknown suite, null out-parameter, null input
+/// buffer, invalid length, or aliased buffers) leaves `sig_out` untouched so
+/// an aliased input cannot be overwritten.
 ///
 /// # Errors
 ///
@@ -31,6 +36,8 @@ use crate::suite::suite_from_code;
 /// failure. That failure is transient and spends nothing, so the same call
 /// is safe to retry. `PQHS_ERR_NULL_POINTER` if a pointer paired with a
 /// nonzero length is null, or if `sig_written` is null.
+/// `PQHS_ERR_ALIASED_BUFFERS` if `sig_out` or `sig_written` overlaps any
+/// input or the other output.
 ///
 /// # Safety
 ///
@@ -53,7 +60,7 @@ pub unsafe extern "C" fn pqhs_sign(
     sig_out_len: usize,
     sig_written: *mut usize,
 ) -> c_int {
-    let call = move || {
+    let call = move |arm: crate::ffi::OutputArm<'_>| {
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -66,6 +73,16 @@ pub unsafe extern "C" fn pqhs_sign(
         if sig_written.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
+        if let Err(e) = check_no_aliasing(
+            &[(sk, sk_len), (msg, msg_len), (ctx, ctx_len)],
+            &[
+                (sig_out, sig_out_len),
+                (sig_written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
+        }
+        arm.arm();
         let sk = match unsafe { borrow_slice(sk, sk_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -102,9 +119,11 @@ pub unsafe extern "C" fn pqhs_sign(
 /// `pqhybridsign::composite::sign_deterministic`'s documentation for
 /// which do.
 ///
-/// After any nonzero return, all of `sig_out` holds zeros, including bytes
-/// past the signature length. A `sig_out` pointer that is itself rejected cannot
-/// be cleared.
+/// After any nonzero return once pointer and aliasing validation succeeds, all
+/// of `sig_out` holds zeros, including bytes past the signature length. A
+/// pre-aliasing rejection (unknown suite, null out-parameter, null input
+/// buffer, invalid length, or aliased buffers) leaves `sig_out` untouched so
+/// an aliased input cannot be overwritten.
 ///
 /// # Errors
 ///
@@ -129,7 +148,7 @@ pub unsafe extern "C" fn pqhs_sign_deterministic(
     sig_out_len: usize,
     sig_written: *mut usize,
 ) -> c_int {
-    let call = move || {
+    let call = move |arm: crate::ffi::OutputArm<'_>| {
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -139,6 +158,21 @@ pub unsafe extern "C" fn pqhs_sign_deterministic(
         if sig_written.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
+        if let Err(e) = check_no_aliasing(
+            &[
+                (sk, sk_len),
+                (msg, msg_len),
+                (ctx, ctx_len),
+                (nonce, nonce_len),
+            ],
+            &[
+                (sig_out, sig_out_len),
+                (sig_written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
+        }
+        arm.arm();
         let sk = match unsafe { borrow_slice(sk, sk_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -181,19 +215,21 @@ pub unsafe extern "C" fn pqhs_sign_deterministic(
 /// function in this workspace uses, so a caller cannot learn which
 /// component or encoding rejected from a timing or error-code side channel.
 ///
-/// `*valid_out` is set to `false` before anything else happens, so it is
-/// `false` on every path that returns a code other than `PQHS_OK` as well
-/// (an unknown suite, a null buffer). Ignoring the return code is the most
-/// common mistake a C caller makes, and the only safe reading of
-/// `*valid_out` after a call that did not verify anything is `false`. The
-/// one case that cannot fail closed is a null `valid_out` itself, which is
-/// rejected before any other check.
+/// `*valid_out` is set to `false` ahead of verification unless `valid_out` is
+/// null or overlaps an input buffer, so it is `false` on every non-aliased
+/// path that returns a code other than `PQHS_OK` as well (an unknown suite, a
+/// null buffer). Ignoring the return code is the most common mistake a C
+/// caller makes, and the only safe reading of `*valid_out` after a call that
+/// did not verify anything is `false`. A null `valid_out` is rejected before
+/// any other check, and an aliased `valid_out` is rejected with
+/// `PQHS_ERR_ALIASED_BUFFERS` without mutating the aliased input byte.
 ///
 /// # Errors
 ///
 /// `PQHS_ERR_INVALID_SUITE` if `suite` is not `1..=6`.
 /// `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
 /// null, or if `valid_out` is null.
+/// `PQHS_ERR_ALIASED_BUFFERS` if `valid_out` overlaps any input buffer.
 ///
 /// # Safety
 ///
@@ -218,21 +254,21 @@ pub unsafe extern "C" fn pqhs_verify(
 ) -> c_int {
     guard(move || {
         // `valid_out` is checked and set to `false` ahead of every other
-        // check, including the suite code. A caller that ignores the return
-        // code -- the common C mistake -- then reads `false` from a call
-        // that verified nothing, instead of whatever it happened to
-        // initialise the flag to. Failing open on a cryptographic boolean
-        // is not a defensible default, however well documented.
-        if valid_out.is_null() {
-            return PQHS_ERR_NULL_POINTER;
-        }
-        if let Err(e) = unsafe { write_out(valid_out, false) } {
+        // check unless it aliases an input buffer. A caller that ignores the
+        // return code -- the common C mistake -- then reads `false` from a
+        // call that verified nothing, while an aliased `valid_out` cannot
+        // silently mutate caller input memory.
+        let inputs = [(pk, pk_len), (msg, msg_len), (ctx, ctx_len), (sig, sig_len)];
+        if let Err(e) = unsafe { init_verify_out(&inputs, valid_out) } {
             return e;
         }
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
         };
+        if let Err(e) = check_no_aliasing(&inputs, &[(valid_out.cast::<u8>(), size_of::<bool>())]) {
+            return e;
+        }
         let pk = match unsafe { borrow_slice(pk, pk_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -409,8 +445,9 @@ mod tests {
             sig_out_len: usize,
             null_written: bool,
             expected: c_int,
+            clears_sig_out: bool,
         }
-        let good = |name, expected| Row {
+        let good = |name, expected, clears_sig_out| Row {
             name,
             code: 3,
             sk_len: sk.len(),
@@ -419,38 +456,44 @@ mod tests {
             sig_out_len: sig_len + 32,
             null_written: false,
             expected,
+            clears_sig_out,
         };
         let rows = [
             Row {
                 code: 99,
-                ..good("unknown suite", crate::error::PQHS_ERR_INVALID_SUITE)
+                ..good("unknown suite", crate::error::PQHS_ERR_INVALID_SUITE, false)
             },
             Row {
                 code: 5,
-                ..good("stateful suite", PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE)
+                ..good("stateful suite", PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE, true)
             },
             Row {
                 sk_len: sk.len() - 1,
-                ..good("short secret key", crate::error::PQHS_ERR_BAD_LENGTH)
+                ..good("short secret key", crate::error::PQHS_ERR_BAD_LENGTH, true)
             },
             Row {
                 ctx_len: 256,
-                ..good("long context", crate::error::PQHS_ERR_CONTEXT_TOO_LONG)
+                ..good(
+                    "long context",
+                    crate::error::PQHS_ERR_CONTEXT_TOO_LONG,
+                    true,
+                )
             },
             Row {
                 sig_out_len: sig_len - 1,
                 ..good(
                     "short buffer",
                     crate::error::PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL,
+                    true,
                 )
             },
             Row {
                 null_written: true,
-                ..good("null sig_written", PQHS_ERR_NULL_POINTER)
+                ..good("null sig_written", PQHS_ERR_NULL_POINTER, false)
             },
             Row {
                 msg: std::ptr::null(),
-                ..good("null message", PQHS_ERR_NULL_POINTER)
+                ..good("null message", PQHS_ERR_NULL_POINTER, false)
             },
         ];
         for row in rows {
@@ -496,8 +539,9 @@ mod tests {
                     }
                 };
                 assert_eq!(rc, row.expected, "{}", row.name);
+                let expected_byte = if row.clears_sig_out { 0 } else { 0xa5 };
                 assert!(
-                    sig[..row.sig_out_len].iter().all(|&b| b == 0),
+                    sig[..row.sig_out_len].iter().all(|&b| b == expected_byte),
                     "{} (deterministic: {deterministic})",
                     row.name
                 );
@@ -608,10 +652,9 @@ mod tests {
                 PQHS_ERR_NULL_POINTER
             );
             assert!(
-                sig.iter().all(|&b| b == 0),
-                "sig_out holds zeros after a call that is refused"
+                sig.iter().all(|&b| b == 0xa5),
+                "pre-aliasing rejection leaves sig_out untouched"
             );
-            sig.fill(0xa5);
             assert_eq!(
                 pqhs_sign_deterministic(
                     1,
@@ -631,8 +674,8 @@ mod tests {
             );
         }
         assert!(
-            sig.iter().all(|&b| b == 0),
-            "sig_out holds zeros after a call that is refused"
+            sig.iter().all(|&b| b == 0xa5),
+            "pre-aliasing rejection leaves sig_out untouched"
         );
     }
 
@@ -876,5 +919,135 @@ mod tests {
             )
         };
         assert_eq!(rc, PQHS_ERR_NULL_POINTER);
+    }
+
+    #[test]
+    fn sign_rejects_aliased_sig_out_and_sk() {
+        let mut sk = vec![0u8; pqhybridsign_abi::secret_key_len(pqhybridsign_abi::Suite::EdMl44)];
+        let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(pqhybridsign_abi::Suite::EdMl44)];
+        let seed = [11u8; 32];
+        unsafe {
+            assert_eq!(
+                pqhs_keygen_from_seed(
+                    1,
+                    seed.as_ptr(),
+                    seed.len(),
+                    sk.as_mut_ptr(),
+                    sk.len(),
+                    pk.as_mut_ptr(),
+                    pk.len()
+                ),
+                PQHS_OK
+            );
+            let snapshot = sk.clone();
+            let mut written = 0usize;
+            let rc = pqhs_sign(
+                1,
+                sk.as_ptr(),
+                sk.len(),
+                b"m".as_ptr(),
+                1,
+                std::ptr::null(),
+                0,
+                sk.as_mut_ptr(),
+                sk.len(),
+                &mut written,
+            );
+            assert_eq!(rc, crate::error::PQHS_ERR_ALIASED_BUFFERS);
+            assert_eq!(sk, snapshot, "aliased pqhs_sign must not overwrite sk");
+
+            // Pre-overlap errors (invalid suite, null sig_written) must also
+            // leave an aliased `sk` untouched rather than zeroing `sig_out`.
+            let rc = pqhs_sign(
+                99,
+                sk.as_ptr(),
+                sk.len(),
+                b"m".as_ptr(),
+                1,
+                std::ptr::null(),
+                0,
+                sk.as_mut_ptr(),
+                sk.len(),
+                &mut written,
+            );
+            assert_eq!(rc, crate::error::PQHS_ERR_INVALID_SUITE);
+            assert_eq!(
+                sk, snapshot,
+                "invalid suite with aliased sig_out == sk must not overwrite sk"
+            );
+
+            let rc = pqhs_sign(
+                1,
+                sk.as_ptr(),
+                sk.len(),
+                b"m".as_ptr(),
+                1,
+                std::ptr::null(),
+                0,
+                sk.as_mut_ptr(),
+                sk.len(),
+                std::ptr::null_mut(),
+            );
+            assert_eq!(rc, PQHS_ERR_NULL_POINTER);
+            assert_eq!(
+                sk, snapshot,
+                "null sig_written with aliased sig_out == sk must not overwrite sk"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_rejects_aliased_valid_out_without_mutating_inputs() {
+        let mut pk = [0x42u8; 32];
+        let mut msg = [0x55u8; 8];
+        let mut sig = [0x77u8; 16];
+        // SAFETY: all pointers refer to live local arrays; aliasing is caught
+        // before any write through `valid_out`.
+        unsafe {
+            let rc = pqhs_verify(
+                1,
+                pk.as_ptr(),
+                pk.len(),
+                msg.as_ptr(),
+                msg.len(),
+                std::ptr::null(),
+                0,
+                sig.as_ptr(),
+                sig.len(),
+                pk.as_mut_ptr().cast::<bool>(),
+            );
+            assert_eq!(rc, crate::error::PQHS_ERR_ALIASED_BUFFERS);
+            assert_eq!(pk[0], 0x42, "aliased pk byte must not be overwritten");
+
+            let rc = pqhs_verify(
+                1,
+                pk.as_ptr(),
+                pk.len(),
+                msg.as_ptr(),
+                msg.len(),
+                std::ptr::null(),
+                0,
+                sig.as_ptr(),
+                sig.len(),
+                msg.as_mut_ptr().cast::<bool>(),
+            );
+            assert_eq!(rc, crate::error::PQHS_ERR_ALIASED_BUFFERS);
+            assert_eq!(msg[0], 0x55, "aliased msg byte must not be overwritten");
+
+            let rc = pqhs_verify(
+                1,
+                pk.as_ptr(),
+                pk.len(),
+                msg.as_ptr(),
+                msg.len(),
+                std::ptr::null(),
+                0,
+                sig.as_ptr(),
+                sig.len(),
+                sig.as_mut_ptr().cast::<bool>(),
+            );
+            assert_eq!(rc, crate::error::PQHS_ERR_ALIASED_BUFFERS);
+            assert_eq!(sig[0], 0x77, "aliased sig byte must not be overwritten");
+        }
     }
 }

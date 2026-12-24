@@ -519,11 +519,14 @@ Stated plainly, because a release should not imply more than it delivers.
 - **The Falcon-512 length field is wider than it needs to be.** `fn-dsa` 0.4.0
   emits a fixed 666-byte signature, so the one-byte delta always carries the
   same value. The field stays because the format specifies it.
-- **The WebAssembly binding signs under the lattice suites only.** JavaScript
-  can structured-clone an object holding a stateful secret key, which forks
-  the leaf counter. SHRINCS verification is available through
-  `verifyWithStoredPublicKey`. To sign under a SHRINCS suite, use the C ABI or
-  the Python binding.
+- **WebAssembly SHRINCS signing requires synchronous durable callbacks.**
+  `@quip.network/pqhybridsign` supports `ED-SH` and `SR-SH` signing through
+  `keygenStatefulFromSeed`, `openStatefulKey`, `signStateful`, and
+  `signStateless`. Callers must supply synchronous durable `LeafJournal` and
+  `StatelessBudgetStore` callbacks so JavaScript cannot fork the leaf counter.
+  Path-separated verification uses `verifyStateful`, `verifyStateless`,
+  `verifyWithStoredPublicKeyStateful`, and
+  `verifyWithStoredPublicKeyStateless`.
 - **The Python binding accepts `bytes` and `bytearray`, not arbitrary buffer
   objects.** The `abi3-py39` stable ABI cannot reach the buffer-protocol C API
   below CPython 3.11.

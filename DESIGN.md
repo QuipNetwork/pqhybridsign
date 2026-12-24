@@ -150,18 +150,29 @@ hides the no-allocator half of the same module from the no-allocator run.
 The `stateful` suites need `std`, because the reference signer needs `std`
 today.
 
-### Ed25519 public-key admission
+### Ed25519 public-key admission and strict RFC 8032 verification
 
-The ed25519 component rejects a public key that decodes to a point of small
-order, which includes the identity and every non-canonical encoding of such a
-point. Key import, rotation targets, and signature verification all apply this
-check through `ClassicalScheme::public_key_is_valid`. The reason is that a
-small-order key lets anyone construct a valid classical signature without a
-secret key, and that removes the classical half of the hybrid scheme. For
-every other key, verification follows ZIP-215 through `ed25519-zebra`. A
-second verifier of these suites must reject small-order keys. In a consensus
-deployment it must also use the ZIP-215 rules, because a strict RFC 8032
-verifier disagrees on non-canonical encodings and mixed-order keys.
+The ed25519 component signs per RFC 8032 (through `ed25519-zebra`) and admits
+and verifies per strict RFC 8032 (directly on `curve25519-dalek` and `sha2`):
+
+- `s` must be canonical (`s < L`).
+- `A` and `R` must decode as canonical encodings per RFC 8032 section 5.1.3
+  (`y < p` and no sign bit set when `x = 0`, verified by round-tripping through
+  `compress`).
+- Neither `A` nor `R` may be a small-order point (`!point.is_small_order()`),
+  matching `ed25519-dalek::verify_strict`.
+- The cofactorless verification equation `[s]B = R + [k]A` must hold.
+
+Key import, rotation targets, and signature verification all enforce the same
+canonical, non-small-order public-key rule through
+`ClassicalScheme::public_key_is_valid`. This closes both small-order
+classical-key neutralization (where `[8]A = O` lets a fixed `(R, s)` verify for
+every message under cofactored ZIP-215 verification) and consensus splits
+against strict RFC 8032 verifiers (`ed25519-dalek`'s `verify_strict`, Go's
+`crypto/ed25519`, and Solidity verifiers). It matches the strict decoding and
+small-order rejection the ed25519 ECVRF verifier already enforces. See the
+rustdoc on `pqhybridsign::classical::Ed25519` and
+`crates/pqhybridsign/tests/ed25519_strict.rs`.
 
 ### Sr25519 public-key admission
 

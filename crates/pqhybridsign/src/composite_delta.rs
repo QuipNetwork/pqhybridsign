@@ -27,14 +27,12 @@
 //! Signing takes the same [`SigningKey`] as [`crate::composite`], built here
 //! by [`signing_key`] or [`signing_key_from_secret`].
 
-use crate::composite::{
-    at_least, clear_on_error, decision, derived_signing_key, exact, with_m_prime, SigningKey,
-};
+use crate::composite::{at_least, decision, derived_signing_key, exact, with_m_prime, SigningKey};
 use crate::encoding_delta::{self, CLASSICAL_SIG_LEN, DELTA_LEN};
 use crate::{
     component::{ClassicalScheme, PqScheme},
     derive::derive_component_seeds,
-    error::{Error, Result},
+    error::{clear_on_error, Error, Result},
     message::public_key_commitment,
     suite::DeltaSuite,
 };

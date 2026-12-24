@@ -5,7 +5,7 @@
 use std::os::raw::c_int;
 
 use crate::error::PQHS_OK;
-use crate::ffi::{borrow_slice, borrow_slice_mut, guard};
+use crate::ffi::{borrow_slice, borrow_slice_mut, check_no_aliasing, guard};
 use crate::suite::suite_from_code;
 
 /// Derive a stateless (ED-ML-44 through SR-FN-512) keypair for `suite` from a 32-byte root
@@ -22,7 +22,8 @@ use crate::suite::suite_from_code;
 /// instead. `PQHS_ERR_BAD_LENGTH` if `seed` is not 32 bytes, or `sk_out`/
 /// `pk_out` are not exactly the suite's key lengths.
 /// `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
-/// null.
+/// null. `PQHS_ERR_ALIASED_BUFFERS` if `sk_out` or `pk_out` overlaps `seed`
+/// or the other output buffer.
 ///
 /// # Safety
 ///
@@ -46,6 +47,12 @@ pub unsafe extern "C" fn pqhs_keygen_from_seed(
             Ok(s) => s,
             Err(e) => return e,
         };
+        if let Err(e) = check_no_aliasing(
+            &[(seed, seed_len)],
+            &[(sk_out, sk_out_len), (pk_out, pk_out_len)],
+        ) {
+            return e;
+        }
         let seed = match unsafe { borrow_slice(seed, seed_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -95,6 +102,12 @@ pub unsafe extern "C" fn pqhs_keygen_from_component_seeds(
             Ok(s) => s,
             Err(e) => return e,
         };
+        if let Err(e) = check_no_aliasing(
+            &[(classical_seed, classical_seed_len), (pq_seed, pq_seed_len)],
+            &[(sk_out, sk_out_len), (pk_out, pk_out_len)],
+        ) {
+            return e;
+        }
         let classical = match unsafe { borrow_slice(classical_seed, classical_seed_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -137,7 +150,8 @@ pub unsafe extern "C" fn pqhs_keygen_from_component_seeds(
 /// not exactly the suite's key lengths. `PQHS_ERR_COMPONENT_FAILURE` if
 /// `max_stateful_signatures` is zero or exceeds the component's leaf
 /// capacity limit. `PQHS_ERR_NULL_POINTER` if a pointer paired with a
-/// nonzero length is null.
+/// nonzero length is null. `PQHS_ERR_ALIASED_BUFFERS` if `sk_out` or
+/// `pk_out` overlaps `seed` or the other output buffer.
 ///
 /// # Safety
 ///
@@ -162,6 +176,12 @@ pub unsafe extern "C" fn pqhs_keygen_stateful_from_seed(
             Ok(s) => s,
             Err(e) => return e,
         };
+        if let Err(e) = check_no_aliasing(
+            &[(seed, seed_len)],
+            &[(sk_out, sk_out_len), (pk_out, pk_out_len)],
+        ) {
+            return e;
+        }
         let seed = match unsafe { borrow_slice(seed, seed_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -190,7 +210,10 @@ pub unsafe extern "C" fn pqhs_keygen_stateful_from_seed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::{PQHS_ERR_BAD_LENGTH, PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE};
+    use crate::error::{
+        PQHS_ERR_ALIASED_BUFFERS, PQHS_ERR_BAD_LENGTH, PQHS_ERR_NULL_POINTER,
+        PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE,
+    };
 
     #[test]
     fn ed_ml44_keygen_round_trips() {
@@ -251,6 +274,43 @@ mod tests {
     }
 
     #[test]
+    fn keygen_rejects_aliased_buffers() {
+        let sk_len = pqhybridsign_abi::secret_key_len(pqhybridsign_abi::Suite::EdMl44);
+        let pk_len = pqhybridsign_abi::public_key_len(pqhybridsign_abi::Suite::EdMl44);
+        let mut sk = vec![7u8; sk_len];
+        let mut pk = vec![0u8; pk_len];
+        let rc = unsafe {
+            pqhs_keygen_from_seed(
+                1,
+                sk.as_ptr(),
+                32,
+                sk.as_mut_ptr(),
+                sk.len(),
+                pk.as_mut_ptr(),
+                pk.len(),
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_ALIASED_BUFFERS);
+    }
+
+    #[test]
+    fn keygen_reports_null_pointer_before_aliasing() {
+        let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(pqhybridsign_abi::Suite::EdMl44)];
+        let rc = unsafe {
+            pqhs_keygen_from_seed(
+                1,
+                std::ptr::null(),
+                32,
+                std::ptr::null_mut(),
+                64,
+                pk.as_mut_ptr(),
+                pk.len(),
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_NULL_POINTER);
+    }
+
+    #[test]
     fn ed_sh_stateful_keygen_round_trips() {
         let mut sk = vec![0u8; pqhybridsign_abi::secret_key_len(pqhybridsign_abi::Suite::EdSh)];
         let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(pqhybridsign_abi::Suite::EdSh)];
@@ -268,5 +328,30 @@ mod tests {
             )
         };
         assert_eq!(rc, PQHS_OK);
+    }
+
+    #[test]
+    fn stateful_keygen_with_wrong_pk_out_leaves_sk_out_untouched() {
+        let mut sk = vec![0xAAu8; pqhybridsign_abi::secret_key_len(pqhybridsign_abi::Suite::EdSh)];
+        let mut wrong_pk =
+            vec![0u8; pqhybridsign_abi::stored_public_key_len(pqhybridsign_abi::Suite::EdSh)];
+        let seed = [3u8; 32];
+        let rc = unsafe {
+            pqhs_keygen_stateful_from_seed(
+                5,
+                seed.as_ptr(),
+                seed.len(),
+                4,
+                sk.as_mut_ptr(),
+                sk.len(),
+                wrong_pk.as_mut_ptr(),
+                wrong_pk.len(),
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_BAD_LENGTH);
+        assert!(
+            sk.iter().all(|&b| b == 0xAA),
+            "bad pk_out length must not write secret key bytes into sk_out"
+        );
     }
 }

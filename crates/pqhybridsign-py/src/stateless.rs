@@ -37,7 +37,7 @@ pub(crate) fn keygen_from_seed(
     seed: &Bound<'_, PyAny>,
 ) -> PyResult<(Py<PyBytes>, Py<PyBytes>)> {
     let suite: pqhybridsign_abi::Suite = suite.into();
-    let seed = extract_bytes(py, seed)?;
+    let seed: Zeroizing<Vec<u8>> = extract_bytes(py, seed)?;
 
     let mut sk = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(suite)]);
     let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
@@ -66,8 +66,8 @@ pub(crate) fn keygen_from_component_seeds(
     pq_seed: &Bound<'_, PyAny>,
 ) -> PyResult<(Py<PyBytes>, Py<PyBytes>)> {
     let suite: pqhybridsign_abi::Suite = suite.into();
-    let classical = extract_bytes(py, classical_seed)?;
-    let pq = extract_bytes(py, pq_seed)?;
+    let classical: Zeroizing<Vec<u8>> = extract_bytes(py, classical_seed)?;
+    let pq: Zeroizing<Vec<u8>> = extract_bytes(py, pq_seed)?;
 
     let mut sk = Zeroizing::new(vec![0u8; pqhybridsign_abi::secret_key_len(suite)]);
     let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(suite)];
@@ -100,7 +100,7 @@ pub(crate) fn sign(
     ctx: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyBytes>> {
     let suite: pqhybridsign_abi::Suite = suite.into();
-    let sk = extract_bytes(py, sk)?;
+    let sk: Zeroizing<Vec<u8>> = extract_bytes(py, sk)?;
     let msg = extract_bytes(py, msg)?;
     let ctx = extract_bytes(py, ctx)?;
 
@@ -128,7 +128,7 @@ pub(crate) fn sign_deterministic(
     nonce: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyBytes>> {
     let suite: pqhybridsign_abi::Suite = suite.into();
-    let sk = extract_bytes(py, sk)?;
+    let sk: Zeroizing<Vec<u8>> = extract_bytes(py, sk)?;
     let msg = extract_bytes(py, msg)?;
     let ctx = extract_bytes(py, ctx)?;
     let nonce = extract_bytes(py, nonce)?;

@@ -29,7 +29,13 @@ pub struct Sr25519;
 /// (`hybrid-<classical>-<pq>-v1\0`), not `KeyIdentity::derive`'s domain,
 /// which omits it; harmless either way since a fixed-length domain is
 /// always followed by an explicit 8-byte length.
-const NONCE_SEED_DOMAIN: &[u8] = b"pqhybridsign/nonce-seed/sr25519/v1\0";
+pub(crate) const NONCE_SEED_DOMAIN: &[u8] = b"pqhybridsign/nonce-seed/sr25519/v1\0";
+
+/// Domain separator for wrapper-level hedged signing seed derivation.
+/// Mixes the secret key, caller randomness, signing label, and message via
+/// `SecretSha512` before seeding the ChaCha20 RNG handed to schnorrkel, so a
+/// stuck or rolled-back caller RNG never feeds raw predictable bytes directly.
+pub(crate) const HEDGED_SEED_DOMAIN: &[u8] = b"pqhybridsign/hedged-seed/sr25519/v1\0";
 
 impl ClassicalScheme for Sr25519 {
     // Merlin encodes the length of each transcript field as a `u32` and
@@ -78,9 +84,10 @@ impl ClassicalScheme for Sr25519 {
         check_transcript_len::<Self>(label.len().max(msg.len()))?;
         check_len(sk, Self::SECRET_KEY_LEN)?;
         check_len(sig_out, Self::SIGNATURE_LEN)?;
-        let mut seed = Zeroizing::new([0u8; 32]);
-        rng.try_fill_bytes(&mut *seed)
+        let mut rnd = Zeroizing::new([0u8; 32]);
+        rng.try_fill_bytes(&mut *rnd)
             .map_err(|_| Error::EntropyFailure)?;
+        let seed = hedged_seed_in(HEDGED_SEED_DOMAIN, sk, &rnd, label, msg);
         sign_with_rng(sk, msg, label, &mut SeededRng::new(*seed), sig_out)
     }
 
@@ -147,8 +154,45 @@ fn check_len(buf: &[u8], want: usize) -> Result<()> {
 /// 4 bytes on a 32-bit target and 8 on a 64-bit one, and a nonce seed
 /// that depended on the pointer width of the machine that computed it
 /// would not survive being written down.
+///
+/// The 3-field `(sk, nonce, msg)` layout is frozen by published deterministic
+/// KAT vectors (`the_nonce_seed_layout_is_pinned` and `tests/vectors/h*.json`).
+/// At the composite layer `M'` already commits `S::LABEL`, and at the component
+/// layer Schnorrkel's `signing_context(label)` binds `label` into the Merlin
+/// witness transcript.
 fn nonce_seed(sk: &[u8], nonce: &[u8], msg: &[u8]) -> Zeroizing<[u8; 32]> {
     nonce_seed_in(NONCE_SEED_DOMAIN, sk, nonce, msg)
+}
+
+/// Wrapper-level 4-field hedged seed derivation shared by signing
+/// (`HEDGED_SEED_DOMAIN`) and VRF evaluation (`VRF_HEDGED_SEED_DOMAIN`):
+/// `SHA-512(domain || u64_be(len(sk)) || sk || u64_be(len(rnd)) || rnd
+/// || u64_be(len(label)) || label || u64_be(len(msg)) || msg)[..32]`.
+///
+/// Binding `label` into the outer `SeededRng` seed gives defense-in-depth
+/// separation across labels even for direct callers of [`ClassicalScheme::sign`].
+fn hedged_seed_in(
+    domain: &[u8],
+    sk: &[u8],
+    rnd: &[u8; 32],
+    label: &[u8],
+    msg: &[u8],
+) -> Zeroizing<[u8; 32]> {
+    let mut hasher = SecretSha512::new();
+    hasher.update(domain);
+    hasher.update(&(sk.len() as u64).to_be_bytes());
+    hasher.update(sk);
+    hasher.update(&(rnd.len() as u64).to_be_bytes());
+    hasher.update(rnd);
+    hasher.update(&(label.len() as u64).to_be_bytes());
+    hasher.update(label);
+    hasher.update(&(msg.len() as u64).to_be_bytes());
+    hasher.update(msg);
+    let mut digest = Zeroizing::new([0u8; 64]);
+    hasher.finalize_into(&mut digest);
+    let mut seed = Zeroizing::new([0u8; 32]);
+    seed.copy_from_slice(&digest[..32]);
+    seed
 }
 
 /// [`nonce_seed`] with the domain separator as a parameter, so the VRF path
@@ -171,7 +215,7 @@ fn nonce_seed_in(domain: &[u8], sk: &[u8], nonce: &[u8], msg: &[u8]) -> Zeroizin
     seed
 }
 
-fn sign_with_rng(
+pub(crate) fn sign_with_rng(
     sk: &[u8],
     msg: &[u8],
     label: &'static [u8],
@@ -210,12 +254,12 @@ fn sign_with_rng(
 /// own way, so an integration has to feed the same bytes through this
 /// `input` parameter rather than assume the two transcripts already agree.
 #[cfg(feature = "vrf")]
-mod vrf_impl {
+pub(crate) mod vrf_impl {
     use super::{
-        check_len, nonce_seed_in, parse_public_key, SeededRng, Sr25519, {Error, Result},
+        check_len, hedged_seed_in, nonce_seed_in, parse_public_key, SeededRng, Sr25519,
+        {Error, Result},
     };
-    use crate::component::{check_transcript_len, ClassicalScheme};
-    use crate::vrf::{ClassicalVrf, PRE_OUTPUT_LEN};
+    use crate::component::{check_transcript_len, ClassicalScheme, ClassicalVrf, PRE_OUTPUT_LEN};
     use merlin::Transcript;
     use schnorrkel::context::attach_rng;
     use schnorrkel::vrf::{VRFPreOut, VRFProof, KUSAMA_VRF};
@@ -231,7 +275,20 @@ mod vrf_impl {
     /// transcript into the nonce as well as this seed, and a signature
     /// transcript and a DLEQ transcript never agree, so the separation here is
     /// a second layer rather than the only one.
-    const VRF_NONCE_SEED_DOMAIN: &[u8] = b"pqhybridsign/nonce-seed/sr25519-vrf/v1\0";
+    pub(crate) const VRF_NONCE_SEED_DOMAIN: &[u8] = b"pqhybridsign/nonce-seed/sr25519-vrf/v1\0";
+
+    /// Domain separator for wrapper-level hedged VRF proof nonce seed derivation.
+    /// Distinct from both `VRF_NONCE_SEED_DOMAIN` and signing's `HEDGED_SEED_DOMAIN`.
+    pub(crate) const VRF_HEDGED_SEED_DOMAIN: &[u8] = b"pqhybridsign/hedged-seed/sr25519-vrf/v1\0";
+
+    fn hedged_vrf_seed(
+        sk: &[u8],
+        rnd: &[u8; 32],
+        label: &[u8],
+        input: &[u8],
+    ) -> Zeroizing<[u8; 32]> {
+        hedged_seed_in(VRF_HEDGED_SEED_DOMAIN, sk, rnd, label, input)
+    }
 
     /// The extra-transcript label schnorrkel's own `vrf_sign` and `vrf_verify`
     /// use. Matching it is what keeps proofs interoperable.
@@ -252,9 +309,10 @@ mod vrf_impl {
             check_len(sk, Self::SECRET_KEY_LEN)?;
             check_len(pre_output_out, PRE_OUTPUT_LEN)?;
             check_len(proof_out, Self::PROOF_LEN)?;
-            let mut seed = Zeroizing::new([0u8; 32]);
-            rng.try_fill_bytes(&mut *seed)
+            let mut rnd = Zeroizing::new([0u8; 32]);
+            rng.try_fill_bytes(&mut *rnd)
                 .map_err(|_| Error::EntropyFailure)?;
+            let seed = hedged_vrf_seed(sk, &rnd, label, input);
             evaluate_with_rng(
                 sk,
                 label,
@@ -351,7 +409,7 @@ mod vrf_impl {
     /// no matter what `rng` yields. That is the uniqueness the construction
     /// rests on: a prover who re-runs this a million times moves the proof and
     /// never the output.
-    fn evaluate_with_rng(
+    pub(crate) fn evaluate_with_rng(
         sk: &[u8],
         label: &'static [u8],
         input: &[u8],
@@ -363,13 +421,12 @@ mod vrf_impl {
         check_len(pre_output_out, PRE_OUTPUT_LEN)?;
         check_len(proof_out, Sr25519::PROOF_LEN)?;
 
-        // `to_keypair` consumes the `SecretKey`, and `Keypair` is the one
-        // schnorrkel type with a `Drop` that wipes, so the expanded secret
-        // leaves no unwiped copy behind. `Zeroizing` still guards the
-        // pre-expansion value for the window before the move.
-        let secret =
-            Zeroizing::new(SecretKey::from_bytes(sk).map_err(|_| Error::ComponentFailure)?);
-        let keypair = (*secret).clone().to_keypair();
+        // `to_keypair` consumes the `SecretKey` directly without an extra
+        // clone, and `Keypair` implements `Drop` to wipe the secret key when
+        // it leaves scope.
+        let keypair = SecretKey::from_bytes(sk)
+            .map_err(|_| Error::ComponentFailure)?
+            .to_keypair();
         let ctx = signing_context(label);
         let inout = keypair.vrf_create_hash(ctx.bytes(input));
 
@@ -485,5 +542,117 @@ mod tests {
             hex::encode(nonce_seed(&sk, b"a", b"bc")),
             "01d700df27aa70c24c7837b74eceeed5eae156b6c26a1444ff6ecc0b969ac999"
         );
+    }
+
+    #[test]
+    fn hedged_sign_defends_against_stuck_rng_and_separates_from_deterministic() {
+        struct StuckRng(u8);
+        impl rand_core::RngCore for StuckRng {
+            fn next_u32(&mut self) -> u32 {
+                u32::from_le_bytes([self.0; 4])
+            }
+            fn next_u64(&mut self) -> u64 {
+                u64::from_le_bytes([self.0; 8])
+            }
+            fn fill_bytes(&mut self, dest: &mut [u8]) {
+                dest.fill(self.0);
+            }
+            fn try_fill_bytes(
+                &mut self,
+                dest: &mut [u8],
+            ) -> core::result::Result<(), rand_core::Error> {
+                dest.fill(self.0);
+                Ok(())
+            }
+        }
+        impl rand_core::CryptoRng for StuckRng {}
+
+        let (sk, pk) = keypair(9);
+        let (mut s1, mut s2, mut s_det, mut s_alt) = ([0u8; 64], [0u8; 64], [0u8; 64], [0u8; 64]);
+        Sr25519::sign(&sk, b"msg-a", SR_ML44, &mut StuckRng(0), &mut s1).expect("sign a");
+        Sr25519::sign(&sk, b"msg-b", SR_ML44, &mut StuckRng(0), &mut s2).expect("sign b");
+        Sr25519::sign(&sk, b"msg-a", SR_ML44, &mut StuckRng(1), &mut s_alt).expect("sign alt");
+        Sr25519::sign_deterministic(&sk, b"msg-a", &[0u8; 32], SR_ML44, &mut s_det).expect("det");
+
+        assert!(bool::from(Sr25519::verify(&pk, b"msg-a", SR_ML44, &s1)));
+        assert!(bool::from(Sr25519::verify(&pk, b"msg-b", SR_ML44, &s2)));
+        assert!(bool::from(Sr25519::verify(&pk, b"msg-a", SR_ML44, &s_alt)));
+        assert_ne!(s1, s2);
+        assert_ne!(s1, s_alt, "caller RNG bytes must affect the hedged nonce");
+        assert_ne!(
+            s1, s_det,
+            "hedged domain must stay distinct from deterministic domain"
+        );
+        // Binding `label` in the outer hedged seed separates distinct labels
+        // even when caller RNG output and message are identical.
+        assert_ne!(
+            hedged_seed_in(HEDGED_SEED_DOMAIN, &sk, &[0u8; 32], SR_ML44, b"msg-a"),
+            hedged_seed_in(HEDGED_SEED_DOMAIN, &sk, &[0u8; 32], ED_ML44, b"msg-a"),
+            "hedged signing seed must bind label"
+        );
+    }
+
+    #[cfg(feature = "vrf")]
+    #[test]
+    fn hedged_vrf_evaluate_separates_from_deterministic_and_keeps_unique_pre_output() {
+        use crate::vrf::{ClassicalVrf, PRE_OUTPUT_LEN};
+
+        struct StuckRng(u8);
+        impl rand_core::RngCore for StuckRng {
+            fn next_u32(&mut self) -> u32 {
+                u32::from_le_bytes([self.0; 4])
+            }
+            fn next_u64(&mut self) -> u64 {
+                u64::from_le_bytes([self.0; 8])
+            }
+            fn fill_bytes(&mut self, dest: &mut [u8]) {
+                dest.fill(self.0);
+            }
+            fn try_fill_bytes(
+                &mut self,
+                dest: &mut [u8],
+            ) -> core::result::Result<(), rand_core::Error> {
+                dest.fill(self.0);
+                Ok(())
+            }
+        }
+        impl rand_core::CryptoRng for StuckRng {}
+
+        let (sk, pk) = keypair(11);
+        let (mut pre_h1, mut pf_h1) = ([0u8; PRE_OUTPUT_LEN], [0u8; 64]);
+        let (mut pre_h2, mut pf_h2) = ([0u8; PRE_OUTPUT_LEN], [0u8; 64]);
+        let (mut pre_det, mut pf_det) = ([0u8; PRE_OUTPUT_LEN], [0u8; 64]);
+
+        Sr25519::vrf_evaluate(
+            &sk,
+            SR_ML44,
+            b"vrf-in",
+            &mut StuckRng(0),
+            &mut pre_h1,
+            &mut pf_h1,
+        )
+        .expect("vrf hedged 0");
+        Sr25519::vrf_evaluate(
+            &sk,
+            SR_ML44,
+            b"vrf-in",
+            &mut StuckRng(1),
+            &mut pre_h2,
+            &mut pf_h2,
+        )
+        .expect("vrf hedged 1");
+        Sr25519::vrf_evaluate_deterministic(&sk, SR_ML44, b"vrf-in", &mut pre_det, &mut pf_det)
+            .expect("vrf det");
+
+        assert_eq!(pre_h1, pre_det);
+        assert_eq!(pre_h2, pre_det);
+        assert_ne!(pf_h1, pf_h2);
+        assert_ne!(pf_h1, pf_det);
+        assert!(bool::from(Sr25519::vrf_verify(
+            &pk, SR_ML44, b"vrf-in", &pre_h1, &pf_h1
+        )));
+        assert!(bool::from(Sr25519::vrf_verify(
+            &pk, SR_ML44, b"vrf-in", &pre_h2, &pf_h2
+        )));
     }
 }

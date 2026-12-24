@@ -147,9 +147,8 @@ pub const PQHS_ERR_PANIC: c_int = 101;
 /// This crate's own code, for the same reason as
 /// [`PQHS_ERR_NULL_POINTER`]: [`pqhybridsign_abi`] receives Rust slices,
 /// which cannot overlap in the first place. Nothing was read, written or
-/// spent. Today this is raised only for an `sk`/`sk_out` pair in
-/// [`crate::pqhs_sign_stateful`], where passing the same buffer twice is
-/// the most natural way to write an in-place key update in C.
+/// spent. Raised by every output-writing entry point when an output buffer
+/// (or scalar out-parameter) overlaps another output or any input buffer.
 pub const PQHS_ERR_ALIASED_BUFFERS: c_int = 102;
 
 /// The stable code [`crate::pqhs_error_message`] and every other function in

@@ -9,7 +9,8 @@ use pqhybridsign_abi::{VrfStatelessKey, VRF_OUTPUT_LEN};
 
 use crate::error::{code_of, PQHS_ERR_BAD_LENGTH, PQHS_ERR_NULL_POINTER, PQHS_OK};
 use crate::ffi::{
-    borrow_slice, borrow_slice_mut, guard, guard_infallible, guard_output, write_out,
+    borrow_slice, borrow_slice_mut, check_no_aliasing, guard, guard_infallible, guard_output,
+    init_verify_out, write_out, OutputArm,
 };
 use crate::stateful::{FfiBudget, PqhsStatelessBudget};
 use crate::suite::suite_from_code;
@@ -62,9 +63,10 @@ pub unsafe extern "C" fn pqhs_vrf_proof_len(suite: u8, out: *mut usize) -> c_int
 /// [`crate::pqhs_sign`] refuses them: a call that looks free and is not is
 /// the worst failure mode this crate could offer.
 ///
-/// After any nonzero return, all of `proof_out` holds zeros, including bytes
-/// past the proof length. A `proof_out` pointer that is itself rejected cannot
-/// be cleared.
+/// After any nonzero return once pointer and aliasing validation succeeds, all
+/// of `proof_out` holds zeros, including bytes past the proof length. A
+/// pre-aliasing rejection leaves `proof_out` untouched so an aliased input
+/// cannot be overwritten.
 ///
 /// # Errors
 ///
@@ -77,6 +79,8 @@ pub unsafe extern "C" fn pqhs_vrf_proof_len(suite: u8, out: *mut usize) -> c_int
 /// failure. That failure is transient and spends nothing, so the same call
 /// is safe to retry. `PQHS_ERR_NULL_POINTER` if a pointer paired with a
 /// nonzero length is null, or if `proof_written` is null.
+/// `PQHS_ERR_ALIASED_BUFFERS` if `proof_out` or `proof_written` overlaps any
+/// input or the other output.
 ///
 /// # Safety
 ///
@@ -97,7 +101,7 @@ pub unsafe extern "C" fn pqhs_vrf_prove(
     proof_out_len: usize,
     proof_written: *mut usize,
 ) -> c_int {
-    let call = move || {
+    let call = move |arm: OutputArm<'_>| {
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -108,6 +112,16 @@ pub unsafe extern "C" fn pqhs_vrf_prove(
         if proof_written.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
+        if let Err(e) = check_no_aliasing(
+            &[(sk, sk_len), (input, input_len)],
+            &[
+                (proof_out, proof_out_len),
+                (proof_written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
+        }
+        arm.arm();
         let sk = match unsafe { borrow_slice(sk, sk_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -140,9 +154,10 @@ pub unsafe extern "C" fn pqhs_vrf_prove(
 /// ED-ML-44 through SR-FN-512 only, on the same terms as [`pqhs_vrf_prove`]: ED-SH and SR-SH
 /// spend a few-time budget unit and prove through [`pqhs_vrf_prove_stateless`].
 ///
-/// After any nonzero return, all of `proof_out` holds zeros, including bytes
-/// past the proof length. A `proof_out` pointer that is itself rejected cannot
-/// be cleared.
+/// After any nonzero return once pointer and aliasing validation succeeds, all
+/// of `proof_out` holds zeros, including bytes past the proof length. A
+/// pre-aliasing rejection leaves `proof_out` untouched so an aliased input
+/// cannot be overwritten.
 ///
 /// # Errors
 ///
@@ -162,7 +177,7 @@ pub unsafe extern "C" fn pqhs_vrf_prove_deterministic(
     proof_out_len: usize,
     proof_written: *mut usize,
 ) -> c_int {
-    let call = move || {
+    let call = move |arm: OutputArm<'_>| {
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
@@ -170,6 +185,16 @@ pub unsafe extern "C" fn pqhs_vrf_prove_deterministic(
         if proof_written.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
+        if let Err(e) = check_no_aliasing(
+            &[(sk, sk_len), (input, input_len)],
+            &[
+                (proof_out, proof_out_len),
+                (proof_written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
+        }
+        arm.arm();
         let sk = match unsafe { borrow_slice(sk, sk_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -204,10 +229,11 @@ pub unsafe extern "C" fn pqhs_vrf_prove_deterministic(
 /// `proof` simply fails to verify, on the same terms as
 /// [`crate::pqhs_verify`].
 ///
-/// `*valid_out` is set to `false` before anything else happens, so it is
-/// `false` on every path that returns a code other than `PQHS_OK` too. The
-/// one case that cannot fail closed is a null `valid_out` itself, which is
-/// rejected before any other check.
+/// `*valid_out` is set to `false` ahead of verification unless `valid_out` is
+/// null or overlaps an input buffer, so it is `false` on every non-aliased
+/// path that returns a code other than `PQHS_OK` too. A null `valid_out` is
+/// rejected before any other check, and an aliased `valid_out` is rejected
+/// with `PQHS_ERR_ALIASED_BUFFERS` without mutating the aliased input byte.
 ///
 /// `proof_len` is the exact byte count [`crate::pqhs_vrf_prove`] or
 /// [`crate::pqhs_vrf_prove_stateless`] wrote through `*proof_written`, not
@@ -224,6 +250,7 @@ pub unsafe extern "C" fn pqhs_vrf_prove_deterministic(
 /// `PQHS_ERR_INVALID_SUITE` if `suite` is not `1..=6`.
 /// `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
 /// null, or if `valid_out` is null.
+/// `PQHS_ERR_ALIASED_BUFFERS` if `valid_out` overlaps any input buffer.
 ///
 /// # Safety
 ///
@@ -245,16 +272,17 @@ pub unsafe extern "C" fn pqhs_vrf_verify(
     valid_out: *mut bool,
 ) -> c_int {
     guard(move || {
-        if valid_out.is_null() {
-            return PQHS_ERR_NULL_POINTER;
-        }
-        if let Err(e) = unsafe { write_out(valid_out, false) } {
+        let inputs = [(pk, pk_len), (input, input_len), (proof, proof_len)];
+        if let Err(e) = unsafe { init_verify_out(&inputs, valid_out) } {
             return e;
         }
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
         };
+        if let Err(e) = check_no_aliasing(&inputs, &[(valid_out.cast::<u8>(), size_of::<bool>())]) {
+            return e;
+        }
         let pk = match unsafe { borrow_slice(pk, pk_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -301,11 +329,12 @@ pub unsafe extern "C" fn pqhs_vrf_verify(
 /// public-key length. `PQHS_ERR_INVALID_PROOF` if the proof does not verify
 /// under `pk` and `input`, including a public key or pre-output that does
 /// not decode. `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero
-/// length is null.
+/// length is null. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps any input
+/// buffer.
 ///
-/// After any nonzero return, all `out_len` bytes of `out` hold zeros. A
-/// caller may use the derived bytes as a secret, so an error must not leave
-/// an earlier value in the buffer.
+/// After any nonzero return once pointer and aliasing validation succeeds, all
+/// `out_len` bytes of `out` hold zeros. A pre-aliasing rejection leaves `out`
+/// untouched so an aliased input cannot be overwritten.
 ///
 /// # Safety
 ///
@@ -328,11 +357,23 @@ pub unsafe extern "C" fn pqhs_vrf_make_bytes(
     out: *mut u8,
     out_len: usize,
 ) -> c_int {
-    let call = move || {
+    let call = move |arm: OutputArm<'_>| {
         let suite = match suite_from_code(suite) {
             Ok(s) => s,
             Err(e) => return e,
         };
+        if let Err(e) = check_no_aliasing(
+            &[
+                (pk, pk_len),
+                (input, input_len),
+                (proof, proof_len),
+                (context, context_len),
+            ],
+            &[(out, out_len)],
+        ) {
+            return e;
+        }
+        arm.arm();
         let pk = match unsafe { borrow_slice(pk, pk_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -416,7 +457,8 @@ pub struct PqhsVrfKey {
 /// `PQHS_ERR_COMPONENT_FAILURE` if derivation fails.
 /// `PQHS_ERR_NULL_POINTER` if `out` is null, or if `root` is null while
 /// `root_len` is nonzero. `PQHS_ERR_INVALID_SUITE` if `suite` is not
-/// `1..=6`.
+/// `1..=6`. `PQHS_ERR_ALIASED_BUFFERS` if `pk_out` or `out` overlaps `root`
+/// or the other output.
 ///
 /// # Safety
 ///
@@ -444,12 +486,21 @@ pub unsafe extern "C" fn pqhs_vrf_key_derive(
             Ok(s) => s,
             Err(e) => return e,
         };
-        // Checked here, before the root or pk_out lengths are examined,
-        // because the suite determines which length is even correct: a
-        // length verdict on a suite this entry point does not serve tells
-        // the caller nothing true. Written in terms of the suites this
-        // entry point DOES serve, so a seventh suite added later is
-        // refused by default rather than admitted by default.
+        if let Err(e) = check_no_aliasing(
+            &[(root, root_len)],
+            &[
+                (pk_out, pk_out_len),
+                (out.cast::<u8>(), size_of::<*mut PqhsVrfKey>()),
+            ],
+        ) {
+            return e;
+        }
+        // Checked after null-pointer and aliasing validation, before the
+        // suite-specific root/pk_out lengths are examined: a length verdict on
+        // a suite this entry point does not serve tells the caller nothing
+        // true. Written in terms of the suites this entry point DOES serve, so
+        // a seventh suite added later is refused by default rather than
+        // admitted by default.
         if !matches!(
             suite,
             pqhybridsign_abi::Suite::EdSh | pqhybridsign_abi::Suite::SrSh
@@ -533,9 +584,10 @@ pub unsafe extern "C" fn pqhs_vrf_key_free(key: *mut PqhsVrfKey) {
 /// [`PqhsStatelessBudget`] for the durability contract the callbacks must
 /// honour.
 ///
-/// After any nonzero return, all of `proof_out` holds zeros, including bytes
-/// past the proof length. A `proof_out` pointer that is itself rejected cannot
-/// be cleared.
+/// After any nonzero return once pointer and aliasing validation succeeds, all
+/// of `proof_out` holds zeros, including bytes past the proof length. A
+/// pre-aliasing rejection leaves `proof_out` untouched so an aliased input
+/// cannot be overwritten.
 ///
 /// # Errors
 ///
@@ -550,7 +602,8 @@ pub unsafe extern "C" fn pqhs_vrf_key_free(key: *mut PqhsVrfKey) {
 /// budget unit, so the same call is safe to retry. `PQHS_ERR_NULL_POINTER`
 /// if `key` is null, if a pointer paired with a nonzero length is null, if
 /// `proof_written` is null, if `budget` is null, or if either of `budget`'s
-/// callbacks is null.
+/// callbacks is null. `PQHS_ERR_ALIASED_BUFFERS` if `proof_out` or
+/// `proof_written` overlaps `key`, `budget`, `input`, or the other output.
 ///
 /// # Safety
 ///
@@ -575,7 +628,7 @@ pub unsafe extern "C" fn pqhs_vrf_prove_stateless(
     proof_out_len: usize,
     proof_written: *mut usize,
 ) -> c_int {
-    let call = move || {
+    let call = move |arm: OutputArm<'_>| {
         if key.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
@@ -587,8 +640,22 @@ pub unsafe extern "C" fn pqhs_vrf_prove_stateless(
         if budget.is_null() {
             return PQHS_ERR_NULL_POINTER;
         }
-        // SAFETY: `budget` is non-null, checked above; the caller
-        // guarantees it is valid for reads for the duration of this call.
+        if let Err(e) = check_no_aliasing(
+            &[
+                (key.cast::<u8>(), size_of::<PqhsVrfKey>()),
+                (budget.cast::<u8>(), size_of::<PqhsStatelessBudget>()),
+                (input, input_len),
+            ],
+            &[
+                (proof_out, proof_out_len),
+                (proof_written.cast::<u8>(), size_of::<usize>()),
+            ],
+        ) {
+            return e;
+        }
+        arm.arm();
+        // SAFETY: `budget` is non-null and verified non-aliased above; the
+        // caller guarantees it is valid for reads for the duration of this call.
         let budget_ref = unsafe { &*budget };
         // Both callbacks are checked here rather than at the point of use,
         // for the same reason `pqhs_sign_stateless` checks them up front.
@@ -870,8 +937,9 @@ mod tests {
         }
     }
 
-    /// An unknown suite is refused before the library sees the buffer, so
-    /// only the guard at this boundary can clear it.
+    /// An unknown suite is refused before aliasing validation, leaving `out`
+    /// untouched; once aliasing validation succeeds, a subsequent rejection
+    /// zeroes `out`.
     #[test]
     fn make_bytes_zeroes_the_output_when_it_refuses_an_argument() {
         let mut out = [0xAAu8; VRF_OUTPUT_LEN];
@@ -893,6 +961,24 @@ mod tests {
             )
         };
         assert_eq!(rc, PQHS_ERR_INVALID_SUITE);
+        assert_eq!(out, [0xAAu8; VRF_OUTPUT_LEN]);
+
+        let rc = unsafe {
+            pqhs_vrf_make_bytes(
+                1,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_BAD_LENGTH);
         assert_eq!(out, [0u8; VRF_OUTPUT_LEN]);
     }
 
@@ -1339,7 +1425,7 @@ mod tests {
         assert_eq!(unsafe { pqhs_vrf_proof_len(1, &mut proof_len) }, PQHS_OK);
 
         // (name, suite code, secret key length, buffer length, null
-        // `proof_written`, expected code)
+        // `proof_written`, expected code, clears proof_out)
         let rows = [
             (
                 "unknown suite",
@@ -1348,6 +1434,7 @@ mod tests {
                 proof_len,
                 false,
                 PQHS_ERR_INVALID_SUITE,
+                false,
             ),
             (
                 "stateful suite",
@@ -1356,6 +1443,7 @@ mod tests {
                 proof_len,
                 false,
                 PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE,
+                true,
             ),
             (
                 "short secret key",
@@ -1364,6 +1452,7 @@ mod tests {
                 proof_len,
                 false,
                 PQHS_ERR_BAD_LENGTH,
+                true,
             ),
             (
                 "short buffer",
@@ -1372,6 +1461,7 @@ mod tests {
                 proof_len - 1,
                 false,
                 crate::error::PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL,
+                true,
             ),
             (
                 "null proof_written",
@@ -1380,9 +1470,10 @@ mod tests {
                 proof_len,
                 true,
                 PQHS_ERR_NULL_POINTER,
+                false,
             ),
         ];
-        for (name, code, sk_len, out_len, null_written, expected) in rows {
+        for (name, code, sk_len, out_len, null_written, expected, clears_out) in rows {
             for deterministic in [false, true] {
                 let mut proof = vec![0xa5u8; proof_len];
                 let mut n = 0usize;
@@ -1419,8 +1510,9 @@ mod tests {
                     }
                 };
                 assert_eq!(rc, expected, "{name}");
+                let expected_byte = if clears_out { 0 } else { 0xa5 };
                 assert!(
-                    proof[..out_len].iter().all(|&b| b == 0),
+                    proof[..out_len].iter().all(|&b| b == expected_byte),
                     "{name} (deterministic: {deterministic})"
                 );
             }
@@ -1482,8 +1574,54 @@ mod tests {
                 )
             };
             assert_eq!(rc, PQHS_ERR_NULL_POINTER, "{name}");
-            assert!(proof.iter().all(|&b| b == 0), "{name}");
+            // Pre-aliasing rejections leave `proof_out` untouched so an
+            // aliased input cannot be clobbered.
+            assert!(proof.iter().all(|&b| b == 0xa5), "{name}");
         }
+        // A post-aliasing error (short output buffer) zeroes `proof_out`.
+        let mut short_proof = vec![0xa5u8; proof_len - 1];
+        let rc = unsafe {
+            pqhs_vrf_prove_stateless(
+                key_out,
+                &budget,
+                INPUT.as_ptr(),
+                INPUT.len(),
+                short_proof.as_mut_ptr(),
+                short_proof.len(),
+                &mut written,
+            )
+        };
+        assert_eq!(rc, crate::error::PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL);
+        assert!(short_proof.iter().all(|&b| b == 0));
+
+        // Output overlapping the `PqhsStatelessBudget` or `PqhsVrfKey` struct
+        // is rejected with `PQHS_ERR_ALIASED_BUFFERS` without mutating it.
+        let mut budget_mut = test_budget();
+        let rc = unsafe {
+            pqhs_vrf_prove_stateless(
+                key_out,
+                &budget_mut,
+                INPUT.as_ptr(),
+                INPUT.len(),
+                (&mut budget_mut as *mut PqhsStatelessBudget).cast::<u8>(),
+                size_of::<PqhsStatelessBudget>(),
+                &mut written,
+            )
+        };
+        assert_eq!(rc, crate::error::PQHS_ERR_ALIASED_BUFFERS);
+        let rc = unsafe {
+            pqhs_vrf_prove_stateless(
+                key_out,
+                &budget,
+                INPUT.as_ptr(),
+                INPUT.len(),
+                key_out.cast::<u8>(),
+                size_of::<PqhsVrfKey>(),
+                &mut written,
+            )
+        };
+        assert_eq!(rc, crate::error::PQHS_ERR_ALIASED_BUFFERS);
+
         assert!(BUDGET.with(|b| b.borrow().is_empty()));
         // SAFETY: `key_out` was derived above and has not been freed.
         unsafe { pqhs_vrf_key_free(key_out) };
@@ -1644,6 +1782,95 @@ mod tests {
             };
             assert_eq!(rc, PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE, "suite {code}");
             assert!(key_out.is_null(), "suite {code} left *out untouched");
+        }
+    }
+
+    #[test]
+    fn vrf_key_derive_reports_null_pointer_before_wrong_suite_family() {
+        let mut key_out: *mut PqhsVrfKey = std::ptr::null_mut();
+        let mut pk = [0u8; 64];
+        let root = [7u8; 32];
+        // Null root with nonzero len must fail with PQHS_ERR_NULL_POINTER
+        // even when `suite` is a stateless suite (uniform null-first ordering).
+        let rc = unsafe {
+            pqhs_vrf_key_derive(
+                1,
+                std::ptr::null(),
+                root.len(),
+                pk.as_mut_ptr(),
+                pk.len(),
+                &mut key_out,
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_NULL_POINTER);
+        assert!(key_out.is_null());
+
+        let rc = unsafe {
+            pqhs_vrf_key_derive(
+                1,
+                root.as_ptr(),
+                root.len(),
+                std::ptr::null_mut(),
+                pk.len(),
+                &mut key_out,
+            )
+        };
+        assert_eq!(rc, PQHS_ERR_NULL_POINTER);
+        assert!(key_out.is_null());
+    }
+
+    #[test]
+    fn vrf_key_derive_rejects_aliased_pk_out_and_root() {
+        let pk_len = pqhybridsign_abi::public_key_len(pqhybridsign_abi::Suite::EdSh);
+        let mut buf = vec![7u8; pk_len];
+        let mut key_out: *mut PqhsVrfKey = std::ptr::null_mut();
+        let rc = unsafe {
+            pqhs_vrf_key_derive(
+                5,
+                buf.as_ptr(),
+                pqhybridsign_abi::ROOT_SEED_LEN,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut key_out,
+            )
+        };
+        assert_eq!(rc, crate::error::PQHS_ERR_ALIASED_BUFFERS);
+        assert!(key_out.is_null());
+    }
+
+    #[test]
+    fn vrf_verify_rejects_aliased_valid_out_without_mutating_inputs() {
+        let mut pk = [0x42u8; 32];
+        let input = [0x55u8; 8];
+        let mut proof = [0x77u8; 16];
+        // SAFETY: all pointers refer to live local arrays; aliasing is caught
+        // before any write through `valid_out`.
+        unsafe {
+            let rc = pqhs_vrf_verify(
+                1,
+                pk.as_ptr(),
+                pk.len(),
+                input.as_ptr(),
+                input.len(),
+                proof.as_ptr(),
+                proof.len(),
+                pk.as_mut_ptr().cast::<bool>(),
+            );
+            assert_eq!(rc, crate::error::PQHS_ERR_ALIASED_BUFFERS);
+            assert_eq!(pk[0], 0x42);
+
+            let rc = pqhs_vrf_verify(
+                1,
+                pk.as_ptr(),
+                pk.len(),
+                input.as_ptr(),
+                input.len(),
+                proof.as_ptr(),
+                proof.len(),
+                proof.as_mut_ptr().cast::<bool>(),
+            );
+            assert_eq!(rc, crate::error::PQHS_ERR_ALIASED_BUFFERS);
+            assert_eq!(proof[0], 0x77);
         }
     }
 }

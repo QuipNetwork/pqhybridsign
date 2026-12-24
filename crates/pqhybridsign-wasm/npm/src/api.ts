@@ -294,7 +294,29 @@ export interface RawModule {
     ctx: Uint8Array,
     sig: Uint8Array,
   ): boolean;
-  verifyWithStoredPublicKey(
+  verifyStateful(
+    suite: string,
+    publicKey: Uint8Array,
+    msg: Uint8Array,
+    ctx: Uint8Array,
+    sig: Uint8Array,
+  ): boolean;
+  verifyStateless(
+    suite: string,
+    publicKey: Uint8Array,
+    msg: Uint8Array,
+    ctx: Uint8Array,
+    sig: Uint8Array,
+  ): boolean;
+  verifyWithStoredPublicKeyStateful(
+    suite: string,
+    storedPublicKey: Uint8Array,
+    pqVerifyKey: Uint8Array,
+    msg: Uint8Array,
+    ctx: Uint8Array,
+    sig: Uint8Array,
+  ): boolean;
+  verifyWithStoredPublicKeyStateless(
     suite: string,
     storedPublicKey: Uint8Array,
     pqVerifyKey: Uint8Array,
@@ -303,6 +325,18 @@ export interface RawModule {
     sig: Uint8Array,
   ): boolean;
 }
+
+// Compile-time check: every RawModule export must match the generated
+// wasm-bindgen declarations so a renamed or removed Rust export cannot
+// silently drift into a runtime TypeError.
+type _GeneratedNodeModule = typeof import("../types/pqhybridsign_wasm.node.js");
+type _GeneratedWebModule = typeof import("../types/pqhybridsign_wasm.web.js");
+type _AssertNodeRawModule = _GeneratedNodeModule extends RawModule ? true : never;
+type _AssertWebRawModule = _GeneratedWebModule extends RawModule ? true : never;
+const _assertNodeRawModule: _AssertNodeRawModule = true;
+const _assertWebRawModule: _AssertWebRawModule = true;
+void _assertNodeRawModule;
+void _assertWebRawModule;
 
 /**
  * The `pqhybridsign` package's public API: every wasm-bindgen export
@@ -315,8 +349,10 @@ export interface RawModule {
  * and SR-SH are stateful: `keygenStatefulFromSeed`, `openStatefulKey`,
  * `signStateful`, `signStateless`, `adoptKey`, `keyIdentity` and
  * `keyIdentityFromSecretKey` handle them, and
- * reject ED-ML-44 through SR-FN-512. `verify`, `verifyWithStoredPublicKey`
- * and the four length accessors span all six suites. Each method resolves
+ * reject ED-ML-44 through SR-FN-512. `verify` and the four length accessors
+ * span all six suites; `verifyStateful`, `verifyStateless`,
+ * `verifyWithStoredPublicKeyStateful`, and `verifyWithStoredPublicKeyStateless`
+ * handle path-separated verification for ED-SH and SR-SH. Each method resolves
  * or rejects exactly as the underlying wasm-bindgen export would return or
  * throw,
  * except that a WebAssembly trap is rethrown as {@link PqHybridSignPanic}
@@ -483,7 +519,29 @@ export interface PqHybridSignApi {
     ctx: Uint8Array,
     sig: Uint8Array,
   ): Promise<boolean>;
-  verifyWithStoredPublicKey(
+  verifyStateful(
+    suite: Suite,
+    publicKey: Uint8Array,
+    msg: Uint8Array,
+    ctx: Uint8Array,
+    sig: Uint8Array,
+  ): Promise<boolean>;
+  verifyStateless(
+    suite: Suite,
+    publicKey: Uint8Array,
+    msg: Uint8Array,
+    ctx: Uint8Array,
+    sig: Uint8Array,
+  ): Promise<boolean>;
+  verifyWithStoredPublicKeyStateful(
+    suite: Suite,
+    storedPublicKey: Uint8Array,
+    pqVerifyKey: Uint8Array,
+    msg: Uint8Array,
+    ctx: Uint8Array,
+    sig: Uint8Array,
+  ): Promise<boolean>;
+  verifyWithStoredPublicKeyStateless(
     suite: Suite,
     storedPublicKey: Uint8Array,
     pqVerifyKey: Uint8Array,
@@ -565,27 +623,56 @@ function checkPath(path: unknown): void {
 }
 
 /**
- * Refuse a wrong-typed `account` or `index`. wasm-bindgen would otherwise
- * coerce `""` or `true` to an account number.
+ * Refuse a non-string `suite` argument. wasm-bindgen would otherwise trap
+ * inside `passStringToWasm0` and discard the module with every live handle.
+ */
+function checkSuite(suite: unknown): void {
+  if (typeof suite !== "string") {
+    throw new TypeError("suite must be a string");
+  }
+}
+
+/**
+ * Refuse a wrong-typed `account` or `index`, or a number that would wrap or
+ * truncate across wasm-bindgen's `u32` boundary.
  */
 function checkLevels(account: unknown, index: unknown): void {
   for (const [name, value] of [
     ["account", account],
     ["index", index],
   ] as const) {
-    if (value != null && typeof value !== "number") {
+    if (value == null) {
+      continue;
+    }
+    if (typeof value !== "number") {
       throw new TypeError(`${name} must be a number, null or undefined`);
+    }
+    if (!Number.isInteger(value) || value < 0 || value > 0xffff_ffff) {
+      throw new RangeError(`${name} must be an integer in [0, 4294967295]`);
     }
   }
 }
 
 /**
- * Refuse a seed that is not a `Uint8Array`. wasm-bindgen would otherwise copy
- * any array-like value byte by byte, so a string of letters becomes a seed of
- * zeros.
+ * Refuse a wrong-typed or out-of-range `u32` parameter before wasm-bindgen
+ * coerces it with `>>> 0`.
  */
-function checkSeeds(seeds: Record<string, unknown>): void {
-  for (const [name, value] of Object.entries(seeds)) {
+function checkU32(name: string, value: unknown): void {
+  if (typeof value !== "number") {
+    throw new TypeError(`${name} must be a number`);
+  }
+  if (!Number.isInteger(value) || value < 0 || value > 0xffff_ffff) {
+    throw new RangeError(`${name} must be an integer in [0, 4294967295]`);
+  }
+}
+
+/**
+ * Refuse any byte-slice argument that is not a `Uint8Array`. wasm-bindgen
+ * would otherwise copy any array-like value byte by byte, silently turning a
+ * JavaScript string of letters into zero bytes.
+ */
+function checkBytes(args: Record<string, unknown>): void {
+  for (const [name, value] of Object.entries(args)) {
     if (!(value instanceof Uint8Array)) {
       throw new TypeError(`${name} must be a Uint8Array`);
     }
@@ -639,16 +726,14 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
     },
 
     async pqSeed(suite, root, account, index) {
-      if (typeof suite !== "string") {
-        throw new TypeError("suite must be a string");
-      }
-      checkSeeds({ root });
+      checkSuite(suite);
+      checkBytes({ root });
       checkLevels(account, index);
       return guard((raw) => raw.pqSeed(suite, root, account, index));
     },
 
     async ed25519Bip44Seed(root, account, index) {
-      checkSeeds({ root });
+      checkBytes({ root });
       checkLevels(account, index);
       return guard((raw) => raw.ed25519Bip44Seed(root, account, index));
     },
@@ -666,34 +751,55 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
     },
 
     async deriveHardJunction(parentRoot, chainCode) {
+      checkBytes({ parentRoot, chainCode });
       return guard((raw) => raw.deriveHardJunction(parentRoot, chainCode));
     },
 
     async deriveHardJunctionPath(parentRoot, chainCodes) {
+      checkBytes({ parentRoot });
+      if (!Array.isArray(chainCodes)) {
+        throw new TypeError("chainCodes must be an array of Uint8Array");
+      }
+      for (let i = 0; i < chainCodes.length; i++) {
+        if (!(chainCodes[i] instanceof Uint8Array)) {
+          throw new TypeError(`chainCodes[${i}] must be a Uint8Array`);
+        }
+      }
       return guard((raw) => raw.deriveHardJunctionPath(parentRoot, chainCodes));
     },
 
     async vrfProofLen(suite) {
+      checkSuite(suite);
       return guard((raw) => raw.vrfProofLen(suite));
     },
 
     async vrfProve(suite, secretKey, input) {
+      checkSuite(suite);
+      checkBytes({ secretKey, input });
       return guard((raw) => raw.vrfProve(suite, secretKey, input));
     },
 
     async vrfProveDeterministic(suite, secretKey, input) {
+      checkSuite(suite);
+      checkBytes({ secretKey, input });
       return guard((raw) => raw.vrfProveDeterministic(suite, secretKey, input));
     },
 
     async vrfVerify(suite, publicKey, input, proof) {
+      checkSuite(suite);
+      checkBytes({ publicKey, input, proof });
       return guard((raw) => raw.vrfVerify(suite, publicKey, input, proof));
     },
 
     async vrfMakeBytes(suite, publicKey, input, proof, context) {
+      checkSuite(suite);
+      checkBytes({ publicKey, input, proof, context });
       return guard((raw) => raw.vrfMakeBytes(suite, publicKey, input, proof, context));
     },
 
     async deriveVrfStatelessKey(suite, root) {
+      checkSuite(suite);
+      checkBytes({ root });
       return guard((raw) => {
         const { key: inner, publicKey } = raw.deriveVrfStatelessKey(suite, root);
 
@@ -721,6 +827,10 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
         return {
           key: {
             async prove(budget, input) {
+              if (poisoned !== undefined) {
+                throw poisoned;
+              }
+              checkBytes({ input });
               return guardHandle(() => inner.prove(budget, input));
             },
             free() {
@@ -752,67 +862,81 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
     },
 
     async keygenFromSeed(suite, seed) {
+      checkSuite(suite);
+      checkBytes({ seed });
       return guard((raw) => {
         const pair = raw.keygenFromSeed(suite, seed);
+        const rawSecret = pair.secretKey;
         try {
-          // Copy both fields out before free(): free() releases the wasm
-          // memory the wasm-bindgen accessors view, and a caller holding
-          // on to either Uint8Array past that point would read freed
-          // memory.
+          // Copy both fields out before free() and wipe the getter-returned
+          // secret buffer so the caller holds the only unzeroized copy.
           return {
             publicKey: pair.publicKey.slice(),
-            secretKey: pair.secretKey.slice(),
+            secretKey: rawSecret.slice(),
           };
         } finally {
+          rawSecret.fill(0);
           pair.free();
         }
       });
     },
 
     async keygenFromComponentSeeds(suite, classicalSeed, pqSeed) {
-      checkSeeds({ classicalSeed, pqSeed });
+      checkSuite(suite);
+      checkBytes({ classicalSeed, pqSeed });
       return guard((raw) => {
         const pair = raw.keygenFromComponentSeeds(suite, classicalSeed, pqSeed);
+        const rawSecret = pair.secretKey;
         try {
-          // Copy both fields out before free(), as keygenFromSeed does, and
-          // clear the original secret key so the caller holds the only copy.
-          const secretKey = pair.secretKey;
-          const copy = secretKey.slice();
-          secretKey.fill(0);
+          // Copy both fields out before free() and wipe the getter-returned
+          // secret buffer so the caller holds the only unzeroized copy.
           return {
             publicKey: pair.publicKey.slice(),
-            secretKey: copy,
+            secretKey: rawSecret.slice(),
           };
         } finally {
+          rawSecret.fill(0);
           pair.free();
         }
       });
     },
 
     async sign(suite, secretKey, msg, ctx) {
+      checkSuite(suite);
+      checkBytes({ secretKey, msg, ctx });
       return guard((raw) => raw.sign(suite, secretKey, msg, ctx));
     },
 
     async signDeterministic(suite, secretKey, msg, ctx, nonce) {
+      checkSuite(suite);
+      checkBytes({ secretKey, msg, ctx, nonce });
       return guard((raw) => raw.signDeterministic(suite, secretKey, msg, ctx, nonce));
     },
 
     async keygenStatefulFromSeed(suite, seed, maxStatefulSignatures) {
+      checkSuite(suite);
+      checkBytes({ seed });
+      checkU32("maxStatefulSignatures", maxStatefulSignatures);
       return guard((raw) => {
         const pair = raw.keygenStatefulFromSeed(suite, seed, maxStatefulSignatures);
+        const rawSecret = pair.secretKey;
         try {
-          // Copy both fields out before free(), as keygenFromSeed does.
+          // Copy both fields out before free() and wipe the getter-returned
+          // secret buffer so the caller holds the only unzeroized copy.
           return {
             publicKey: pair.publicKey.slice(),
-            secretKey: pair.secretKey.slice(),
+            secretKey: rawSecret.slice(),
           };
         } finally {
+          rawSecret.fill(0);
           pair.free();
         }
       });
     },
 
     async openStatefulKey(suite, secretKey) {
+      checkSuite(suite);
+      checkBytes({ secretKey });
       return guard((raw) => {
         const inner = raw.StatefulKey.open(suite, secretKey);
 
@@ -847,9 +971,17 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
             return guardHandle(() => inner.export());
           },
           async signStateful(journal, msg, ctx) {
+            if (poisoned !== undefined) {
+              throw poisoned;
+            }
+            checkBytes({ msg, ctx });
             return guardHandle(() => inner.signStateful(journal, msg, ctx));
           },
           async signStateless(budget, msg, ctx) {
+            if (poisoned !== undefined) {
+              throw poisoned;
+            }
+            checkBytes({ msg, ctx });
             return guardHandle(() => inner.signStateless(budget, msg, ctx));
           },
           free() {
@@ -879,60 +1011,99 @@ export function createApi(load: () => Promise<RawModule>): PqHybridSignApi {
     },
 
     async keyIdentity(suite, publicKey) {
+      checkSuite(suite);
+      checkBytes({ publicKey });
       return guard((raw) => raw.keyIdentity(suite, publicKey));
     },
 
     async keyIdentityFromSecretKey(suite, secretKey) {
+      checkSuite(suite);
+      checkBytes({ secretKey });
       return guard((raw) => raw.keyIdentityFromSecretKey(suite, secretKey));
     },
 
     async adoptKey(journal, identity) {
+      checkBytes({ identity });
       return guard((raw) => raw.adoptKey(journal, identity));
     },
 
     async signStateful(suite, secretKey, journal, msg, ctx) {
+      checkSuite(suite);
+      checkBytes({ secretKey, msg, ctx });
       return guard((raw) => {
         const result = raw.signStateful(suite, secretKey, journal, msg, ctx);
+        const rawNextSecret = result.nextSecretKey;
         try {
-          // Copy both fields out before free(): nextSecretKey especially must
-          // outlive the wasm handle so the caller can persist it.
+          // Copy both fields out before free() and wipe the getter-returned
+          // nextSecretKey buffer so the caller holds the only unzeroized copy.
           return {
             signature: result.signature.slice(),
-            nextSecretKey: result.nextSecretKey.slice(),
+            nextSecretKey: rawNextSecret.slice(),
           };
         } finally {
+          rawNextSecret.fill(0);
           result.free();
         }
       });
     },
 
     async signStateless(suite, secretKey, budget, msg, ctx) {
+      checkSuite(suite);
+      checkBytes({ secretKey, msg, ctx });
       return guard((raw) => raw.signStateless(suite, secretKey, budget, msg, ctx));
     },
 
     async verify(suite, publicKey, msg, ctx, sig) {
+      checkSuite(suite);
+      checkBytes({ publicKey, msg, ctx, sig });
       return guard((raw) => raw.verify(suite, publicKey, msg, ctx, sig));
     },
 
-    async verifyWithStoredPublicKey(suite, storedPublicKey, pqVerifyKey, msg, ctx, sig) {
+    async verifyStateful(suite, publicKey, msg, ctx, sig) {
+      checkSuite(suite);
+      checkBytes({ publicKey, msg, ctx, sig });
+      return guard((raw) => raw.verifyStateful(suite, publicKey, msg, ctx, sig));
+    },
+
+    async verifyStateless(suite, publicKey, msg, ctx, sig) {
+      checkSuite(suite);
+      checkBytes({ publicKey, msg, ctx, sig });
+      return guard((raw) => raw.verifyStateless(suite, publicKey, msg, ctx, sig));
+    },
+
+    async verifyWithStoredPublicKeyStateful(suite, storedPublicKey, pqVerifyKey, msg, ctx, sig) {
+      checkSuite(suite);
+      checkBytes({ storedPublicKey, pqVerifyKey, msg, ctx, sig });
       return guard((raw) =>
-        raw.verifyWithStoredPublicKey(suite, storedPublicKey, pqVerifyKey, msg, ctx, sig),
+        raw.verifyWithStoredPublicKeyStateful(suite, storedPublicKey, pqVerifyKey, msg, ctx, sig),
+      );
+    },
+
+    async verifyWithStoredPublicKeyStateless(suite, storedPublicKey, pqVerifyKey, msg, ctx, sig) {
+      checkSuite(suite);
+      checkBytes({ storedPublicKey, pqVerifyKey, msg, ctx, sig });
+      return guard((raw) =>
+        raw.verifyWithStoredPublicKeyStateless(suite, storedPublicKey, pqVerifyKey, msg, ctx, sig),
       );
     },
 
     async publicKeyLen(suite) {
+      checkSuite(suite);
       return guard((raw) => raw.publicKeyLen(suite));
     },
 
     async secretKeyLen(suite) {
+      checkSuite(suite);
       return guard((raw) => raw.secretKeyLen(suite));
     },
 
     async signatureLen(suite) {
+      checkSuite(suite);
       return guard((raw) => raw.signatureLen(suite));
     },
 
     async storedPublicKeyLen(suite) {
+      checkSuite(suite);
       return guard((raw) => raw.storedPublicKeyLen(suite));
     },
 

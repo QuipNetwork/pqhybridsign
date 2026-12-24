@@ -7,7 +7,7 @@ use std::os::raw::{c_char, c_int};
 use pqhybridsign_abi::{AbiError, BIP39_ROOT_SEED_LEN, CHAIN_CODE_LEN, ROOT_SEED_LEN};
 
 use crate::error::{code_of, PQHS_ERR_BAD_LENGTH, PQHS_OK};
-use crate::ffi::{borrow_slice, borrow_slice_mut, guard};
+use crate::ffi::{borrow_slice, borrow_slice_mut, check_no_aliasing, guard};
 use crate::suite::suite_from_code;
 
 /// Width in bytes of a hybrid root seed, the `parent` and `out` of
@@ -113,6 +113,7 @@ fn exact_mut<const N: usize>(slice: &mut [u8]) -> Result<&mut [u8; N], c_int> {
 unsafe fn mnemonic_args<'a, const N: usize>(
     mnemonic: *const c_char,
     passphrase: *const c_char,
+    extra_input: Option<&str>,
     out: *mut u8,
     out_len: usize,
 ) -> Result<(&'a str, Option<&'a str>, &'a mut [u8; N]), c_int> {
@@ -120,6 +121,19 @@ unsafe fn mnemonic_args<'a, const N: usize>(
     let mnemonic = unsafe { borrow_required_c_str(mnemonic) }?;
     // SAFETY: forwarded to the caller.
     let passphrase = unsafe { borrow_optional_c_str(passphrase) }?;
+    let mut inputs: [(*const u8, usize); 3] = [(std::ptr::null(), 0); 3];
+    let mut n_inputs = 0usize;
+    inputs[n_inputs] = (mnemonic.as_ptr(), mnemonic.len().saturating_add(1));
+    n_inputs += 1;
+    if let Some(p) = passphrase {
+        inputs[n_inputs] = (p.as_ptr(), p.len().saturating_add(1));
+        n_inputs += 1;
+    }
+    if let Some(e) = extra_input {
+        inputs[n_inputs] = (e.as_ptr(), e.len().saturating_add(1));
+        n_inputs += 1;
+    }
+    check_no_aliasing(&inputs[..n_inputs], &[(out, out_len)])?;
     // SAFETY: forwarded to the caller.
     let out = unsafe { borrow_slice_mut(out, out_len) }?;
     Ok((mnemonic, passphrase, exact_mut::<N>(out)?))
@@ -136,6 +150,7 @@ unsafe fn leaf_args<'a>(
     out: *mut u8,
     out_len: usize,
 ) -> Result<(&'a [u8; BIP39_ROOT_SEED_LEN], &'a mut [u8; ROOT_SEED_LEN]), c_int> {
+    check_no_aliasing(&[(root, root_len)], &[(out, out_len)])?;
     // SAFETY: forwarded to the caller.
     let root = exact::<BIP39_ROOT_SEED_LEN>(unsafe { borrow_slice(root, root_len) }?)?;
     // SAFETY: forwarded to the caller.
@@ -161,7 +176,8 @@ fn status(result: Result<(), AbiError>) -> c_int {
 /// not valid UTF-8, or `mnemonic` is not a valid English BIP39 mnemonic.
 /// `PQHS_ERR_BAD_LENGTH` if `out_len` is not `PQHS_BIP39_ROOT_SEED_LEN`.
 /// `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or if `out` is null while
-/// `out_len` is nonzero.
+/// `out_len` is nonzero. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps
+/// `mnemonic` or `passphrase`.
 ///
 /// # Safety
 ///
@@ -179,7 +195,9 @@ pub unsafe extern "C" fn pqhs_bip39_root_seed_from_mnemonic(
 ) -> c_int {
     guard(move || {
         // SAFETY: forwarded to the caller.
-        match unsafe { mnemonic_args::<BIP39_ROOT_SEED_LEN>(mnemonic, passphrase, out, out_len) } {
+        match unsafe {
+            mnemonic_args::<BIP39_ROOT_SEED_LEN>(mnemonic, passphrase, None, out, out_len)
+        } {
             Ok((mnemonic, passphrase, out)) => status(
                 pqhybridsign_abi::bip39_root_seed_from_mnemonic(mnemonic, passphrase, out),
             ),
@@ -201,7 +219,7 @@ pub unsafe extern "C" fn pqhs_bip39_root_seed_from_mnemonic(
 /// is `2^31` or more. `PQHS_ERR_BAD_LENGTH` if `root_len` is not
 /// `PQHS_BIP39_ROOT_SEED_LEN` or `out_len` is not `PQHS_ROOT_SEED_LEN`.
 /// `PQHS_ERR_NULL_POINTER` if `root` or `out` is null while its length is
-/// nonzero.
+/// nonzero. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps `root`.
 ///
 /// # Safety
 ///
@@ -224,6 +242,12 @@ pub unsafe extern "C" fn pqhs_pq_seed(
             Ok(s) => s,
             Err(e) => return e,
         };
+        if let Err(e) = check_no_aliasing(&[(root, root_len)], &[(out, out_len)]) {
+            return e;
+        }
+        if suite.is_stateful() {
+            return crate::error::PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE;
+        }
         // SAFETY: forwarded to the caller.
         match unsafe { leaf_args(root, root_len, out, out_len) } {
             Ok((root, out)) => status(pqhybridsign_abi::pq_seed(suite, root, account, index, out)),
@@ -280,14 +304,18 @@ unsafe fn substrate_seed(
     out: *mut u8,
     out_len: usize,
 ) -> c_int {
+    if mnemonic.is_null() || (out_len > 0 && out.is_null()) {
+        return crate::error::PQHS_ERR_NULL_POINTER;
+    }
     // SAFETY: forwarded to the caller.
-    let path = match unsafe { borrow_optional_c_str(path) } {
-        Ok(p) => p.unwrap_or(""),
+    let path_opt = match unsafe { borrow_optional_c_str(path) } {
+        Ok(p) => p,
         Err(_) => return code_of(AbiError::InvalidDerivationPath),
     };
+    let path_str = path_opt.unwrap_or("");
     // SAFETY: forwarded to the caller.
-    match unsafe { mnemonic_args::<ROOT_SEED_LEN>(mnemonic, password, out, out_len) } {
-        Ok((mnemonic, password, out)) => status(derive(mnemonic, password, path, out)),
+    match unsafe { mnemonic_args::<ROOT_SEED_LEN>(mnemonic, password, path_opt, out, out_len) } {
+        Ok((mnemonic, password, out)) => status(derive(mnemonic, password, path_str, out)),
         Err(e) => e,
     }
 }
@@ -305,7 +333,8 @@ unsafe fn substrate_seed(
 /// non-null `password`) is not valid UTF-8, or `mnemonic` is not a valid
 /// English BIP39 mnemonic. `PQHS_ERR_BAD_LENGTH` if `out_len` is not
 /// `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or
-/// if `out` is null while `out_len` is nonzero.
+/// if `out` is null while `out_len` is nonzero. `PQHS_ERR_ALIASED_BUFFERS`
+/// if `out` overlaps `mnemonic`, `password`, or `path`.
 ///
 /// # Safety
 ///
@@ -397,7 +426,8 @@ pub unsafe extern "C" fn pqhs_substrate_ed25519_seed(
 /// `chain_code_len` is not `PQHS_CHAIN_CODE_LEN`, or if `out_len` is not
 /// `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if the key
 /// derivation function fails. `PQHS_ERR_NULL_POINTER` if a pointer paired
-/// with a nonzero length is null.
+/// with a nonzero length is null. `PQHS_ERR_ALIASED_BUFFERS` if `out`
+/// overlaps `parent` or `chain_code`.
 ///
 /// # Safety
 ///
@@ -416,6 +446,12 @@ pub unsafe extern "C" fn pqhs_derive_hard_junction(
     out_len: usize,
 ) -> c_int {
     guard(move || {
+        if let Err(e) = check_no_aliasing(
+            &[(parent, parent_len), (chain_code, chain_code_len)],
+            &[(out, out_len)],
+        ) {
+            return e;
+        }
         let parent = match unsafe { borrow_slice(parent, parent_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -473,7 +509,8 @@ pub unsafe extern "C" fn pqhs_derive_hard_junction(
 /// `chain_codes_len` is not a multiple of `PQHS_CHAIN_CODE_LEN`, or if
 /// `out_len` is not `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if
 /// the key derivation function fails. `PQHS_ERR_NULL_POINTER` if a pointer
-/// paired with a nonzero length is null.
+/// paired with a nonzero length is null. `PQHS_ERR_ALIASED_BUFFERS` if `out`
+/// overlaps `parent` or `chain_codes`.
 ///
 /// # Safety
 ///
@@ -492,6 +529,12 @@ pub unsafe extern "C" fn pqhs_derive_hard_junction_path(
     out_len: usize,
 ) -> c_int {
     guard(move || {
+        if let Err(e) = check_no_aliasing(
+            &[(parent, parent_len), (chain_codes, chain_codes_len)],
+            &[(out, out_len)],
+        ) {
+            return e;
+        }
         let parent = match unsafe { borrow_slice(parent, parent_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -507,12 +550,9 @@ pub unsafe extern "C" fn pqhs_derive_hard_junction_path(
         if chain_codes.len() % CHAIN_CODE_LEN != 0 {
             return PQHS_ERR_BAD_LENGTH;
         }
-        // A C caller cannot hand this crate a `&[[u8; CHAIN_CODE_LEN]]`
-        // directly, so the flat buffer is split into owned, exact-width
-        // copies here. The length check above guarantees the trailing
-        // remainder `as_chunks` reports is always empty.
+        // Borrow directly as `&[[u8; CHAIN_CODE_LEN]]` without allocating an
+        // unzeroized heap copy of potentially private hard-derivation codes.
         let (whole_chain_codes, _remainder) = chain_codes.as_chunks::<CHAIN_CODE_LEN>();
-        let chain_codes: Vec<[u8; CHAIN_CODE_LEN]> = whole_chain_codes.to_vec();
         let out = match unsafe { borrow_slice_mut(out, out_len) } {
             Ok(s) => s,
             Err(e) => return e,
@@ -521,7 +561,7 @@ pub unsafe extern "C" fn pqhs_derive_hard_junction_path(
             Ok(a) => a,
             Err(e) => return e,
         };
-        match pqhybridsign_abi::derive_hard_junction_path(parent, &chain_codes, out) {
+        match pqhybridsign_abi::derive_hard_junction_path(parent, whole_chain_codes, out) {
             Ok(()) => PQHS_OK,
             Err(e) => code_of(e),
         }
@@ -531,7 +571,7 @@ pub unsafe extern "C" fn pqhs_derive_hard_junction_path(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::PQHS_ERR_NULL_POINTER;
+    use crate::error::{PQHS_ERR_ALIASED_BUFFERS, PQHS_ERR_NULL_POINTER};
     use std::ffi::CString;
 
     // The standard all-zero-entropy BIP39 test vector.
@@ -540,6 +580,59 @@ mod tests {
 
     fn cstr(s: &str) -> CString {
         CString::new(s).unwrap()
+    }
+
+    #[test]
+    fn aliased_seed_buffers_are_rejected_without_ub() {
+        let mut buf = [0x42u8; BIP39_ROOT_SEED_LEN];
+        let code = [0x11u8; CHAIN_CODE_LEN];
+        unsafe {
+            assert_eq!(
+                pqhs_derive_hard_junction(
+                    buf.as_ptr(),
+                    ROOT_SEED_LEN,
+                    code.as_ptr(),
+                    CHAIN_CODE_LEN,
+                    buf.as_mut_ptr(),
+                    ROOT_SEED_LEN,
+                ),
+                PQHS_ERR_ALIASED_BUFFERS
+            );
+            assert_eq!(
+                pqhs_derive_hard_junction_path(
+                    buf.as_ptr(),
+                    ROOT_SEED_LEN,
+                    code.as_ptr(),
+                    CHAIN_CODE_LEN,
+                    buf.as_mut_ptr(),
+                    ROOT_SEED_LEN,
+                ),
+                PQHS_ERR_ALIASED_BUFFERS
+            );
+            assert_eq!(
+                pqhs_pq_seed(
+                    1,
+                    buf.as_ptr(),
+                    BIP39_ROOT_SEED_LEN,
+                    0,
+                    0,
+                    buf.as_mut_ptr(),
+                    ROOT_SEED_LEN,
+                ),
+                PQHS_ERR_ALIASED_BUFFERS
+            );
+            assert_eq!(
+                pqhs_ed25519_bip44_seed(
+                    buf.as_ptr(),
+                    BIP39_ROOT_SEED_LEN,
+                    0,
+                    0,
+                    buf.as_mut_ptr(),
+                    ROOT_SEED_LEN,
+                ),
+                PQHS_ERR_ALIASED_BUFFERS
+            );
+        }
     }
 
     #[test]
@@ -788,5 +881,48 @@ mod tests {
             );
         }
         assert_eq!(stepwise, path);
+    }
+
+    #[test]
+    fn pq_seed_checks_suite_family_before_root_length_and_substrate_checks_null_before_path_utf8() {
+        let short_root = [0u8; 4];
+        let mut out = [0u8; ROOT_SEED_LEN];
+        let bad_utf8: [c_char; 2] = [-1, 0];
+        let mnemonic = cstr(PHRASE);
+        // SAFETY: all pointers are either null under test or live local arrays.
+        unsafe {
+            assert_eq!(
+                pqhs_pq_seed(
+                    5,
+                    short_root.as_ptr(),
+                    short_root.len(),
+                    0,
+                    0,
+                    out.as_mut_ptr(),
+                    out.len(),
+                ),
+                crate::error::PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE
+            );
+            assert_eq!(
+                pqhs_substrate_ed25519_seed(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    bad_utf8.as_ptr(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                ),
+                PQHS_ERR_NULL_POINTER
+            );
+            assert_eq!(
+                pqhs_substrate_sr25519_seed(
+                    mnemonic.as_ptr(),
+                    std::ptr::null(),
+                    bad_utf8.as_ptr(),
+                    std::ptr::null_mut(),
+                    out.len(),
+                ),
+                PQHS_ERR_NULL_POINTER
+            );
+        }
     }
 }

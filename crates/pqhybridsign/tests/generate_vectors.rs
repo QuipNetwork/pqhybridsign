@@ -125,7 +125,7 @@ fn generate_lattice_vectors() -> std::io::Result<()> {
 const ED25519_LABEL: &[u8] = b"hybrid-ed25519-mldsa44-v1\0";
 
 /// Emit one weak-key vector for `msg`, checking as it is generated that
-/// `ed25519-zebra` (ZIP-215) accepts it, this crate's `Ed25519::verify`
+/// `ed25519-zebra` (ZIP-215) accepts it, this crate's strict `Ed25519::verify`
 /// rejects it, the cofactorless equation fails on this concrete message (not
 /// merely on average), and it is rejected for a small-order reason too. This
 /// panics rather than emit a vector that lacks one of these properties.
@@ -140,7 +140,10 @@ fn emit_zip215_negative(description: &str, msg: &[u8]) {
         zebra_accepts,
         "{description}: expected ed25519-zebra (ZIP-215) to accept this vector"
     );
-    assert!(!bool::from(Ed25519::verify(&pk, msg, ED25519_LABEL, &sig)));
+    assert!(
+        !bool::from(Ed25519::verify(&pk, msg, ED25519_LABEL, &sig)),
+        "{description}: expected strict Ed25519::verify to reject this vector"
+    );
 
     let outcome = strict::check(&pk, msg, &sig);
     assert!(

@@ -39,8 +39,10 @@ caller-supplied durable leaf journal, which
 records a leaf before its signature returns. That durability stops a
 JavaScript secret key handle from forking its counter. A bare
 `structuredClone` or a second reference would otherwise fork it and destroy
-the key's post-quantum security. `verify`, `verifyWithStoredPublicKey` and
-the length accessors work as documented for every suite.
+the key's post-quantum security. `verify` and the length accessors work across
+all six suites, while `verifyStateful`, `verifyStateless`,
+`verifyWithStoredPublicKeyStateful`, and `verifyWithStoredPublicKeyStateless`
+provide path-separated verification for ED-SH and SR-SH.
 
 A recovery phrase derives each half of a key on its own path.
 `bip39RootSeedFromMnemonic` gives the BIP-39 root seed. From it, `pqSeed` gives

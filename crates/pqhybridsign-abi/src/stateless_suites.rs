@@ -48,6 +48,9 @@ fn keygen_from_seed_unwiped(
     sk_out: &mut [u8],
     pk_out: &mut [u8],
 ) -> Result<(), AbiError> {
+    if matches!(suite, Suite::EdSh | Suite::SrSh) {
+        return Err(AbiError::WrongEntryPointForSuite);
+    }
     let seed: &[u8; 32] = seed.try_into().map_err(|_| AbiError::BadLength)?;
     match suite {
         Suite::EdMl44 => {
@@ -96,6 +99,9 @@ fn keygen_from_component_seeds_unwiped(
     sk_out: &mut [u8],
     pk_out: &mut [u8],
 ) -> Result<(), AbiError> {
+    if matches!(suite, Suite::EdSh | Suite::SrSh) {
+        return Err(AbiError::WrongEntryPointForSuite);
+    }
     let classical: &[u8; 32] = classical_seed.try_into().map_err(|_| AbiError::BadLength)?;
     match suite {
         Suite::EdMl44 => {
@@ -334,5 +340,21 @@ mod tests {
             sign_deterministic(Suite::EdMl44, &sk, b"msg", b"", b"n", &mut short_sig),
             Err(AbiError::OutputBufferTooSmall)
         );
+    }
+
+    #[test]
+    fn keygen_checks_suite_family_before_seed_length() {
+        let mut sk = [0u8; 16];
+        let mut pk = [0u8; 16];
+        for suite in [Suite::EdSh, Suite::SrSh] {
+            assert_eq!(
+                keygen_from_seed(suite, &[], &mut sk, &mut pk),
+                Err(AbiError::WrongEntryPointForSuite)
+            );
+            assert_eq!(
+                keygen_from_component_seeds(suite, &[], &[], &mut sk, &mut pk),
+                Err(AbiError::WrongEntryPointForSuite)
+            );
+        }
     }
 }

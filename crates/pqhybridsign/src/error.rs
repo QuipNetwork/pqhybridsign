@@ -191,6 +191,35 @@ impl std::error::Error for Error {}
 /// Result alias for this crate.
 pub type Result<T> = core::result::Result<T, Error>;
 
+/// Run `write` against `out`, and zero `out` if `write` returns `Err` or
+/// unwinds with a panic.
+///
+/// Composite signing, rotation, and VRF proving write two independent halves
+/// into `out`. If the second half fails or panics after the first wrote
+/// bytes, leaving the first half behind in a reused buffer could pair it with
+/// stale bytes from a previous call. `out` holds public data, so a plain fill
+/// is enough.
+pub(crate) fn clear_on_error<T>(
+    out: &mut [u8],
+    write: impl FnOnce(&mut [u8]) -> Result<T>,
+) -> Result<T> {
+    struct ClearUnlessDisarmed<'a> {
+        out: &'a mut [u8],
+        armed: bool,
+    }
+    impl Drop for ClearUnlessDisarmed<'_> {
+        fn drop(&mut self) {
+            if self.armed {
+                self.out.fill(0);
+            }
+        }
+    }
+    let mut guard = ClearUnlessDisarmed { out, armed: true };
+    let result = write(guard.out);
+    guard.armed = result.is_err();
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

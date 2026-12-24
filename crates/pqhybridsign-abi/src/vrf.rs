@@ -508,6 +508,9 @@ fn derive_suite<S: StatefulSuite>(
 where
     S::Classical: ClassicalVrf,
 {
+    if pk_out.len() != S::VERIFY_PUBLIC_KEY_LEN {
+        return Err(AbiError::BadLength);
+    }
     let (key, pk) = vrf::derive_stateless_key::<S>(root)?;
     write_exact(pk_out, pk.as_ref())?;
     Ok(key)
@@ -816,17 +819,10 @@ mod tests {
     #[test]
     fn the_output_does_not_move_with_the_nonce() {
         // The property the construction rests on: a prover cannot re-roll for a
-        // better value. Asserting only that the outputs match would also pass if
-        // nothing were ever hedged, so the sr25519 suites additionally assert
-        // that the proof bytes DID differ -- that is what makes the stable
-        // output meaningful rather than trivial.
-        //
-        // EdMl44/EdFn512 are ed25519: RFC 9381 derives the ECVRF nonce from the key and
-        // input, so their proofs are deterministic and must NOT be asserted to
-        // differ.
-        const HEDGED: [Suite; 2] = [Suite::SrMl44, Suite::SrFn512];
-        const DETERMINISTIC: [Suite; 2] = [Suite::EdMl44, Suite::EdFn512];
-
+        // better value. Every stateless suite hedges its post-quantum binding
+        // signature with the caller's RNG (and sr25519 suites also hedge their
+        // classical DLEQ proof), so asserting that the proof bytes DID differ
+        // makes the stable output check meaningful rather than trivial.
         for suite in STATELESS {
             let (sk, pk) = keypair(suite);
             let mut a = vec![0u8; vrf_proof_len(suite).unwrap()];
@@ -840,20 +836,11 @@ mod tests {
             vrf_make_bytes(suite, &pk, INPUT, &b[..nb], OUT_CTX, &mut out_b).unwrap();
             assert_eq!(out_a, out_b, "{suite:?} output moved with the nonce");
 
-            if HEDGED.contains(&suite) {
-                assert_ne!(
-                    a[..na],
-                    b[..nb],
-                    "{suite:?} hedges its nonce, so two proofs must differ"
-                );
-            }
-            if DETERMINISTIC.contains(&suite) {
-                assert_eq!(
-                    a[..na],
-                    b[..nb],
-                    "{suite:?} ignores the rng, so two proofs must be identical"
-                );
-            }
+            assert_ne!(
+                a[..na],
+                b[..nb],
+                "{suite:?} hedges its binding signature, so two proofs must differ"
+            );
         }
     }
 
@@ -1197,5 +1184,16 @@ mod tests {
             vrf_prove_stateless(&key, &mut budget, INPUT, &mut OsRng, &mut proof).unwrap_err(),
             AbiError::StatelessBudgetExhausted
         );
+    }
+
+    #[test]
+    fn vrf_stateless_key_derive_preflights_pk_out_length() {
+        for suite in [Suite::EdSh, Suite::SrSh] {
+            let mut wrong_pk = [0u8; 7];
+            assert_eq!(
+                VrfStatelessKey::derive(suite, &[0u8; ROOT_SEED_LEN], &mut wrong_pk).err(),
+                Some(AbiError::BadLength)
+            );
+        }
     }
 }
