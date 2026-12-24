@@ -11,7 +11,7 @@ Branch `internal-formalization` fixes all 11 violations (`IF-01` through `IF-11`
 | IF-01 | `2cd3a79` | Added `SecretSha256`, `SecretHmacSha256`, and `SecretHkdfSha256` (`Zeroize + ZeroizeOnDrop`) over `sha2::compress256`, and wired them into `derive.rs` and `mnemonic.rs::bip32_ed25519_root` | `secret_sha256_matches_fips_180_4_and_boundaries`, `secret_hmac_sha256_matches_rfc_4231_and_wipes_state`, `secret_hkdf_sha256_matches_rfc_5869_and_enforces_max_len` |
 | IF-02 | `8f83937` | Added pure-Rust RFC 7693 `SecretBlake2b256` (`Zeroize + ZeroizeOnDrop`) and wired it into `mnemonic.rs::substrate_ed25519_seed` and `chain_codes` with pre-sized `Zeroizing<Vec>` | `secret_blake2b256_matches_blake2_crate_and_wipes_state`, `mnemonic::tests::*` |
 | IF-03 | `fb32807` | Pre-sized `Zeroizing<String>` directly in `mnemonic.rs::normalize_mnemonic` | `mnemonic::tests::inputs_normalize_as_hd_ts_does` |
-| IF-04 | `2fda687` | Added wrapper-level `SecretSha512` hedged seed mixing in `Sr25519::sign` (`HEDGED_SEED_DOMAIN`) and `Sr25519::vrf_evaluate` (`VRF_HEDGED_SEED_DOMAIN`) | `hedged_sign_defends_against_stuck_rng_and_separates_from_deterministic`, `hedged_vrf_evaluate_separates_from_deterministic_and_keeps_unique_pre_output` |
+| IF-04 | `2fda687` | Added wrapper-level `SecretSha512` hedged seed mixing in `Sr25519::sign` (`HEDGED_SEED_DOMAIN`) and `Sr25519::vrf_evaluate` (`VRF_HEDGED_SEED_DOMAIN`). This changes the 64-byte sr25519 proof of a hedged VRF; the pre-output and VRF output are unchanged. The SR-SH (H6) VRF vectors of all four SHRINCS profiles were regenerated for it in `e19aad7`, and a pre-IF-04 verifier accepts the new proofs | `hedged_sign_defends_against_stuck_rng_and_separates_from_deterministic`, `hedged_vrf_evaluate_separates_from_deterministic_and_keeps_unique_pre_output` |
 | IF-05 | `105e563` | Enforced `1..=MAX_STATEFUL_SIGNATURES_LIMIT` (`4096`) in `ShrincsScheme::max_signatures_from_vk` | `max_signatures_from_vk_rejects_zero_and_above_limit` |
 | IF-06 | `ec4c5fa` | Rejected all-zero `payload.next_commitment` before budget charge in `sign_rotation` and constant-time in `verify_rotation` | `valid_authorization_cannot_install_an_all_zero_next_commitment` |
 | IF-07 | `273b035` | Zeroized heap `M'` and `M'_rotation` frames, moved `classical_sign` before `spend_stateless_budget`, enforced `precheck` in `verify_stateless_bound`, and checked `valid_action_context` before stateless SHRINCS signing | `stateful_composite::tests::*`, `rotation::tests::*`, `vrf::tests::*` |
@@ -72,6 +72,32 @@ Round 3 documentation finding `R3-10` is synchronized directly in commit `a0aeb0
 | R4-02 | `63585c8` | Updated `strip_lean_comments_and_strings` in `scripts/check-formal.sh` to recognize zero-hash Lean 4 raw strings (`r"..."`) with `?` and `!` in the preceding identifier-character guard, and changed `ENV_AUDIT_HEADER` and `ownModIdxs` to discover and audit every `*.lean` module under `formal/` (excluding `.lake/`) | `shellcheck scripts/check-formal.sh`, `bash scripts/check-formal.sh` |
 
 Round 4 documentation finding `R4-03` updates the workspace root `README.md` (`ED-SH` and `SR-SH` WebAssembly signing callbacks and path-separated verification APIs, removing the stale `verifyWithStoredPublicKey` reference) and synchronizes this remediation record and `formal-specification-report.md` with exact commit hashes for `R4-01` and `R4-02`.
+
+## Merge into `audit-october-2026`
+
+Status: merged ahead of any external retest. On 2026-12-24, on the project
+owner's decision, this branch was merged into `audit-october-2026` by !49
+(`38125a3`). It contains the internal audit branch `internal-october-2026`
+(!48, `817734a`), which GitLab then marked merged.
+
+| Item | Value |
+|---|---|
+| Head before the merge | `4f72e16` |
+| Sync merge | `bc8e042`: merges `audit-october-2026` at `c275fa3` (after the CertiK and Grego merges) into this branch. `scripts/cooldown-allowlist.toml` takes the target's side, which keeps the fips204 0.5.2 cooldown entry until 2026-12-27 19:20 UTC |
+| Vector regeneration | `e19aad7`: the SR-SH (H6) VRF vectors after IF-04 (see the IF-04 row) |
+| Merge into `audit-october-2026` | `38125a3`, the merge of !49 (parents `c275fa3` and `e19aad7`). Pipelines: !49 at `e19aad7`, 3244814635, passed; `audit-october-2026` at `38125a3`, 3244895814 |
+
+**Consensus note (F-02).** The internal audit's F-02 (`eba71f8`, recorded in
+`audits/October2026/internal/pqhybridsign-remediation.md`) replaces CertiK
+QPA-01's ed25519 rule, ZIP-215 with small-order public keys refused, by strict
+RFC 8032 verification: canonical `s`, `A` and `R`, small-order `A` and `R`
+refused, and the cofactorless equation. Honest signatures and all vectors still
+verify, but the two rules disagree on some adversarial signatures. The Quip
+`polkadot-sdk` fork's H2 verification delegates to this crate. So once the fork
+and `quip-validator` move to this version, nodes on the old and new versions
+can disagree on such signatures. **It is a consensus-rule change: deploy it
+only as a coordinated relaunch, with every validator on the new binary, never
+as a rolling upgrade.**
 
 ## Zero-dependency supply chain policy
 
