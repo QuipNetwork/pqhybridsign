@@ -439,3 +439,92 @@ fn composite_verifiers_reject_a_weak_classical_key_even_with_valid_pq_signatures
         &pk, b"message", b"ctx", &sig
     ));
 }
+
+/// Two strict RFC 8032 refusals that the vectors above do not reach: a
+/// non-canonical `s` that reduces to a valid one, and an identity `R`. Each
+/// test first shows that the forged signature satisfies the verification
+/// equation, so the named check is the only thing that refuses it.
+mod canonical_s_and_small_order_r {
+    use super::*;
+    use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
+    use curve25519_dalek::edwards::EdwardsPoint;
+    use curve25519_dalek::scalar::clamp_integer;
+    use sha2::{Digest, Sha512};
+
+    /// The group order L = 2^252 + 27742317777372353535851937790883648493,
+    /// little-endian.
+    const L: [u8; 32] = [
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
+        0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+    ];
+
+    /// F-02: strict RFC 8032 requires a canonical `s < L`. Anyone holding a
+    /// valid signature `(R, s)` can form `(R, s + L)`, which reduces to the
+    /// same scalar, so only the canonical-`s` check refuses it.
+    #[test]
+    fn an_s_plus_l_malleation_of_a_valid_signature_is_rejected() {
+        let (sk, pk) = keypair(5);
+        let msg = b"canonical s";
+        let mut sig = [0u8; 64];
+        Ed25519::sign_deterministic(&sk, msg, &[], LABEL, &mut sig).expect("sign");
+        assert!(bool::from(Ed25519::verify(&pk, msg, LABEL, &sig)));
+        let original_s: [u8; 32] = sig[32..].try_into().unwrap();
+
+        let mut carry = 0u16;
+        for (i, l) in L.iter().enumerate() {
+            let v = u16::from(sig[32 + i]) + u16::from(*l) + carry;
+            sig[32 + i] = v.to_le_bytes()[0];
+            carry = v >> 8;
+        }
+        assert_eq!(carry, 0);
+        let malleated_s: [u8; 32] = sig[32..].try_into().unwrap();
+        // s + L reduces to s, so only the canonical-s check can refuse it.
+        assert_eq!(
+            Scalar::from_bytes_mod_order(malleated_s).to_bytes(),
+            original_s
+        );
+        assert!(bool::from(
+            Scalar::from_canonical_bytes(malleated_s).is_none()
+        ));
+        assert!(
+            !bool::from(Ed25519::verify(&pk, msg, LABEL, &sig)),
+            "s + L must be refused"
+        );
+    }
+
+    /// F-02 and QPA-01: a small-order `R` must be refused. With a prime-order
+    /// `A`, the only small-order `R` that satisfies the cofactorless equation
+    /// is the identity, and only the key holder can produce one (`s = k * a`).
+    /// The small-order check on `R` is what refuses it.
+    #[test]
+    fn an_identity_r_signed_by_the_key_holder_is_rejected() {
+        let (sk, pk) = keypair(7);
+        let h = Sha512::digest(&sk[..32]);
+        let mut a_bytes = [0u8; 32];
+        a_bytes.copy_from_slice(&h[..32]);
+        let a = Scalar::from_bytes_mod_order(clamp_integer(a_bytes));
+        let a_point = CompressedEdwardsY(pk).decompress().expect("valid pk");
+        assert_eq!(ED25519_BASEPOINT_POINT * a, a_point);
+        assert!(a_point.is_torsion_free());
+
+        let r_bytes = EdwardsPoint::identity().compress().to_bytes();
+        let msg = b"identity R";
+        let mut hh = Sha512::new();
+        hh.update(r_bytes);
+        hh.update(pk);
+        hh.update(msg);
+        let k = Scalar::from_hash(hh);
+        let s = k * a;
+        let mut sig = [0u8; 64];
+        sig[..32].copy_from_slice(&r_bytes);
+        sig[32..].copy_from_slice(s.as_bytes());
+
+        // The cofactorless equation holds: [s]B - [k]A = O = R.
+        let r_prime = EdwardsPoint::vartime_double_scalar_mul_basepoint(&k, &(-a_point), &s);
+        assert_eq!(r_prime, EdwardsPoint::identity());
+        assert!(
+            !bool::from(Ed25519::verify(&pk, msg, LABEL, &sig)),
+            "a small-order R must be refused"
+        );
+    }
+}
