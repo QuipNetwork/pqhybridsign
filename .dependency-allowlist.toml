@@ -1,0 +1,12 @@
+# Dependency-gate allowlist (quip.network/ci-templates, templates/dependency-gate.yml).
+# Each entry lets one exact release pass the 7-day age limit on stable tags.
+# See https://gitlab.com/quip.network/ci-templates#the-allowlist
+
+[[allow]]
+ecosystem = "cargo"
+name = "fips204"
+version = "0.5.2"
+# From .cargo_vcs_info.json in the crates.io package; the package's SHA-256
+# 686fa7143ab7926c3e84a2bbe09714e91c21712da1ad03797faf7d5c6ce5e16f matches Cargo.lock.
+commit = "efc34cf316af5b28953ae9b1933bfafbfce491ff"
+reason = "pqhybridsign 0.2.0 requires fips204 0.5.2, which fixes RUSTSEC-2026-0682 and RUSTSEC-2026-0707 in 0.4.6. Published 2026-12-20, so it passes the age limit on 2026-12-27; the owner approved releasing before that on 2026-12-25. Remove this entry in the first change after 2026-12-27."
