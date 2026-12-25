@@ -38,14 +38,14 @@ The T1 tests (see [T1](#t1-the-two-closing-tests)) run in the `test-debug`, `tes
 
 | Outcome | N | Findings |
 |---|---|---|
-| **Fixed, and a regression test exercises the fix, green in CI** | **17** | QPA-01 (as replaced by F-02), QPA-02, QPA-04, QPA-05, QPA-06, QPA-07, QPA-08, QPA-12; F-01, F-02, F-03, F-04, F-06; IF-05, IF-06, IF-11; W2-002 |
-| **Fixed and tested, but part of the fix has no test** | **8** | QPA-03, QPA-09, QPA-10, QPA-11, IF-04, IF-08, IF-09, IF-10 |
+| **Fixed, and a regression test exercises the fix, green in CI** | **16** | QPA-01 (as replaced by F-02), QPA-02, QPA-04, QPA-05, QPA-06, QPA-07, QPA-08, QPA-12; F-01, F-03, F-04, F-06; IF-05, IF-06, IF-11; W2-002 |
+| **Fixed and tested, but part of the fix has no test** | **9** | QPA-03, QPA-09, QPA-10, QPA-11, F-02, IF-04, IF-08, IF-09, IF-10 |
 | **Fixed, no test exercises the fix** (zeroization a unit test can't observe, or a property true by construction) | **6** | F-05, IF-01, IF-02, IF-03, IF-07, W2-003 |
 | **Documentation only** (design choice, discussion item or doc fix) | **4** | QPA-13 (Discussion), F-07 and F-08 (documented design choices), F-09 (rustdoc fix) |
 | **Open in the records** | **0** | No finding is recorded as open or won't-fix. [Open items](#open-items) lists what the records leave pending or accept, and what 0.2.0 does not resolve |
 | Hacken, fix in pqhybridsign | 3 (+4 pin-dependent: F-2026-20524, F-2026-20514, F-2026-20519, F-2026-20521) | F-2026-20494 is tested. F-2026-20496 has no direct pqhybridsign test, but has consumer tests in the SDK and the validator. F-2026-20520 is mostly SDK code with no SDK test; its library side is QPA-03 |
 
-F-02 moved into the first row with T1, which closes its two testable gaps (gaps 1 and 3 below). Its remaining branch, gap 2, is not testable by construction.
+F-02: T1 (`39658ec`) closes gaps 1 (canonical `s`) and 3 (small-order R); gap 2 (canonical R/A inside `verify`) has no isolated test and no known black-box construction.
 
 **Every fix commit the records name is an ancestor of `26f3692`** [V]. The one exception is `cd07e2c`, which is a polkadot-sdk commit and not a pqhybridsign one.
 
@@ -55,7 +55,7 @@ F-02 moved into the first row with T1, which closes its two testable gaps (gaps 
 
 ## T1: the two closing tests
 
-T1 (`39658ec`) adds two tests to `crates/pqhybridsign/tests/ed25519_strict.rs`, in the module `canonical_s_and_small_order_r`. Each test first shows that its forged signature satisfies the verification equation, so the named check is the only thing that refuses it.
+T1 (`39658ec`) adds two tests to `crates/pqhybridsign/tests/ed25519_strict.rs`, in the module `canonical_s_and_small_order_r`. Each test first shows that its forged signature would pass every other check: the `s + L` signature reduces to the original valid `s`, and the identity-`R` signature satisfies the cofactorless equation. So the named check is the only thing that refuses it.
 
 - **`an_s_plus_l_malleation_of_a_valid_signature_is_rejected`** (F-02, canonical `s`). It turns a valid `(R, s)` into `(R, s + L)`, which reduces to the same scalar.
 - **`an_identity_r_signed_by_the_key_holder_is_rejected`** (F-02 and QPA-01, small-order `R`). `R` is the identity, and `s = k·a` is made by the key holder. The cofactorless equation holds.
@@ -77,14 +77,15 @@ The tree was restored and clean after the controls.
    - Strict RFC 8032 requires the refusal, and the record claims it.
    - A regression would make signatures malleable by third parties: anyone holding a valid signature could make a second one, which is a consensus-relevant change.
    - `an_s_plus_l_malleation_of_a_valid_signature_is_rejected` is green at T1 and red under NC-F02d.
-2. **F-02: canonical R and canonical A inside `verify` are not testable by construction** [V: controls NC-F02f and NC-F02g, lax decoding of only R or only A inside `verify`, leave the suite green].
+2. **F-02: no isolated regression test for canonical R or canonical A inside `verify`** [V: controls NC-F02f and NC-F02g, lax decoding of only R or only A inside `verify`, leave the suite green].
    - Canonical A at admission (`public_key_is_valid`) is tested: control NC-F02b, the y ∈ 2..18 alias loop in `ed25519_strict.rs`, and the validator's genesis admission probe.
-   - **Why no black-box test can reach these branches** [I]:
+   - **Why no straightforward black-box construction is known** [I]:
      - A test needs a signature that lax decoding accepts and strict decoding refuses.
      - An honest signature can't be re-encoded. `k = SHA-512(R_bytes ‖ A_bytes ‖ M)` hashes the encoded bytes, so a different encoding of the same point changes `k`, and `[s]B = R + [k]A` then fails under both decoders.
      - A signature made directly over a non-canonical encoding needs R (or A) to be a point with y < 19, the only non-small-order points with aliases, and with a known discrete log.
      - Mixed-order points don't help either. For R = P′ + T, choosing `k` can satisfy the torsion part, but the prime-order part still needs the discrete log of P′. The same holds for A.
-   - A regression here would be just as hard to trigger in production.
+   - Whether another construction exists is open.
+   - If none does, a regression here would be just as hard to trigger in production [I].
    - The practical guards are structural: a source pin on `decode_canonical_point(r_bytes)` and `decode_canonical_point(pk)` in `verify`, or decoding through the one helper the admission tests already pin.
 3. **F-02 / QPA-01, the small-order screen on R: closed by T1 (`39658ec`).**
    - Before T1, deleting only `|| r_point.is_small_order()` (control NC-F02e) left the crate at 433/0.
@@ -166,7 +167,7 @@ The SDK record lists 20 Hacken findings and the validator record lists 27. Toget
 |---|---|---|
 | F-2026-20494 | Low | Both records say that after the sync, CertiK QPA-01/02 and internal F-02 (strict RFC 8032) in pqhybridsign 0.2.0 stand, and that the fork delegates to them [V]. Tested in the library: `non_canonical_public_key_and_commitment_encodings_are_rejected`, `composite_verifiers_reject_a_weak_classical_key_even_with_valid_pq_signatures` (EdFn512 = H2), `fixed_and_delta_suites_reject_identity_with_a_valid_pq_signature` (SrFn512 = H4), all green in `test-debug`, `test-release` and `profile-matrix` |
 | F-2026-20496 | Low | Both records say the fix is CertiK's derivation in pqhybridsign 0.2.0: the HKDF junction on raw seeds (already in 0.1.0) plus the `mnemonic` split derivation (QPA-03) [V]. See gap 11 |
-| F-2026-20520 | Low | The SDK record says "CertiK's fix (`cd07e2c`) stands". **`cd07e2c` is an SDK commit, not a pqhybridsign commit.** The library-side part is the QPA-03 `Zeroizing` work in pqhybridsign, which the C residue check covers on the C ABI [V] |
+| F-2026-20520 | Low | The SDK record says "CertiK's fix (`cd07e2c`) stands". **`cd07e2c` is an SDK commit, not a pqhybridsign commit.** The library-side part is the QPA-03 work in pqhybridsign. On the C ABI the residue check covers its stack wipe; the per-site `Zeroizing` wipes have no test (gap 4) [V] |
 
 ### Pin-dependent: the fix is outside pqhybridsign, but the record ties it to pqhybridsign behaviour or to the pin
 

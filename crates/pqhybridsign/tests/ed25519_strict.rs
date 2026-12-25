@@ -442,8 +442,10 @@ fn composite_verifiers_reject_a_weak_classical_key_even_with_valid_pq_signatures
 
 /// Two strict RFC 8032 refusals that the vectors above do not reach: a
 /// non-canonical `s` that reduces to a valid one, and an identity `R`. Each
-/// test first shows that the forged signature satisfies the verification
-/// equation, so the named check is the only thing that refuses it.
+/// test first shows that the forged signature would pass every other check
+/// (`s + L` reduces to the original valid `s`; the identity `R` satisfies the
+/// cofactorless equation), so the named check is the only thing that refuses
+/// it.
 mod canonical_s_and_small_order_r {
     use super::*;
     use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
