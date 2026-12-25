@@ -15,21 +15,15 @@ functions are removed or changed, and every version field is 0.2.0.
 
 ### Consensus-relevant changes
 
-Three changes matter to a chain that checks these signatures or proofs in
-consensus. The first two change what verifies, so a node running 0.1.0 and
-a node running 0.2.0 disagree on the same input. The third, on its own,
-changes only the bytes a signer or prover produces for a given RNG output,
-not what verifies; test vectors and anything that reproduces or compares
-those bytes differ. Such a chain must not mix the two releases. Each entry
+Two changes alter what verifies, so a node running 0.1.0 and a node
+running 0.2.0 disagree on the same input. A chain that checks these
+signatures or proofs in consensus must not mix the two releases. Each entry
 is described in full under Changed below.
 
 - The message framing: `M'` starts with `0x02` and commits to the full
   composite public key. Deploy only via coordinated relaunch.
 - Ed25519 verification is strict RFC 8032 (F-02), in place of ZIP-215.
   Deploy only via coordinated relaunch.
-- Hedged sr25519 signatures and VRF proofs change bytes with the hedged
-  nonce seed (IF-04); verification does not change. Deploy only via
-  coordinated relaunch.
 
 ### Changed
 
@@ -122,13 +116,17 @@ is described in full under Changed below.
   17 KiB for seed derivation and for ED-SH and SR-SH (10 KiB before).
   Deriving VRF output bytes needs 125 KiB for the ML-DSA suites (96 KiB
   before) and 17 KiB for the others. Verification is not changed.
-- SR-SH VRF proof bytes change with the hedged sr25519 nonce seed (IF-04):
-  the same key, input and RNG now give a different 64-byte sr25519 proof.
-  The pre-output and the VRF output are unchanged. The SR-SH (H6) vectors
-  of all four SHRINCS profiles are regenerated. The same seed derivation
-  hedges every sr25519 signature (SrMl44, SrFn512, SrSh), so for a fixed RNG
-  their bytes change too. Verification is not changed. Deploy only via
-  coordinated relaunch.
+
+### Vector and reproducibility changes
+
+- The hedged sr25519 nonce seed (IF-04) changes the bytes that every hedged
+  sr25519 signature and VRF proof produces for the same key, input and RNG
+  output. This covers the sr25519 half of SrMl44, SrFn512 and SrSh, both
+  for signing and for VRF evaluation. The VRF pre-output and output are
+  unchanged, and verification is not changed: the seed derivation does
+  not affect what verifies. Golden vectors and any test that compares
+  produced bytes need regenerating. The SR-SH (H6) vectors of all four
+  SHRINCS profiles are regenerated.
 
 ### Removed
 
