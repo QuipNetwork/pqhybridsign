@@ -59,8 +59,11 @@ workflow:
     - if: $CI_COMMIT_BRANCH
     - if: $CI_COMMIT_TAG
 
-# Only the tag-only publish jobs still run on this image and its setup. Every
-# other job extends `.toolchain` below.
+# No job runs on this image. Every job that compiles or runs a Rust or Node
+# tool extends `.toolchain` below, publish jobs included, and the rest
+# (build-toolchain-image, smoke:python, release:pypi, release:notes and the
+# dependency-gate jobs) name their own pinned image. It stays as the fallback
+# for a job that names none.
 #
 # Every job can be cancelled by a newer pipeline on the same ref, except the
 # publish jobs, which set `interruptible: false`. Jobs that set no timeout of
@@ -80,7 +83,6 @@ default:
 # The gate runs in the dep-gate image, which has no rustup. Without this the
 # global default before_script (rustup component add) fails both jobs.
 variables:
-  NODE_MAJOR: "24"
   # The first 16 hex digits of the SHA-256 of .gitlab/ci-toolchain.Dockerfile.
   # Change both together; build-toolchain-image fails when they disagree.
   TOOLCHAIN_TAG: "b781f7168aa0aec7"
@@ -120,25 +122,24 @@ build-toolchain-image:
   tags: [docker, amd64]
   before_script: []
 
-.setup-node:
+# The release build must use the toolchain the image was built with, which is
+# the one the tests ran on. rust-toolchain.toml says `channel = "stable"`.
+# Inside the image that names the `stable` toolchain installed when the image
+# was built (the Dockerfile asserts it equals RUST_STABLE), and rustup never
+# updates an installed toolchain on its own. On an image without a `stable`
+# toolchain, rustup would instead download the current stable and build with
+# it. Turning auto-install off makes that case an error, and the check reads
+# the pin from the Dockerfile, so it cannot drift from the image.
+.pinned-rust:
   script:
-    # One block with pipefail, because `curl ... | bash -` reports only bash's
-    # status. bash reading an empty stdin exits 0, so a failed or truncated
-    # download would leave the pipeline believing the repository had been
-    # added and fail later, somewhere unrelated.
+    - rustup set auto-install disable
     - |
       set -euo pipefail
-      curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash -
-    - apt-get install -y --no-install-recommends nodejs
-    # Assert the major rather than printing it. The nodesource script chooses
-    # the version, so this is the only place that can catch it installing
-    # something other than what the jobs below assume. The npm package
-    # declares engines.node >= 20; Debian bookworm's apt nodejs is 18.
-    - |
-      set -euo pipefail
-      HAVE="$(node --version)"
-      if [ "${HAVE%%.*}" != "v${NODE_MAJOR}" ]; then
-          echo "expected node ${NODE_MAJOR}.x, got ${HAVE}" >&2
+      want="$(sed -n 's/^ARG RUST_STABLE=//p' .gitlab/ci-toolchain.Dockerfile)"
+      have="$(rustc --version | cut -d' ' -f2)"
+      echo "rustc ${have}; ci-toolchain:${TOOLCHAIN_TAG} pins ${want}"
+      if [ -z "$want" ] || [ "$have" != "$want" ]; then
+          echo "release jobs build with rustc ${want:-<unset>} from ci-toolchain:${TOOLCHAIN_TAG}, found ${have}" >&2
           exit 1
       fi
 
@@ -830,6 +831,8 @@ release:validate:
     - job: python
   dependencies: []
   timeout: 20m
+  before_script:
+    - !reference [.pinned-rust, script]
   script:
     # The C library tarball carries the tag in its name on a tag pipeline,
     # and the short SHA otherwise, so a branch artifact is never mistaken
@@ -933,6 +936,7 @@ smoke:typescript:
     - node dist/roundtrip.js
 
 release:npm:
+  extends: .toolchain
   stage: release
   interruptible: false
   <<: *on-release-tag
@@ -958,11 +962,10 @@ release:npm:
     SIGSTORE_ID_TOKEN:
       aud: sigstore
   timeout: 30m
-  before_script:
-    - apt-get update
-    - !reference [.setup-node, script]
-    # 11.5.1 is the floor for OIDC trusted publishing.
-    - npm install -g npm@latest
+  # Node and npm come from the CI image. Node is checksum-pinned there, and
+  # the npm it bundles (11.19.1 with node 24.22.3) is above the 11.5.1 floor
+  # for OIDC trusted publishing, which the preflight below still enforces.
+  before_script: []
   script:
     # Preflight, because npm reports a rejected or missing OIDC token as
     # ENEEDAUTH, which sends you looking for a password this pipeline
@@ -1098,6 +1101,7 @@ release:pypi:
 # compiled against; rebuilding here would attach an object no smoke test
 # ever exercised.
 release:clib:
+  extends: .toolchain
   stage: release
   interruptible: false
   <<: *on-release-tag
@@ -1122,6 +1126,7 @@ release:clib:
     expire_in: never
 
 release:crates:
+  extends: .toolchain
   stage: crates
   interruptible: false
   <<: *on-release-tag
@@ -1148,8 +1153,10 @@ release:crates:
     CRATES_IO_ID_TOKEN:
       aud: crates.io
   timeout: 30m
+  # jq and curl come from the CI image. `cargo publish` verify-builds the
+  # package, so this job compiles and runs on the pinned toolchain.
   before_script:
-    - apt-get update && apt-get install -y --no-install-recommends jq
+    - !reference [.pinned-rust, script]
   script:
     # Assignment and export are separate statements. `export VAR=$(cmd)`
     # takes its exit status from `export`, which succeeds whatever the
