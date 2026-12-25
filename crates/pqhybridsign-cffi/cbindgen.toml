@@ -24,7 +24,7 @@ header = """/* SPDX-License-Identifier: AGPL-3.0-or-later
  * --- Every entry point returns an error code ---
  *
  * `0` (PQHS_OK) is success. A nonzero return is one of the PQHS_ERR_*
- * constants below: 1..=21 mirror the Rust `pqhybridsign_abi::AbiError`
+ * constants below: 1..=25 mirror the Rust `pqhybridsign_abi::AbiError`
  * codes one for one, and 100 and above are this binding's own codes for
  * situations that only exist at a raw-pointer boundary. pqhs_error_message
  * turns any of them into a human-readable string. pqhs_verify is the one
@@ -36,8 +36,12 @@ header = """/* SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Every argument that can be checked before work starts is checked before
  * work starts: the suite, every pointer, and the exact length of every
- * fixed-size buffer. A call rejected on one of those has changed nothing
- * the caller can observe, so it is safe to fix the argument and call again.
+ * fixed-size buffer. A call rejected on one of those has spent no leaf and
+ * no budget unit and has changed no key, so it is safe to fix the argument
+ * and call again. Once pointer, suite, and non-aliasing checks pass, any
+ * subsequent error zeroes the signature or proof output buffer; pre-aliasing
+ * rejections leave caller memory untouched. See "The caller owns every buffer"
+ * below.
  *
  * Three cases on the stateful path are different, and all three are
  * deliberate.
@@ -47,14 +51,11 @@ header = """/* SPDX-License-Identifier: AGPL-3.0-or-later
  * because leaving the caller's key behind the journal is worse than
  * reporting an error alongside an advanced key.
  *
- * Second, a `sig_out` too small to hold the finished signature can only be
- * discovered once that signature exists. PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL
- * from pqhs_sign_stateful therefore means the leaf IS spent and `sk_out`
- * holds the advanced key: persist `sk_out`, then re-sign with a correctly
- * sized buffer, which will spend the next leaf. It is not a call that can
- * be retried as though it had not happened. Sizing every output buffer from
- * pqhs_signature_len, pqhs_secret_key_len and pqhs_public_key_len avoids
- * this case altogether, and is what an integration should do.
+ * Second, a `sig_out` too small for the next signature is rejected up front
+ * with PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL before any one-time leaf or
+ * stateless budget unit is spent: `sig_out` is zeroed, `sk_out` is not
+ * advanced, and the caller may retry with a buffer sized from
+ * pqhs_signature_len.
  *
  * Third, once pqhs_stateful_key_sign has durably committed a one-time leaf,
  * the PqhsStatefulKey handle it advances stays advanced even if the
@@ -68,16 +69,31 @@ header = """/* SPDX-License-Identifier: AGPL-3.0-or-later
  * Every buffer parameter is a pointer plus a length. Passed this way, this
  * library never allocates a buffer it hands back, and never retains one
  * after a call returns. A length is always checked against what the call
- * needs before anything is written -- a caller-supplied length is never
+ * needs before any result is written -- a caller-supplied length is never
  * trusted past that check -- and a buffer that is too small comes back as
- * an error code, never a partial write past its bound. A null pointer is
+ * an error code, never a write past its bound. A null pointer is
  * likewise always an error code and never a dereference; a null pointer
  * paired with a length of 0 is read as an empty buffer, not an error.
  *
- * No two pointer arguments to one call may refer to overlapping memory.
- * pqhs_sign_stateful detects and refuses the one overlap a C integrator is
- * most likely to write by accident, `sk_out == sk`; every other pair is the
- * caller's obligation to keep apart.
+ * After any nonzero return from a signing or proving call once pointer,
+ * suite, and non-aliasing checks pass, the caller's output buffer (`sig_out`
+ * or `proof_out`) holds zeros. That is all `sig_out_len` or `proof_out_len`
+ * bytes, including bytes past the signature or proof length, and it holds for
+ * every signing and proving function here and for every post-aliasing error
+ * code, including length or key rejections and PQHS_ERR_PANIC.
+ * pqhs_vrf_make_bytes keeps the same rule for `out`, because a caller may use
+ * the derived bytes as a secret. Pre-aliasing rejections -- an unknown suite
+ * code, a null required pointer, a length above PTRDIFF_MAX, or
+ * PQHS_ERR_ALIASED_BUFFERS -- return before arming output zeroing and leave
+ * all caller memory untouched so an aliased input cannot be overwritten.
+ * `sk_out` is not covered by this rule; "What an error code means" above says
+ * when it is written.
+ *
+ * No output pointer argument (buffer or scalar out-parameter) may overlap
+ * any other output pointer or any input buffer in the same call. Output-
+ * writing entry points detect such overlaps after validating null-pointer
+ * invariants and refuse the call with PQHS_ERR_ALIASED_BUFFERS without
+ * reading or writing either buffer.
  *
  * The opaque handles, PqhsStatefulKey and PqhsVrfKey, are not passed this
  * way and are the one exception: pqhs_stateful_key_open and
@@ -90,7 +106,7 @@ header = """/* SPDX-License-Identifier: AGPL-3.0-or-later
  * --- Zeroizing secret key material is the caller's job ---
  *
  * Every secret key buffer this library reads or writes -- `sk`, `sk_out`,
- * the mnemonic-derived seed -- lives only in the caller's own buffers,
+ * the phrase-derived seed -- lives only in the caller's own buffers,
  * passed in and read back out, and there is nothing here for this library
  * to wipe on shutdown for those. Wiping a secret key buffer once you are
  * done with it is your own responsibility.
@@ -103,6 +119,32 @@ header = """/* SPDX-License-Identifier: AGPL-3.0-or-later
  * pqhs_stateful_key_free or pqhs_vrf_key_free actually runs. A handle
  * that is never freed is never wiped, on top of leaking the memory it
  * occupies.
+ *
+ * --- This library erases its own stack, and needs stack to do it ---
+ *
+ * Before a call that takes or produces a secret returns, this library
+ * writes zeros over the stack the call used, so a copy of the secret in a
+ * dead stack frame does not outlive the call. That covers the stack only.
+ * It does not touch registers, and it does not touch your buffers.
+ *
+ * The erased region is larger than the stack the call itself uses, so a
+ * thread that makes such a call needs this much free stack, measured on
+ * x86-64 with the default SHRINCS profile:
+ *
+ *   key generation, signing and VRF proving, suites 2 and 4 (FN-DSA-512)
+ *       229 KiB, 177 KiB before version 0.2.0
+ *   key generation, signing and VRF proving, suites 1 and 3 (ML-DSA-44)
+ *       177 KiB, 136 KiB before version 0.2.0
+ *   pqhs_vrf_make_bytes, suites 1 and 3 (ML-DSA-44)
+ *       125 KiB, 96 KiB before version 0.2.0
+ *   seed derivation, pqhs_vrf_make_bytes for the other suites, and every
+ *   call of suites 5 and 6 (ED-SH, SR-SH) that takes a secret or an open
+ *   handle
+ *       17 KiB, 10 KiB before version 0.2.0
+ *
+ * Verification and the other calls that take no secret are not changed.
+ * A callback you pass in runs inside the call, and its stack use adds to
+ * these figures.
  *
  * --- ED-SH and SR-SH keep their guardrails ---
  *

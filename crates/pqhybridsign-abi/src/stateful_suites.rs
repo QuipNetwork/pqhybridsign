@@ -16,17 +16,21 @@
 //! [`sign_stateful`]'s documentation for why `sk_out` is written even when
 //! the call fails.
 
+use zeroize::Zeroize;
+
 use pqhybridsign::budget::StatelessBudgetStore;
 use pqhybridsign::shrincs::{EdSh, SrSh};
 use pqhybridsign::stateful::{KeyIdentity, LeafJournal, StatefulHybridSignatureScheme};
-use pqhybridsign::stateful_composite::{keygen, CommittedVerifyKey, PublicKey, SecretKey};
+use pqhybridsign::stateful_composite::{
+    keygen, verify_stateful_slice, verify_stateless_slice, CommittedVerifyKey, PublicKey, SecretKey,
+};
 use pqhybridsign::suite::StatefulSuite;
-use zeroize::Zeroize;
 
 use crate::error::AbiError;
+use crate::stack::{wiped, StackDepth};
 use crate::suite::Suite;
 
-/// Derive a stateful keypair for `suite` from a 32-byte master seed, giving
+/// Derive a stateful keypair for `suite` from a 32-byte root seed, giving
 /// it a budget of `max_stateful_signatures` one-time leaves.
 ///
 /// `sk_out` and `pk_out` must be exactly [`crate::secret_key_len`] and
@@ -49,6 +53,19 @@ pub fn keygen_stateful_from_seed(
     sk_out: &mut [u8],
     pk_out: &mut [u8],
 ) -> Result<(), AbiError> {
+    wiped(StackDepth::Small, || {
+        keygen_stateful_from_seed_unwiped(suite, seed, max_stateful_signatures, sk_out, pk_out)
+    })
+}
+
+/// The body of [`keygen_stateful_from_seed`], which runs it under the stack wipe.
+fn keygen_stateful_from_seed_unwiped(
+    suite: Suite,
+    seed: &[u8],
+    max_stateful_signatures: u32,
+    sk_out: &mut [u8],
+    pk_out: &mut [u8],
+) -> Result<(), AbiError> {
     match suite {
         Suite::EdSh => keygen_stateful::<EdSh>(seed, max_stateful_signatures, sk_out, pk_out),
         Suite::SrSh => keygen_stateful::<SrSh>(seed, max_stateful_signatures, sk_out, pk_out),
@@ -65,16 +82,18 @@ fn keygen_stateful<S: StatefulSuite>(
     pk_out: &mut [u8],
 ) -> Result<(), AbiError> {
     let seed: &[u8; 32] = seed.try_into().map_err(|_| AbiError::BadLength)?;
-    let (sk, pk) = keygen::<S>(seed, max_stateful_signatures)?;
-    // `export` hands back `ClassicalSK || PqSecretKey || nextLeaf ||
-    // PqVerifyKey` in the clear -- a complete signer. Bind it so it can be
-    // wiped on the way out instead of being dropped as a temporary, which
-    // would leave that plaintext in freed heap for whatever allocates next.
-    let mut exported = sk.export()?;
-    let written = write_exact(sk_out, &exported);
-    exported.zeroize();
-    written?;
-    write_exact(pk_out, pk.as_ref())
+    if sk_out.len() != SecretKey::<S>::exported_len() || pk_out.len() != S::VERIFY_PUBLIC_KEY_LEN {
+        return Err(AbiError::BadLength);
+    }
+    let result = (|| {
+        let (sk, pk) = keygen::<S>(seed, max_stateful_signatures)?;
+        write_exact(sk_out, &sk.export()?)?;
+        write_exact(pk_out, pk.as_ref())
+    })();
+    if result.is_err() {
+        sk_out.zeroize();
+    }
+    result
 }
 
 /// The identity of the key `public_key` describes.
@@ -94,6 +113,8 @@ fn keygen_stateful<S: StatefulSuite>(
 /// [`AbiError::WrongEntryPointForSuite`] for EdMl44-SrFn512, which have no journal and
 /// so no identity to bind one to. [`AbiError::BadLength`] if `public_key` is
 /// not [`crate::public_key_len`] bytes for `suite`.
+/// [`AbiError::ComponentFailure`] if the classical public key is rejected,
+/// for example a small-order Ed25519 key.
 pub fn key_identity(suite: Suite, public_key: &[u8]) -> Result<KeyIdentity, AbiError> {
     match suite {
         Suite::EdSh => key_identity_of::<EdSh>(public_key),
@@ -121,6 +142,13 @@ fn key_identity_of<S: StatefulSuite>(public_key: &[u8]) -> Result<KeyIdentity, A
 /// if `sk` is not [`crate::secret_key_len`] bytes for `suite`.
 /// [`AbiError::ComponentFailure`] if the blob does not import.
 pub fn key_identity_from_secret_key(suite: Suite, sk: &[u8]) -> Result<KeyIdentity, AbiError> {
+    wiped(StackDepth::Small, || {
+        key_identity_from_secret_key_unwiped(suite, sk)
+    })
+}
+
+/// The body of [`key_identity_from_secret_key`], which runs it under the stack wipe.
+fn key_identity_from_secret_key_unwiped(suite: Suite, sk: &[u8]) -> Result<KeyIdentity, AbiError> {
     match suite {
         Suite::EdSh => secret_key_identity_of::<EdSh>(sk),
         Suite::SrSh => secret_key_identity_of::<SrSh>(sk),
@@ -211,6 +239,11 @@ pub fn require_bound_key(journal: &impl LeafJournal, key: KeyIdentity) -> Result
 ///
 /// Returns the number of bytes written into `sig_out` on success.
 ///
+/// After any error, all of `sig_out` holds zeros, including bytes past the
+/// signature length.
+/// That holds whether or not the failed call spent a leaf, so `sig_out` says
+/// nothing about the key: read `sk_out` and the error for that.
+///
 /// # Performance
 ///
 /// This function calls `SecretKey::import`, which re-derives the hypertree
@@ -241,13 +274,63 @@ pub fn sign_stateful(
     sk_out: &mut [u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    match suite {
+    wiped(StackDepth::Small, || {
+        sign_stateful_unwiped(suite, sk, journal, msg, ctx, sk_out, sig_out)
+    })
+}
+
+/// The body of [`sign_stateful`], which runs it under the stack wipe.
+fn sign_stateful_unwiped(
+    suite: Suite,
+    sk: &[u8],
+    journal: &mut impl LeafJournal,
+    msg: &[u8],
+    ctx: &[u8],
+    sk_out: &mut [u8],
+    sig_out: &mut [u8],
+) -> Result<usize, AbiError> {
+    crate::output::zeroed_on_error(sig_out, |sig_out| match suite {
         Suite::EdSh => sign_stateful_suite::<EdSh>(sk, journal, msg, ctx, sk_out, sig_out),
         Suite::SrSh => sign_stateful_suite::<SrSh>(sk, journal, msg, ctx, sk_out, sig_out),
         Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
             Err(AbiError::WrongEntryPointForSuite)
         }
+    })
+}
+
+/// Exact wire signature length for the next stateful signature of `sk`
+/// (`CLASSICAL_SIG_LEN + SELECTOR_LEN + LEAF_COUNT_LEN + FIXED_STATEFUL_SIG_LEN + AUTH_PATH_NODE_LEN * (next_leaf + 1)`).
+///
+/// Returns `None` when `sk` is already exhausted (`next_leaf >= leaf_capacity`)
+/// so the subsequent `sign_stateful` call surfaces `LeavesExhausted` rather
+/// than `OutputBufferTooSmall`.
+pub(crate) fn next_stateful_wire_sig_len<S: StatefulSuite>(sk: &SecretKey<S>) -> Option<usize> {
+    let public = sk.validated_public_key().ok()?;
+    let leaf_capacity =
+        <S::Pq as pqhybridsign::component::PqStatefulScheme>::max_signatures_from_vk(
+            public.pq_verify_key(),
+        )
+        .ok()?;
+    let next_leaf = sk.next_leaf();
+    if next_leaf >= leaf_capacity {
+        return None;
     }
+    let leaf_count = next_leaf.checked_add(1)? as usize;
+    Some(
+        pqhybridsign::encoding_path::CLASSICAL_SIG_LEN
+            + pqhybridsign::encoding_path::SELECTOR_LEN
+            + pqhybridsign::encoding_path::LEAF_COUNT_LEN
+            + <S::Pq as pqhybridsign::component::PqStatefulScheme>::FIXED_STATEFUL_SIG_LEN
+            + pqhybridsign::encoding_path::AUTH_PATH_NODE_LEN * leaf_count,
+    )
+}
+
+/// Exact wire signature length for a stateless signature of `S`
+/// (`CLASSICAL_SIG_LEN + SELECTOR_LEN + STATELESS_SIG_LEN`).
+pub(crate) fn stateless_wire_sig_len<S: StatefulSuite>() -> usize {
+    pqhybridsign::encoding_path::CLASSICAL_SIG_LEN
+        + pqhybridsign::encoding_path::SELECTOR_LEN
+        + <S::Pq as pqhybridsign::component::PqStatefulScheme>::STATELESS_SIG_LEN
 }
 
 fn sign_stateful_suite<S: StatefulSuite>(
@@ -258,36 +341,24 @@ fn sign_stateful_suite<S: StatefulSuite>(
     sk_out: &mut [u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    // Both key buffers are measured first, before `import` and before the
-    // component signer runs. The signer durably commits a leaf to the
-    // caller's journal before it can fail, so any length rejected after
-    // this point returns `BadLength` for a call that already spent a leaf
-    // and never wrote the advanced key back: the journal moves on, the
-    // caller's key does not, and `stateful_composite` then refuses every
-    // later call because the two counters disagree. An off-by-one in the
-    // caller's buffer arithmetic is enough to reach that, and `BadLength`
-    // reads like a call that was rejected outright, so the caller has no
-    // reason to suspect state moved. `exported_len` is exactly what
-    // `crate::secret_key_len` reports for this suite.
     let expected_len = SecretKey::<S>::exported_len();
     if sk.len() != expected_len || sk_out.len() != expected_len {
         return Err(AbiError::BadLength);
     }
 
     let mut sk = SecretKey::<S>::import(sk)?;
+    if let Some(needed) = next_stateful_wire_sig_len(&sk) {
+        if sig_out.len() < needed {
+            return Err(AbiError::OutputBufferTooSmall);
+        }
+    }
 
     let outcome = <S as StatefulHybridSignatureScheme>::sign_stateful(&mut sk, journal, msg, ctx);
 
     // Written regardless of `outcome`: see this function's caller-facing
     // documentation on `sign_stateful` for why a failed attempt can still
-    // have spent a leaf. The temporary is wiped rather than dropped: it is
-    // a full plaintext copy of the composite secret key, produced on every
-    // signing call, and it carries the leaf counter alongside it -- so one
-    // recovered from freed heap is a usable signer, not a fragment.
-    let mut exported = sk.export()?;
-    let written = write_exact(sk_out, &exported);
-    exported.zeroize();
-    written?;
+    // have spent a leaf.
+    write_exact(sk_out, &sk.export()?)?;
 
     let sig = outcome.map_err(AbiError::from)?;
     write_sig(sig_out, sig.as_ref())
@@ -315,14 +386,17 @@ fn sign_stateful_suite<S: StatefulSuite>(
 /// not change that material continues the same count rather than starting a
 /// new one.
 ///
+/// After any error, all of `sig_out` holds zeros, including bytes past the
+/// signature length.
+///
 /// # Errors
 ///
 /// [`AbiError::WrongEntryPointForSuite`] for EdMl44-SrFn512. [`AbiError::BadLength`]
 /// if `sk` is not exactly [`crate::secret_key_len`] bytes for `suite`.
 /// [`AbiError::StatelessBudgetExhausted`] if this key's stateless budget is
 /// spent; nothing was recorded and no signature was built.
-/// [`AbiError::BudgetStoreFailed`] if the store could not durably record the
-/// spend; nothing was recorded either. See
+/// [`AbiError::BudgetStoreFailed`] if the store could not read the count or
+/// durably record the spend; nothing was recorded either. See
 /// [`pqhybridsign::stateful::StatefulSignError`] for the rest.
 pub fn sign_stateless(
     suite: Suite,
@@ -332,13 +406,27 @@ pub fn sign_stateless(
     ctx: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
-    match suite {
+    wiped(StackDepth::Small, || {
+        sign_stateless_unwiped(suite, sk, budget, msg, ctx, sig_out)
+    })
+}
+
+/// The body of [`sign_stateless`], which runs it under the stack wipe.
+fn sign_stateless_unwiped(
+    suite: Suite,
+    sk: &[u8],
+    budget: &mut impl StatelessBudgetStore,
+    msg: &[u8],
+    ctx: &[u8],
+    sig_out: &mut [u8],
+) -> Result<usize, AbiError> {
+    crate::output::zeroed_on_error(sig_out, |sig_out| match suite {
         Suite::EdSh => sign_stateless_suite::<EdSh>(sk, budget, msg, ctx, sig_out),
         Suite::SrSh => sign_stateless_suite::<SrSh>(sk, budget, msg, ctx, sig_out),
         Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
             Err(AbiError::WrongEntryPointForSuite)
         }
-    }
+    })
 }
 
 fn sign_stateless_suite<S: StatefulSuite>(
@@ -348,6 +436,9 @@ fn sign_stateless_suite<S: StatefulSuite>(
     ctx: &[u8],
     sig_out: &mut [u8],
 ) -> Result<usize, AbiError> {
+    if sig_out.len() < stateless_wire_sig_len::<S>() {
+        return Err(AbiError::OutputBufferTooSmall);
+    }
     let sk = SecretKey::<S>::import(sk)?;
     let sig = <S as StatefulHybridSignatureScheme>::sign_stateless(&sk, budget, msg, ctx)
         .map_err(AbiError::from)?;
@@ -452,7 +543,7 @@ pub fn verify_with_stored_public_key_stateful(
             msg,
             ctx,
             sig,
-            <EdSh as StatefulHybridSignatureScheme>::verify_stateful,
+            verify_stateful_slice::<EdSh>,
         )),
         Suite::SrSh => Ok(verify_stored::<SrSh>(
             stored_public_key,
@@ -460,7 +551,7 @@ pub fn verify_with_stored_public_key_stateful(
             msg,
             ctx,
             sig,
-            <SrSh as StatefulHybridSignatureScheme>::verify_stateful,
+            verify_stateful_slice::<SrSh>,
         )),
         Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
             Err(AbiError::WrongEntryPointForSuite)
@@ -496,7 +587,7 @@ pub fn verify_with_stored_public_key_stateless(
             msg,
             ctx,
             sig,
-            <EdSh as StatefulHybridSignatureScheme>::verify_stateless,
+            verify_stateless_slice::<EdSh>,
         )),
         Suite::SrSh => Ok(verify_stored::<SrSh>(
             stored_public_key,
@@ -504,7 +595,7 @@ pub fn verify_with_stored_public_key_stateless(
             msg,
             ctx,
             sig,
-            <SrSh as StatefulHybridSignatureScheme>::verify_stateless,
+            verify_stateless_slice::<SrSh>,
         )),
         Suite::EdMl44 | Suite::EdFn512 | Suite::SrMl44 | Suite::SrFn512 => {
             Err(AbiError::WrongEntryPointForSuite)
@@ -518,17 +609,20 @@ fn verify_stored<S: StatefulSuite>(
     msg: &[u8],
     ctx: &[u8],
     sig: &[u8],
-    verify: impl FnOnce(&PublicKey<S>, &[u8], &[u8], &Vec<u8>) -> bool,
+    verify: impl FnOnce(&PublicKey<S>, &[u8], &[u8], &[u8]) -> bool,
 ) -> bool
 where
     S::Pq: CommittedVerifyKey,
 {
+    if sig.len() > crate::sizes::stateful_signature_max_len::<S>() {
+        return false;
+    }
     let Ok(pk) =
         PublicKey::<S>::from_stored_commitment_and_bundle(stored_public_key, pq_verify_key)
     else {
         return false;
     };
-    verify(&pk, msg, ctx, &sig.to_vec())
+    verify(&pk, msg, ctx, sig)
 }
 
 /// Verify `sig` over `msg` under `ctx` for a stateful `suite`, accepting
@@ -603,18 +697,24 @@ pub(crate) fn verify_stateful_pk<S: StatefulSuite>(
     ctx: &[u8],
     sig: &[u8],
 ) -> bool {
+    if sig.len() > crate::sizes::stateful_signature_max_len::<S>() {
+        return false;
+    }
     let Ok(pk) = PublicKey::<S>::from_bytes(pk) else {
         return false;
     };
-    <S as StatefulHybridSignatureScheme>::verify_stateful(&pk, msg, ctx, &sig.to_vec())
+    verify_stateful_slice::<S>(&pk, msg, ctx, sig)
 }
 
 /// The stateless-path counterpart of [`verify_stateful_pk`].
 fn verify_stateless_pk<S: StatefulSuite>(pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
+    if sig.len() > crate::sizes::stateful_signature_max_len::<S>() {
+        return false;
+    }
     let Ok(pk) = PublicKey::<S>::from_bytes(pk) else {
         return false;
     };
-    <S as StatefulHybridSignatureScheme>::verify_stateless(&pk, msg, ctx, &sig.to_vec())
+    verify_stateless_slice::<S>(&pk, msg, ctx, sig)
 }
 
 fn write_exact(out: &mut [u8], src: &[u8]) -> Result<(), AbiError> {
@@ -1245,5 +1345,81 @@ mod tests {
             stored_public_key(suite, &pk, &mut [0u8; 7]).unwrap_err(),
             AbiError::BadLength
         );
+    }
+
+    #[test]
+    fn sign_stateless_rejects_short_sig_out_before_importing_secret_key() {
+        let mut budget = MemoryBudget::default();
+        let mut short_sig = [0u8; 4];
+        // Even with a malformed secret key, an undersized `sig_out` must fail
+        // immediately with `OutputBufferTooSmall` before `SecretKey::import`
+        // runs its hypertree root derivation.
+        for suite in [Suite::EdSh, Suite::SrSh] {
+            assert_eq!(
+                sign_stateless(suite, &[], &mut budget, b"m", b"", &mut short_sig),
+                Err(AbiError::OutputBufferTooSmall)
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_signatures_reject_without_copying() {
+        for suite in [Suite::EdSh, Suite::SrSh] {
+            let max_len = crate::signature_len(suite);
+            let oversized = vec![0u8; max_len + 1];
+            let pk = vec![0u8; crate::public_key_len(suite)];
+            let stored = vec![0u8; crate::stored_public_key_len(suite)];
+            let bundle = vec![0u8; pk.len() - 32];
+            assert_eq!(
+                verify_stateful(suite, &pk, b"m", b"", &oversized),
+                Ok(false)
+            );
+            assert_eq!(
+                verify_stateless(suite, &pk, b"m", b"", &oversized),
+                Ok(false)
+            );
+            assert_eq!(
+                verify_with_stored_public_key_stateful(
+                    suite, &stored, &bundle, b"m", b"", &oversized
+                ),
+                Ok(false)
+            );
+            assert_eq!(
+                verify_with_stored_public_key_stateless(
+                    suite, &stored, &bundle, b"m", b"", &oversized
+                ),
+                Ok(false)
+            );
+        }
+    }
+
+    #[test]
+    fn keygen_stateful_preflights_pk_out_and_leaves_sk_out_clean() {
+        for suite in [Suite::EdSh, Suite::SrSh] {
+            let mut sk_out = vec![0xAAu8; crate::secret_key_len(suite)];
+            // 64 bytes is `stored_public_key_len`, a common mistake for `pk_out`
+            // (which must be `public_key_len`, 196 bytes).
+            let mut wrong_pk_out = vec![0u8; crate::stored_public_key_len(suite)];
+            assert_eq!(
+                keygen_stateful_from_seed(suite, &[7u8; 32], 4, &mut sk_out, &mut wrong_pk_out),
+                Err(AbiError::BadLength)
+            );
+            assert!(
+                sk_out.iter().all(|&b| b == 0xAA),
+                "bad pk_out length must fail before keygen writes secret bytes into sk_out"
+            );
+        }
+    }
+
+    #[test]
+    fn keygen_stateful_checks_suite_family_before_seed_length() {
+        for suite in [Suite::EdMl44, Suite::EdFn512, Suite::SrMl44, Suite::SrFn512] {
+            let mut sk = [0u8; 4];
+            let mut pk = [0u8; 4];
+            assert_eq!(
+                keygen_stateful_from_seed(suite, &[], 4, &mut sk, &mut pk),
+                Err(AbiError::WrongEntryPointForSuite)
+            );
+        }
     }
 }

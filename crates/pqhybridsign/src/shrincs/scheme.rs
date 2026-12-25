@@ -24,19 +24,18 @@
 //! byte-for-byte reading of already-public data, not a reimplementation of
 //! upstream's own codec.
 
-use crate::rotation::RotationPayload;
-use crate::stateful_composite::CommittedVerifyKey;
+use crate::rotation_types::RotationPayload;
 use crate::{
-    component::PqStatefulScheme,
+    component::{CommittedVerifyKey, PqStatefulScheme},
     error::{Error, Result},
 };
 use hashsigs_rs::shrincs::{
     Keys, PublicKey as ShrincsBundlePublicKey, ShrincsSigner, ShrincsVerifier,
 };
 use subtle::Choice;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
-use crate::shrincs::{action, bundle};
+use super::{action, bundle};
 
 /// Marker type implementing [`PqStatefulScheme`] for SHRINCS.
 #[derive(Clone, Copy, Debug)]
@@ -114,9 +113,13 @@ impl ShrincsSecretKey {
 
 impl Zeroize for ShrincsSecretKey {
     fn zeroize(&mut self) {
-        // Dropping the taken value runs `ZeroizeOnDrop` on both private
-        // halves, which is the only wipe upstream makes reachable.
-        drop(self.keys.take());
+        // Dropping the value runs `ZeroizeOnDrop` on both private halves,
+        // which is the only wipe upstream makes reachable. The assignment
+        // drops the old value where it is. `take()` would move it out
+        // first, and then the wipe reaches the moved copy and leaves the
+        // original bytes behind, in freed heap memory when the key lives in
+        // a `Box`.
+        self.keys = None;
     }
 }
 
@@ -147,6 +150,26 @@ impl PqStatefulScheme for ShrincsScheme {
     const STATELESS_BUDGET: u64 = 1 << 18;
 
     type SecretKey = ShrincsSecretKey;
+
+    fn verify_key_from_secret(secret: &Self::SecretKey, out: &mut [u8]) -> Result<()> {
+        if out.len() != bundle::BUNDLE_LEN {
+            return Err(Error::BadLength {
+                expected: bundle::BUNDLE_LEN,
+                actual: out.len(),
+            });
+        }
+        let keys = secret.keys()?;
+        let stateful = keys.stateful().public_key().to_bytes();
+        let stateless = &keys.stateless().public_key;
+        let public = ShrincsBundlePublicKey {
+            stateful_public_key: stateful.to_vec(),
+            public_key_commitment: keys.public_key_commitment().as_bytes().to_vec(),
+            pk_seed: stateless.pk_seed.as_bytes().to_vec(),
+            hypertree_root: stateless.root.as_bytes().to_vec(),
+        };
+        write_bundle(&public, out);
+        Ok(())
+    }
 
     fn keygen_from_seed(
         seed: &[u8],
@@ -205,9 +228,8 @@ impl PqStatefulScheme for ShrincsScheme {
         }
         // `keys()` is what makes a wiped key export as an error rather than
         // as zeros.
-        let mut blob = sk.keys()?.to_bytes();
-        out.copy_from_slice(&blob);
-        blob.zeroize();
+        let blob = Zeroizing::new(sk.keys()?.to_bytes());
+        out.copy_from_slice(&*blob);
         Ok(())
     }
 
@@ -257,11 +279,18 @@ impl PqStatefulScheme for ShrincsScheme {
     /// exactly one place, [`Self::next_leaf`], and this method deliberately
     /// does not become a second one.
     fn max_signatures_from_vk(verify_key: &[u8]) -> Result<u32> {
-        // `InvalidLength` is the only error this can return.
-        bundle::max_signatures(verify_key).map_err(|_| Error::BadLength {
+        // `InvalidLength` is the only error `bundle::max_signatures` can return.
+        let max_signatures = bundle::max_signatures(verify_key).map_err(|_| Error::BadLength {
             expected: bundle::BUNDLE_LEN,
             actual: verify_key.len(),
-        })
+        })?;
+        // Enforce the `PqStatefulScheme::max_signatures_from_vk` contract so a
+        // crafted verify key cannot hand `decode_path_selected` a ceiling of 0
+        // or above `MAX_STATEFUL_SIGNATURES_LIMIT` (4096).
+        if max_signatures == 0 || max_signatures > MAX_STATEFUL_SIGNATURES_LIMIT {
+            return Err(Error::ComponentFailure);
+        }
+        Ok(max_signatures)
     }
 
     fn sign_stateful(
@@ -295,6 +324,9 @@ impl PqStatefulScheme for ShrincsScheme {
 
     fn sign_stateless(sk: &Self::SecretKey, msg: &[u8], sig_out: &mut [u8]) -> Result<usize> {
         let action_ctx = action::to_action_context(msg, [0u8; 32], [0u8; 32]);
+        if !action::valid_action_context(&action_ctx) {
+            return Err(Error::ComponentFailure);
+        }
         let keys = sk.keys()?;
         let commitment = *keys.public_key_commitment().as_bytes();
         let message = ShrincsVerifier::new().stateless_action_message_hash(commitment, &action_ctx);
@@ -362,6 +394,9 @@ impl PqStatefulScheme for ShrincsScheme {
             [0u8; 32],
             [0u8; 32],
         );
+        if !action::valid_action_context(&action_ctx) {
+            return Err(Error::ComponentFailure);
+        }
         let keys = sk.keys()?;
         let commitment = *keys.public_key_commitment().as_bytes();
         let message = ShrincsVerifier::new().stateless_action_message_hash(commitment, &action_ctx);
@@ -730,8 +765,8 @@ mod tests {
     impl StatelessBudgetStore for MemoryBudget {
         type Error = core::convert::Infallible;
 
-        fn consumed(&self, key: &BudgetKey) -> Option<u64> {
-            self.0.get(key.as_bytes()).copied()
+        fn consumed(&self, key: &BudgetKey) -> core::result::Result<Option<u64>, Self::Error> {
+            Ok(self.0.get(key.as_bytes()).copied())
         }
 
         // `core::result::Result`, spelled out: `use super::*` pulls in this
@@ -991,5 +1026,24 @@ mod tests {
              must not verify once next_classical_pk changes -- the domain \
              separator, not the message hash, is what must catch this"
         );
+    }
+
+    #[test]
+    fn max_signatures_from_vk_rejects_zero_and_above_limit() {
+        let mut vk = [0u8; bundle::BUNDLE_LEN];
+
+        for invalid in [0u32, MAX_STATEFUL_SIGNATURES_LIMIT + 1, u32::MAX] {
+            vk[64..68].copy_from_slice(&invalid.to_be_bytes());
+            assert_eq!(
+                ShrincsScheme::max_signatures_from_vk(&vk),
+                Err(Error::ComponentFailure),
+                "max_signatures={invalid} must be rejected"
+            );
+        }
+
+        for valid in [1u32, 64, MAX_STATEFUL_SIGNATURES_LIMIT] {
+            vk[64..68].copy_from_slice(&valid.to_be_bytes());
+            assert_eq!(ShrincsScheme::max_signatures_from_vk(&vk), Ok(valid));
+        }
     }
 }

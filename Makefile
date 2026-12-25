@@ -40,15 +40,29 @@ check-crate-publish:
 # names, which twine cannot see (quip-solver-core shipped an sdist that
 # passed twine and was rejected by PyPI with a bare 400 for exactly this).
 #
+# The build tools are pinned, because maturin builds the wheel and sdist that
+# release:pypi uploads. Each pin is the newest release that was at least
+# seven days old when it was set (the dependency cooldown, see
+# scripts/check-dependency-cooldown.py), checked on PyPI on 2026-12-25:
+# maturin 1.16.0 (2026-10-29), twine 7.0.0 (2026-07-27), pip 26.3.1
+# (2026-12-10). Raise them in an ordinary reviewed change.
+#
 # The venv lives under target/ so it is never committed and a `cargo clean`
 # removes it. maturin needs the explicit -m path: unlike quip-solver-core,
 # this repository's pyproject.toml is not at the root.
+MATURIN_VERSION := 1.16.0
+TWINE_VERSION := 7.0.0
+PIP_VERSION := 26.3.1
+
 .PHONY: check-python-dist
 check-python-dist:
 	rm -rf dist/python
 	mkdir -p dist/python
 	python3 -m venv target/python-dist-venv
-	target/python-dist-venv/bin/pip install --quiet --upgrade pip maturin twine
+	target/python-dist-venv/bin/pip install --quiet pip==$(PIP_VERSION)
+	target/python-dist-venv/bin/pip install --quiet maturin==$(MATURIN_VERSION) twine==$(TWINE_VERSION)
+	target/python-dist-venv/bin/maturin --version
+	target/python-dist-venv/bin/twine --version
 	target/python-dist-venv/bin/maturin build --release \
 		-m crates/pqhybridsign-py/Cargo.toml -o dist/python
 	target/python-dist-venv/bin/maturin sdist \
@@ -75,3 +89,19 @@ check-npm-dist:
 .PHONY: check-clib
 check-clib:
 	bash scripts/build-clib.sh "$(TAG)"
+
+# Scans the linked release C library, static and shared, for secret key
+# material left in process memory after a call returns. Linux only. Not part
+# of check-release: it tests what the library leaves behind, not whether a
+# release can be published.
+.PHONY: check-residue
+check-residue:
+	bash crates/pqhybridsign-cffi/tests/c/residue.sh
+
+# Builds the Lean 4 formalization, audits proof axioms (propext,
+# Classical.choice, Quot.sound only; zero sorry/custom axioms), runs
+# pqhs-spec-check --self-test, and enforces Rust <-> Lean 4 differential
+# conformance across all four SHRINCS profiles and pqhybridsign-abi.
+.PHONY: check-formal
+check-formal:
+	bash scripts/check-formal.sh

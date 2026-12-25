@@ -26,7 +26,7 @@ shipped. No cross-implementation test vectors exist yet. See
   default. `sign_deterministic` produces a reproducible signature for uses that
   need verifiers to agree byte for byte, such as finality votes and light-client
   justifications.
-- **Single master seed.** One 32-byte seed derives both the classical and the
+- **Single root seed.** One 32-byte seed derives both the classical and the
   post-quantum half through HKDF-SHA256, so one backup covers the whole suite.
 - **Noise-style suite names.** Each suite name is a generated label such as
   `hybrid-ed25519-mldsa44-v1`. The name doubles as the domain-separation label,
@@ -244,7 +244,7 @@ than reimplementing them.
 ## Relationship to Substrate
 
 This crate is Substrate-independent. It provides the composite signature layer:
-the suites, canonical and hedged signing, key rotation, single-master-seed
+the suites, canonical and hedged signing, key rotation, single-root-seed
 derivation, the stateful safety machinery, and the hybrid VRF.
 
 The Polkadot-SDK integration is a separate codebase: the QuipNetwork
@@ -285,18 +285,23 @@ the SHRINCS stateless path, spending one unit of the few-time budget rather
 than a one-time leaf. That suits a low-frequency VRF such as epoch randomness,
 not per-slot leader election.
 
-### Mnemonic and junction derivation
+### Phrase and junction derivation
 
-Behind the non-default `mnemonic` feature, `master_seed_from_mnemonic` turns an
-English BIP39 phrase into the 32-byte master seed. It reproduces Substrate's
-derivation, which runs PBKDF2-HMAC-SHA512 over the mnemonic's entropy bytes
-rather than over the phrase text. The same phrase therefore yields the same key
-here and on chain. Golden vectors taken from the chain's own code hold that.
+Behind the default `mnemonic` feature, an English BIP-39 phrase derives each
+half of a key on its own path. `mnemonic::bip39_root_seed_from_mnemonic` gives
+the BIP-39 root seed. From it, `mnemonic::pq_seed` gives the post-quantum seed by
+QUIP HD v1, and `mnemonic::ed25519_bip44_seed` the BIP-44 classical seed that
+Ledger and Talisman use. `mnemonic::substrate_sr25519_seed` and
+`mnemonic::substrate_ed25519_seed` give the classical seed of a Substrate
+secret URI such as `phrase//0`, as polkadot.js and `subkey` do. The classical
+half is then the same account those wallets hold, and each `account`,
+`index` or `//` junction is a subwallet. `keypair_from_component_seeds` takes
+one classical and one post-quantum seed. DESIGN.md gives the derivations.
 
-`derive_hard_junction` derives a child master seed from a parent seed and a
+`derive_hard_junction` derives a child root seed from a parent seed and a
 32-byte chain code, and both components are then re-derived from the child.
 Hard derivation only: a soft junction produces a child public key and no child
-secret, so no derived master seed exists for one. Parsing junction strings such
+secret, so no derived root seed exists for one. Parsing junction strings such
 as `//alice` into chain codes stays in the Substrate integration.
 
 A hard-derived child of a SHRINCS suite is a fresh tree starting at leaf 1.
@@ -459,6 +464,13 @@ without the `alloc` feature. Treat a failure there as a defect. `DESIGN.md`
 states it in full, with the rule it puts on authors: core has no `std`
 prelude, so every `alloc` type needs an import by its full path.
 
+Without `alloc`, verify a lattice signature with
+`composite::verify_with_scratch` or `composite_delta::verify_with_scratch`.
+The boolean `verify` functions need `alloc`. Pass `Some(&mut buffer)` with
+`message::m_prime_len` bytes. A shorter buffer returns
+`OutputBufferTooSmall { needed, actual }`, which is not a rejection. The
+signing functions that end in `_with_scratch` take the same buffer.
+
 Continuous integration builds core for `thumbv7em-none-eabi`, which has no
 `std` to link against, and for `wasm32-unknown-unknown`, which the workspace
 ships to. The SHRINCS suites need `std`.
@@ -507,11 +519,14 @@ Stated plainly, because a release should not imply more than it delivers.
 - **The Falcon-512 length field is wider than it needs to be.** `fn-dsa` 0.4.0
   emits a fixed 666-byte signature, so the one-byte delta always carries the
   same value. The field stays because the format specifies it.
-- **The WebAssembly binding signs under the lattice suites only.** JavaScript
-  can structured-clone an object holding a stateful secret key, which forks
-  the leaf counter. SHRINCS verification is available through
-  `verifyWithStoredPublicKey`. To sign under a SHRINCS suite, use the C ABI or
-  the Python binding.
+- **WebAssembly SHRINCS signing requires synchronous durable callbacks.**
+  `@quip.network/pqhybridsign` supports `ED-SH` and `SR-SH` signing through
+  `keygenStatefulFromSeed`, `openStatefulKey`, `signStateful`, and
+  `signStateless`. Callers must supply synchronous durable `LeafJournal` and
+  `StatelessBudgetStore` callbacks so JavaScript cannot fork the leaf counter.
+  Path-separated verification uses `verifyStateful`, `verifyStateless`,
+  `verifyWithStoredPublicKeyStateful`, and
+  `verifyWithStoredPublicKeyStateless`.
 - **The Python binding accepts `bytes` and `bytearray`, not arbitrary buffer
   objects.** The `abi3-py39` stable ABI cannot reach the buffer-protocol C API
   below CPython 3.11.

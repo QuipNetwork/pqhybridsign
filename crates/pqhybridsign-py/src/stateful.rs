@@ -57,13 +57,14 @@
 
 use std::cell::RefCell;
 
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
-use zeroize::Zeroize;
+use pyo3::types::{PyBool, PyBytes};
+use zeroize::Zeroizing;
 
-use pqhybridsign_abi::{BudgetKey, KeyIdentity, LeafJournal, KEY_IDENTITY_LEN};
+use pqhybridsign_abi::{AbiError, BudgetKey, KeyIdentity, LeafJournal, KEY_IDENTITY_LEN};
 
-use crate::bytes_in::extract_bytes;
+use crate::bytes_in::{extract_bytes, extract_u32_no_bool};
 use crate::errors::{to_py_err, StatefulKeyNotCloneableError};
 use crate::suite::PySuite;
 
@@ -140,10 +141,18 @@ impl LeafJournal for PyJournal<'_> {
 
     fn next_leaf(&self) -> u32 {
         match self.journal.call_method0("next_leaf") {
-            Ok(value) => value.extract::<u32>().unwrap_or_else(|err| {
-                self.record(err);
-                u32::MAX
-            }),
+            Ok(value) => {
+                if value.is_instance_of::<PyBool>() {
+                    self.record(PyTypeError::new_err(
+                        "next_leaf() must return a non-negative integer, not a boolean",
+                    ));
+                    return u32::MAX;
+                }
+                value.extract::<u32>().unwrap_or_else(|err| {
+                    self.record(err);
+                    u32::MAX
+                })
+            }
             Err(err) => {
                 self.record(err);
                 u32::MAX
@@ -214,14 +223,8 @@ struct JournalCallFailed;
 /// exposing `consumed(key: bytes) -> int | None` and
 /// `record(key: bytes, count: int) -> None`.
 ///
-/// The stateless counterpart of [`PyJournal`], and it captures Python
-/// exceptions the same way and for the same reason:
-/// [`pqhybridsign_abi::StatelessBudgetStore::consumed`] cannot return a
-/// `Result`, so an exception raised there is recorded in `error` and
-/// reported as `None`. `None` means "never tracked", which reads as a full
-/// budget, so the caller MUST check `take_error` after the ABI call and
-/// re-raise in preference to whatever the ABI reported -- otherwise a broken
-/// store would look like a fresh key.
+/// The stateless counterpart of [`PyJournal`]. Callback exceptions are saved
+/// for rethrowing and read errors abort before recording or signing.
 struct PyBudget<'py> {
     budget: Bound<'py, PyAny>,
     error: RefCell<Option<PyErr>>,
@@ -250,23 +253,29 @@ impl pqhybridsign_abi::StatelessBudgetStore for PyBudget<'_> {
     /// recorded, which maps to `AbiError::BudgetStoreFailed`.
     type Error = BudgetCallFailed;
 
-    fn consumed(&self, key: &BudgetKey) -> Option<u64> {
+    fn consumed(&self, key: &BudgetKey) -> Result<Option<u64>, Self::Error> {
         let bytes = PyBytes::new(self.budget.py(), key.as_bytes());
         let value = match self.budget.call_method1("consumed", (bytes,)) {
             Ok(value) => value,
             Err(err) => {
                 self.record_error(err);
-                return None;
+                return Err(BudgetCallFailed);
             }
         };
         if value.is_none() {
-            return None;
+            return Ok(None);
+        }
+        if value.is_instance_of::<PyBool>() {
+            self.record_error(PyTypeError::new_err(
+                "consumed() must return a non-negative integer or None, not a boolean",
+            ));
+            return Err(BudgetCallFailed);
         }
         match value.extract::<u64>() {
-            Ok(count) => Some(count),
+            Ok(count) => Ok(Some(count)),
             Err(err) => {
                 self.record_error(err);
-                None
+                Err(BudgetCallFailed)
             }
         }
     }
@@ -408,9 +417,11 @@ impl StatefulSecretKey {
     ///
     /// `StatelessBudgetExhaustedError` if this key's stateless budget is
     /// spent; nothing was recorded and no signature was built.
-    /// `BudgetStoreFailedError` if `budget.record` raised or otherwise
-    /// failed to run; nothing was recorded. Any exception `budget.consumed`
-    /// or `budget.record` itself raised is re-raised unchanged.
+    /// `BudgetStoreFailedError` if `budget.record` otherwise failed to run;
+    /// nothing was recorded. Any exception `budget.consumed` or
+    /// `budget.record` itself raised is re-raised unchanged, and a
+    /// `consumed` result that is not `None` or a non-negative integer raises
+    /// `TypeError` or `OverflowError`. Nothing is recorded in either case.
     fn sign_stateless(
         &self,
         py: Python<'_>,
@@ -431,11 +442,8 @@ impl StatefulSecretKey {
             &mut sig_out,
         );
 
-        // The recorded Python exception wins over the ABI's flat code: a
-        // store that raised from `consumed` reports `None` to the ABI, which
-        // reads as an untracked material and a full budget, so the ABI code
-        // alone would describe a successful signature rather than a broken
-        // store.
+        // Preserve the original Python exception instead of the ABI's flat
+        // store-failure code. Failed reads already stop before signing.
         if let Some(err) = budget.take_error() {
             return Err(err);
         }
@@ -453,11 +461,12 @@ impl StatefulSecretKey {
     /// independent objects over the same leaf budget, the exact hazard
     /// `__copy__` and `__reduce__` refuse to hand out silently.
     fn export<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let mut sk_out = vec![0u8; pqhybridsign_abi::secret_key_len(self.handle.suite())];
+        let mut sk_out = Zeroizing::new(vec![
+            0u8;
+            pqhybridsign_abi::secret_key_len(self.handle.suite())
+        ]);
         let n = self.handle.export(&mut sk_out).map_err(to_py_err)?;
-        let out = PyBytes::new(py, &sk_out[..n]);
-        sk_out.zeroize();
-        Ok(out)
+        Ok(PyBytes::new(py, &sk_out[..n]))
     }
 
     fn __copy__(&self) -> PyResult<Py<Self>> {
@@ -538,7 +547,7 @@ fn key_identity_from_secret_key<'py>(
     suite: PySuite,
     blob: &Bound<'_, PyAny>,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let blob = extract_bytes(py, blob)?;
+    let blob: Zeroizing<Vec<u8>> = extract_bytes(py, blob)?;
     let identity =
         pqhybridsign_abi::key_identity_from_secret_key(suite.into(), &blob).map_err(to_py_err)?;
     Ok(PyBytes::new(py, identity.as_bytes()))
@@ -575,7 +584,7 @@ fn adopt_key(
 ) -> PyResult<()> {
     let identity = extract_bytes(py, identity)?;
     let bytes = <[u8; KEY_IDENTITY_LEN]>::try_from(&identity[..])
-        .map_err(|_| to_py_err(pqhybridsign_abi::AbiError::BadLength))?;
+        .map_err(|_| to_py_err(AbiError::BadLength))?;
     let mut journal = PyJournal::new(journal.clone());
     // Read the binding once, and surface a read fault, before anything can
     // write. The bridge reports a raising `bound_key` to the abi as `None`,
@@ -594,20 +603,7 @@ fn adopt_key(
     outcome.map_err(to_py_err)
 }
 
-/// Refuse `journal` unless it already carries `identity`.
-///
-/// Used by `load_stateful_secret_key`. `keygen_stateful_from_seed` adopts
-/// first instead, so the matching check always passes there.
-fn require_journal_owns(identity: KeyIdentity, journal: &Bound<'_, PyAny>) -> PyResult<()> {
-    let py_journal = PyJournal::new(journal.clone());
-    let outcome = pqhybridsign_abi::require_bound_key(&py_journal, identity);
-    if let Some(err) = py_journal.take_error() {
-        return Err(err);
-    }
-    outcome.map_err(to_py_err)
-}
-
-/// Derive a stateful keypair for `suite` from a 32-byte master seed, with a
+/// Derive a stateful keypair for `suite` from a 32-byte root seed, with a
 /// budget of `max_stateful_signatures` one-time leaves.
 ///
 /// `journal` is bound to the returned key for its whole lifetime: every
@@ -643,35 +639,53 @@ fn keygen_stateful_from_seed(
     py: Python<'_>,
     suite: PySuite,
     seed: &Bound<'_, PyAny>,
-    max_stateful_signatures: u32,
+    #[pyo3(from_py_with = extract_u32_no_bool)] max_stateful_signatures: u32,
     journal: &Bound<'_, PyAny>,
     budget: &Bound<'_, PyAny>,
 ) -> PyResult<(StatefulSecretKey, Py<PyBytes>)> {
     let abi_suite: pqhybridsign_abi::Suite = suite.into();
-    let seed = extract_bytes(py, seed)?;
+    if !abi_suite.is_stateful() {
+        return Err(to_py_err(AbiError::WrongEntryPointForSuite));
+    }
+    let seed: Zeroizing<Vec<u8>> = extract_bytes(py, seed)?;
+    if seed.len() != pqhybridsign_abi::ROOT_SEED_LEN {
+        return Err(to_py_err(AbiError::BadLength));
+    }
+    if max_stateful_signatures == 0
+        || max_stateful_signatures > pqhybridsign_abi::STATEFUL_LEAF_CAPACITY_LIMIT
+    {
+        return Err(to_py_err(AbiError::ComponentFailure));
+    }
 
-    let mut sk = vec![0u8; pqhybridsign_abi::secret_key_len(abi_suite)];
+    // Inspect the journal binding before running keygen (~47s on 128s profiles)
+    // so a faulting or already-bound journal fails immediately without wasting
+    // hypertree root derivation.
+    let mut py_journal = PyJournal::new(journal.clone());
+    let existing_binding = py_journal.bound_key();
+    if let Some(err) = py_journal.take_error() {
+        return Err(err);
+    }
+    if existing_binding.is_some() {
+        return Err(to_py_err(AbiError::JournalKeyMismatch));
+    }
+
     let mut pk = vec![0u8; pqhybridsign_abi::public_key_len(abi_suite)];
-    pqhybridsign_abi::keygen_stateful_from_seed(
-        abi_suite,
-        &seed,
-        max_stateful_signatures,
-        &mut sk,
-        &mut pk,
-    )
-    .map_err(to_py_err)?;
+    let handle = py
+        .detach(|| {
+            pqhybridsign_abi::StatefulKeyHandle::keygen_from_seed(
+                abi_suite,
+                &seed,
+                max_stateful_signatures,
+                &mut pk,
+            )
+        })
+        .map_err(to_py_err)?;
 
-    let identity = PyBytes::new(
-        py,
-        pqhybridsign_abi::key_identity(abi_suite, &pk)
-            .map_err(to_py_err)?
-            .as_bytes(),
-    );
-    adopt_key(py, journal, identity.as_any())?;
-
-    let opened = pqhybridsign_abi::StatefulKeyHandle::open(abi_suite, &sk);
-    sk.zeroize();
-    let handle = opened.map_err(to_py_err)?;
+    let outcome = pqhybridsign_abi::adopt_key(&mut py_journal, handle.key_identity());
+    if let Some(err) = py_journal.take_error() {
+        return Err(err);
+    }
+    outcome.map_err(to_py_err)?;
 
     Ok((
         StatefulSecretKey {
@@ -736,10 +750,37 @@ fn load_stateful_secret_key(
     journal: &Bound<'_, PyAny>,
     budget: &Bound<'_, PyAny>,
 ) -> PyResult<StatefulSecretKey> {
-    let blob = extract_bytes(py, blob)?;
-    let handle =
-        pqhybridsign_abi::StatefulKeyHandle::open(suite.into(), &blob).map_err(to_py_err)?;
-    require_journal_owns(handle.key_identity(), journal)?;
+    let abi_suite: pqhybridsign_abi::Suite = suite.into();
+    if !abi_suite.is_stateful() {
+        return Err(to_py_err(AbiError::WrongEntryPointForSuite));
+    }
+    let blob: Zeroizing<Vec<u8>> = extract_bytes(py, blob)?;
+    if blob.len() != pqhybridsign_abi::secret_key_len(abi_suite) {
+        return Err(to_py_err(AbiError::BadLength));
+    }
+
+    // Check the journal before running `StatefulKeyHandle::open` (~47s on 128s
+    // profiles): an unbound journal or a raising `bound_key()` fails immediately
+    // without importing the key, and the cached identity is reused below.
+    let py_journal = PyJournal::new(journal.clone());
+    let bound = py_journal.bound_key();
+    if let Some(err) = py_journal.take_error() {
+        return Err(err);
+    }
+    if bound.is_none() {
+        return Err(to_py_err(AbiError::JournalKeyMismatch));
+    }
+
+    let handle = py
+        .detach(|| pqhybridsign_abi::StatefulKeyHandle::open(abi_suite, &blob))
+        .map_err(to_py_err)?;
+
+    let outcome = pqhybridsign_abi::require_bound_key(&py_journal, handle.key_identity());
+    if let Some(err) = py_journal.take_error() {
+        return Err(err);
+    }
+    outcome.map_err(to_py_err)?;
+
     Ok(StatefulSecretKey {
         suite,
         handle,

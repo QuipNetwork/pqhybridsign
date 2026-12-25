@@ -12,11 +12,14 @@ use pqhybridsign::stateful::StatefulSignError;
 /// idiom (an exception type, an error class, ...). It flattens two Rust
 /// sources: [`pqhybridsign::error::Error`], from the stateless composite
 /// layer EdMl44-SrFn512 share, and [`StatefulSignError`], from the stateful signing
-/// path EdSh and SrSh use. Every current variant of both maps to a distinct
-/// code here. Both sources are `#[non_exhaustive]`, and each conversion
-/// ends in a catch-all arm, so a variant added upstream reaches a C caller
-/// as a generic code rather than as a compile error here. Adding a variant
-/// upstream therefore means adding a discriminant here in the same change.
+/// path EdSh and SrSh use. Every current variant of both has its own arm in
+/// the conversions below. A variant gets its own code unless a caller would
+/// handle it exactly as an existing one, as the two length errors that
+/// [`AbiError::BadLength`] carries. Both sources are `#[non_exhaustive]`,
+/// and each conversion ends in a catch-all arm, so a variant added upstream
+/// reaches a C caller as a generic code rather than as a compile error here.
+/// Adding a variant upstream therefore means adding an arm here in the same
+/// change, and a discriminant when no existing code fits.
 ///
 /// [`Suite::code`](crate::Suite::code) is the sibling of this type: both
 /// are pinned in `tests::codes_are_pinned` below, so an existing binding
@@ -27,7 +30,7 @@ use pqhybridsign::stateful::StatefulSignError;
 #[repr(u8)]
 pub enum AbiError {
     /// A byte string had the wrong length. Mirrors
-    /// [`CoreError::BadLength`].
+    /// [`CoreError::BadLength`] and [`CoreError::TranscriptTooLong`].
     BadLength = 1,
     /// The application context exceeded 255 bytes. Mirrors
     /// [`CoreError::ContextTooLong`].
@@ -52,8 +55,9 @@ pub enum AbiError {
     /// Bytes remained past the length an encoding implied. Mirrors
     /// [`CoreError::TrailingBytes`].
     TrailingBytes = 7,
-    /// A component crate (the classical or post-quantum primitive)
-    /// reported an internal failure. Mirrors [`CoreError::ComponentFailure`].
+    /// A component (the classical or post-quantum primitive) failed for a
+    /// reason a retry cannot change, such as a key that does not decode.
+    /// Mirrors [`CoreError::ComponentFailure`].
     ComponentFailure = 8,
     /// A rotation payload carried an unknown rotation kind. Mirrors
     /// [`CoreError::BadRotationKind`]. Rotation itself is out of scope for
@@ -133,10 +137,12 @@ pub enum AbiError {
     /// the same terms: nothing was recorded, so the same unit of budget is
     /// still available once the storage fault is repaired.
     BudgetStoreFailed = 20,
-    /// A phrase passed to [`crate::master_seed_from_mnemonic`] was not a
-    /// valid English BIP39 mnemonic: a wrong word count, an unknown word, or
-    /// a bad checksum. The three are not distinguished, because telling an
-    /// attacker which part of a guessed phrase was wrong narrows the search.
+    /// A mnemonic passed to [`crate::bip39_root_seed_from_mnemonic`],
+    /// [`crate::substrate_sr25519_seed`] or [`crate::substrate_ed25519_seed`]
+    /// was not a valid English BIP39 mnemonic: a wrong word count, an
+    /// unknown word, or a bad checksum. The three are not distinguished,
+    /// because telling an attacker which part of a guessed mnemonic was wrong
+    /// narrows the search.
     /// Mirrors [`CoreError::InvalidMnemonic`].
     InvalidMnemonic = 21,
     /// A hybrid VRF proof did not verify under the public key and input it
@@ -147,6 +153,21 @@ pub enum AbiError {
     /// post-quantum binding failed is not reported, for the same reason
     /// [`crate::vrf_verify`] returns a bare `bool`.
     InvalidProof = 22,
+    /// A QUIP HD or BIP-44 account or index was `2^31` or more: every level is
+    /// hardened, so a level names the child before the `2^31` offset.
+    /// Mirrors [`CoreError::HdIndexOutOfRange`].
+    HdIndexOutOfRange = 23,
+    /// A Substrate derivation path was not hard junctions only.
+    /// Mirrors [`CoreError::InvalidDerivationPath`].
+    InvalidDerivationPath = 24,
+    /// The random source reported an error while a hedged signature or VRF
+    /// proof read its seed. Mirrors [`CoreError::EntropyFailure`].
+    ///
+    /// Distinct from [`Self::ComponentFailure`] because the remedy differs:
+    /// that one is permanent for the same inputs, and this one is transient.
+    /// No leaf and no budget unit was spent, so the same call is safe to
+    /// retry once the random source recovers.
+    EntropyFailure = 25,
 }
 
 impl AbiError {
@@ -187,10 +208,13 @@ impl fmt::Display for AbiError {
                 "the few-time stateless budget for this key's stateless material is spent"
             }
             Self::BudgetStoreFailed => {
-                "the stateless budget store could not durably record; nothing consumed"
+                "the stateless budget store could not read or durably record; nothing consumed"
             }
             Self::InvalidMnemonic => "not a valid English BIP39 mnemonic phrase",
             Self::InvalidProof => "hybrid VRF proof did not verify; no output derived",
+            Self::HdIndexOutOfRange => "an HD account or index is not below 2^31",
+            Self::InvalidDerivationPath => "not a hard-only Substrate derivation path",
+            Self::EntropyFailure => "the entropy source failed; nothing spent, safe to retry",
         };
         f.write_str(msg)
     }
@@ -201,7 +225,7 @@ impl std::error::Error for AbiError {}
 impl From<CoreError> for AbiError {
     fn from(e: CoreError) -> Self {
         match e {
-            CoreError::BadLength { .. } => Self::BadLength,
+            CoreError::BadLength { .. } | CoreError::TranscriptTooLong => Self::BadLength,
             CoreError::ContextTooLong => Self::ContextTooLong,
             CoreError::OutputBufferTooSmall { .. } => Self::OutputBufferTooSmall,
             CoreError::BadPathSelector { .. } => Self::BadPathSelector,
@@ -214,6 +238,9 @@ impl From<CoreError> for AbiError {
             CoreError::BudgetStoreFailed => Self::BudgetStoreFailed,
             CoreError::InvalidMnemonic => Self::InvalidMnemonic,
             CoreError::InvalidProof => Self::InvalidProof,
+            CoreError::HdIndexOutOfRange { .. } => Self::HdIndexOutOfRange,
+            CoreError::InvalidDerivationPath => Self::InvalidDerivationPath,
+            CoreError::EntropyFailure => Self::EntropyFailure,
             // `CoreError` is `#[non_exhaustive]`: only a variant added after
             // this crate was written can reach this arm, since every
             // variant that exists today has its own arm above.
@@ -228,6 +255,7 @@ impl From<StatefulSignError> for AbiError {
             StatefulSignError::LeavesExhausted => Self::LeavesExhausted,
             StatefulSignError::GrindAbort => Self::GrindAbort,
             StatefulSignError::JournalFailed => Self::JournalFailed,
+            StatefulSignError::TranscriptTooLong => Self::BadLength,
             StatefulSignError::SigningFailed => Self::SigningFailed,
             StatefulSignError::CountersDiverged => Self::CountersDiverged,
             StatefulSignError::JournalKeyMismatch => Self::JournalKeyMismatch,
@@ -273,15 +301,24 @@ mod tests {
         assert_eq!(AbiError::BudgetStoreFailed.code(), 20);
         assert_eq!(AbiError::InvalidMnemonic.code(), 21);
         assert_eq!(AbiError::InvalidProof.code(), 22);
+        assert_eq!(AbiError::HdIndexOutOfRange.code(), 23);
+        assert_eq!(AbiError::InvalidDerivationPath.code(), 24);
+        assert_eq!(AbiError::EntropyFailure.code(), 25);
     }
 
     #[test]
-    fn every_core_error_variant_maps_to_its_own_code() {
+    fn every_core_error_variant_maps_to_its_code() {
         assert_eq!(
             AbiError::from(CoreError::BadLength {
                 expected: 1,
                 actual: 2
             }),
+            AbiError::BadLength
+        );
+        // A caller handles an oversized field as any other wrong length,
+        // so it shares the code.
+        assert_eq!(
+            AbiError::from(CoreError::TranscriptTooLong),
             AbiError::BadLength
         );
         assert_eq!(
@@ -341,13 +378,21 @@ mod tests {
             AbiError::InvalidMnemonic
         );
         assert_eq!(
+            AbiError::from(CoreError::HdIndexOutOfRange { index: 1 << 31 }),
+            AbiError::HdIndexOutOfRange
+        );
+        assert_eq!(
             AbiError::from(CoreError::InvalidProof),
             AbiError::InvalidProof
+        );
+        assert_eq!(
+            AbiError::from(CoreError::EntropyFailure),
+            AbiError::EntropyFailure
         );
     }
 
     #[test]
-    fn every_stateful_sign_error_variant_maps_to_its_own_code() {
+    fn every_stateful_sign_error_variant_maps_to_its_code() {
         assert_eq!(
             AbiError::from(StatefulSignError::LeavesExhausted),
             AbiError::LeavesExhausted
@@ -359,6 +404,12 @@ mod tests {
         assert_eq!(
             AbiError::from(StatefulSignError::JournalFailed),
             AbiError::JournalFailed
+        );
+        // Refused before the journal or the budget is touched, which is
+        // what `BadLength` already means on the stateful path.
+        assert_eq!(
+            AbiError::from(StatefulSignError::TranscriptTooLong),
+            AbiError::BadLength
         );
         assert_eq!(
             AbiError::from(StatefulSignError::SigningFailed),

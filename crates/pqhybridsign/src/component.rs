@@ -3,15 +3,40 @@
 //! composes, and their stateful variant.
 
 use crate::error::Result;
-use crate::rotation::RotationPayload;
+use crate::rotation_types::RotationPayload;
 use subtle::Choice;
+
+/// Refuse a field longer than `C::MAX_TRANSCRIPT_FIELD_LEN`.
+///
+/// A free function and not a trait method, so that an implementor sets the
+/// limit and cannot replace the comparison.
+pub(crate) fn check_transcript_len<C: ClassicalScheme>(len: usize) -> Result<()> {
+    if len > C::MAX_TRANSCRIPT_FIELD_LEN {
+        Err(crate::error::Error::TranscriptTooLong)
+    } else {
+        Ok(())
+    }
+}
 
 /// A classical signature component, for example ed25519 or sr25519.
 ///
 /// Corresponds to the DH functions abstraction in the Noise Protocol
 /// Framework: a named primitive with fixed sizes that the generic
 /// composite layer never needs to look inside.
+///
+/// The composite functions are the supported interface, and they sign only
+/// framed messages. A caller that uses a component directly takes on what
+/// the framing provides. In particular, `label` separates domains only for
+/// a component that binds it: [`crate::classical::Sr25519`] does, and
+/// [`crate::classical::Ed25519`] ignores it.
 pub trait ClassicalScheme {
+    /// Largest field, in bytes, that this component's transcript accepts.
+    ///
+    /// `M'` is one such field, so the composite layer refuses a longer `M'`
+    /// before it builds one. A component whose transcript encoding has a
+    /// length ceiling lowers this value, as sr25519 does.
+    const MAX_TRANSCRIPT_FIELD_LEN: usize = usize::MAX;
+
     /// Name token used to compose the suite label, for example `"ed25519"`.
     const NAME: &'static str;
     /// Length in bytes of this component's public key.
@@ -23,17 +48,49 @@ pub trait ClassicalScheme {
     /// varies in length.
     const SIGNATURE_LEN: usize;
 
+    /// Whether a public key is safe to accept for this component.
+    ///
+    /// The default checks only the length. A component that rejects more keys
+    /// must override this method and apply the same rule in
+    /// [`verify`](Self::verify). This does not authenticate the key.
+    fn public_key_is_valid(pk: &[u8]) -> bool {
+        pk.len() == Self::PUBLIC_KEY_LEN
+    }
+
     /// Derive the component keypair from a 32-byte seed.
     ///
     /// Writes `SECRET_KEY_LEN` bytes into `sk_out` and `PUBLIC_KEY_LEN`
     /// bytes into `pk_out`.
     fn derive(seed: &[u8; 32], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()>;
 
+    /// Write the public key corresponding to the encoded secret key `secret`
+    /// into `out`.
+    ///
+    /// Signing commits to the complete composite public key, so a signer
+    /// derives it from the secret rather than trusting a cached copy.
+    ///
+    /// # Errors
+    ///
+    /// An error if either buffer has the wrong length or `secret` cannot be
+    /// decoded as a key of this component.
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()>;
+
     /// Hedged signing. `label` is the suite's domain-separation label
     /// ([`Suite::LABEL`](crate::suite::Suite::LABEL), or
     /// [`StatefulSuite::ROTATE_LABEL`](crate::suite::StatefulSuite::ROTATE_LABEL)
     /// on the rotation path), used as the schnorrkel signing context where
     /// the component needs one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadLength`](crate::error::Error::BadLength) if `sk` or
+    /// `sig_out` is the wrong size.
+    /// [`Error::ComponentFailure`](crate::error::Error::ComponentFailure) if
+    /// `sk` does not decode.
+    /// [`Error::EntropyFailure`](crate::error::Error::EntropyFailure) if `rng`
+    /// reports an error. The lengths are checked before `rng` is read.
+    /// [`Error::TranscriptTooLong`](crate::error::Error::TranscriptTooLong)
+    /// if `msg` or `label` exceeds [`Self::MAX_TRANSCRIPT_FIELD_LEN`].
     fn sign(
         sk: &[u8],
         msg: &[u8],
@@ -85,7 +142,27 @@ pub trait PqScheme {
     /// bytes into `pk_out`.
     fn derive(seed: &[u8], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()>;
 
+    /// Write the public key corresponding to the encoded secret key `secret`
+    /// into `out`.
+    ///
+    /// Signing commits to the complete composite public key, so a signer
+    /// derives it from the secret rather than trusting a cached copy.
+    ///
+    /// # Errors
+    ///
+    /// An error if either buffer has the wrong length or `secret` cannot be
+    /// decoded as a key of this component.
+    fn public_key_from_secret(secret: &[u8], out: &mut [u8]) -> Result<()>;
+
     /// Hedged signing.
+    ///
+    /// # Errors
+    ///
+    /// An error if a buffer is the wrong size.
+    /// [`Error::ComponentFailure`](crate::error::Error::ComponentFailure) if
+    /// `sk` does not decode.
+    /// [`Error::EntropyFailure`](crate::error::Error::EntropyFailure) if `rng`
+    /// reports an error. The lengths are checked before `rng` is read.
     fn sign(
         sk: &[u8],
         msg: &[u8],
@@ -170,6 +247,19 @@ pub trait PqStatefulScheme {
     fn leaf_capacity(sk: &Self::SecretKey) -> u32;
     /// The next unspent leaf.
     fn next_leaf(sk: &Self::SecretKey) -> u32;
+
+    /// Write the verify key (`VERIFY_KEY_LEN` bytes) of `sk` into `out`.
+    ///
+    /// The result is the complete verify form for this exact key and does not
+    /// depend on the leaf counter. Signing takes it from the secret so that a
+    /// cached verify key that disagrees with the secret is refused before a
+    /// leaf or any stateless budget is spent.
+    ///
+    /// # Errors
+    ///
+    /// An error if `out` has the wrong length or the key is unusable, for
+    /// example because it has been wiped.
+    fn verify_key_from_secret(sk: &Self::SecretKey, out: &mut [u8]) -> Result<()>;
 
     /// Write the component secret key into `out` in its exported form.
     ///
@@ -346,61 +436,185 @@ pub trait PqStatefulScheme {
     fn stateless_key_material(vk: &[u8]) -> Result<&[u8]>;
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use subtle::Choice;
+/// A post-quantum component whose small stored public key
+/// ([`PqStatefulScheme::PUBLIC_KEY_LEN`]) is a commitment to its larger
+/// verify key ([`PqStatefulScheme::VERIFY_KEY_LEN`]), and which can prove
+/// that one belongs to the other.
+///
+/// Separate from [`PqStatefulScheme`] because it describes the shape of a
+/// component's key material, not its signing: a component whose stored and
+/// verify forms are the same bytes has nothing to prove and does not
+/// implement this. Implementing it is what makes
+/// `PublicKey::from_stored_commitment_and_bundle` available for a suite.
+pub trait CommittedVerifyKey: PqStatefulScheme {
+    /// Prove that `verify_key` is the key `stored_public_key` commits to.
+    ///
+    /// `stored_public_key` is the trusted side of this comparison and the
+    /// only trusted side: it is what a verifier installed and holds, of
+    /// length [`PqStatefulScheme::PUBLIC_KEY_LEN`]. `verify_key` is
+    /// untrusted, of length [`PqStatefulScheme::VERIFY_KEY_LEN`].
+    ///
+    /// An implementation must recompute the commitment from `verify_key`'s
+    /// own key material and compare the result against `stored_public_key`.
+    /// A commitment that `verify_key` carries inside itself proves only that
+    /// the key is internally consistent, which every self-generated key is,
+    /// including one an attacker generated; it must never stand in for
+    /// `stored_public_key`.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::error::Error::BadLength`] if either argument is not its
+    /// component's declared length.
+    /// [`crate::error::Error::ComponentFailure`] if `verify_key` is not
+    /// the key `stored_public_key` commits to, which includes an
+    /// uninstalled (for example all-zero) `stored_public_key` that no key
+    /// may ever match.
+    fn verify_committed_key(stored_public_key: &[u8], verify_key: &[u8]) -> Result<()>;
 
-    struct Stub;
+    /// Compute the stored form `verify_key` commits to.
+    ///
+    /// The inverse of [`verify_committed_key`](Self::verify_committed_key):
+    /// what this writes is exactly what that accepts for the same key. It
+    /// exists so a caller who holds only the verify form can produce the
+    /// stored form to install, without knowing where a component keeps its
+    /// commitment. Slicing at a hard-coded offset is the alternative, and
+    /// it puts component layout into application code.
+    ///
+    /// `out` receives [`PqStatefulScheme::PUBLIC_KEY_LEN`] bytes.
+    ///
+    /// This computes; it does not verify. The result is trustworthy only
+    /// insofar as `verify_key` is: a caller who computes a stored form from
+    /// an attacker-supplied verify key and then installs it has installed
+    /// the attacker's key. Install a stored form obtained out of band, and
+    /// use [`verify_committed_key`](Self::verify_committed_key) to check a
+    /// verify key against it.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::error::Error::BadLength`] if `verify_key` is not
+    /// [`PqStatefulScheme::VERIFY_KEY_LEN`] bytes or `out` is not
+    /// [`PqStatefulScheme::PUBLIC_KEY_LEN`] bytes.
+    /// [`crate::error::Error::ComponentFailure`] if `verify_key` is malformed.
+    fn compute_committed_key(verify_key: &[u8], out: &mut [u8]) -> Result<()>;
+}
 
-    impl ClassicalScheme for Stub {
-        const NAME: &'static str = "stub";
-        const PUBLIC_KEY_LEN: usize = 2;
-        const SECRET_KEY_LEN: usize = 4;
-        const SIGNATURE_LEN: usize = 8;
+/// Length in bytes of a VRF pre-output, the unique value every
+/// consensus-decisive byte is derived from.
+///
+/// A constant, not an associated item, because both classical components make
+/// their pre-output one compressed curve point over a 255-bit field: a
+/// Ristretto point for sr25519, an Edwards point for ed25519. A third
+/// component with a wider point would have to move this onto [`ClassicalVrf`]
+/// the way [`ClassicalVrf::PROOF_LEN`] already is.
+#[cfg(feature = "vrf")]
+pub const PRE_OUTPUT_LEN: usize = 32;
 
-        fn derive(_seed: &[u8; 32], sk_out: &mut [u8], pk_out: &mut [u8]) -> Result<()> {
-            sk_out.fill(1);
-            pk_out.fill(2);
-            Ok(())
-        }
-        fn sign(
-            _sk: &[u8],
-            _msg: &[u8],
-            _label: &'static [u8],
-            _rng: &mut impl rand_core::CryptoRngCore,
-            sig_out: &mut [u8],
-        ) -> Result<()> {
-            sig_out.fill(3);
-            Ok(())
-        }
-        fn sign_deterministic(
-            _sk: &[u8],
-            _msg: &[u8],
-            _nonce: &[u8],
-            _label: &'static [u8],
-            sig_out: &mut [u8],
-        ) -> Result<()> {
-            sig_out.fill(4);
-            Ok(())
-        }
-        fn verify(_pk: &[u8], _msg: &[u8], _label: &'static [u8], _sig: &[u8]) -> Choice {
-            Choice::from(1u8)
-        }
-    }
+/// A classical component that provides a verifiable random function.
+///
+/// Sibling of [`ClassicalScheme`], and still a separate trait now that both
+/// components implement it: the VRF is compiled only under the `vrf` feature,
+/// and folding these five items into [`ClassicalScheme`] would put a feature
+/// gate inside the trait every suite already depends on.
+///
+/// The `label` argument is the VRF domain, [`crate::vrf::VRF_DOMAIN`] for
+/// every hybrid VRF: on sr25519 it is the schnorrkel signing context,
+/// exactly as [`ClassicalScheme::sign`] uses it, and on ed25519 it is
+/// length-prefixed ahead of `input` to form the RFC 9381 `alpha_string`. Two
+/// suites over one classical key still reach different pre-outputs on one
+/// input, because `input` is the [`crate::vrf::bound_input`] that commits to
+/// the suite label.
+///
+/// A key used here must not also sit behind a signer that accepts arbitrary
+/// bytes. [`crate::classical::Ed25519`] says why: its signing nonce and its
+/// VRF nonce come from the same secret prefix.
+#[cfg(feature = "vrf")]
+pub trait ClassicalVrf: ClassicalScheme {
+    /// Length in bytes of this component's classical VRF proof, the value
+    /// written into `proof_out` by [`Self::vrf_evaluate`].
+    ///
+    /// 64 for sr25519, schnorrkel's DLEQ proof. 48 for ed25519, RFC 9381's
+    /// `c || s` with `cLen = 16` and `qLen = 32`; the RFC's third proof field,
+    /// `Gamma`, is this construction's pre-output and is carried ahead of it.
+    const PROOF_LEN: usize;
 
-    #[test]
-    fn trait_constants_are_reachable() {
-        assert_eq!(Stub::NAME, "stub");
-        assert_eq!(Stub::SIGNATURE_LEN, 8);
-    }
+    /// Evaluate the VRF, drawing the proof's Schnorr nonce from `rng`.
+    ///
+    /// Writes [`PRE_OUTPUT_LEN`] bytes into `pre_output_out` and
+    /// [`Self::PROOF_LEN`] bytes into `proof_out`.
+    ///
+    /// `rng` reaches the proof and nothing else, and a component whose proof
+    /// is deterministic by specification -- the ed25519 ECVRF, whose nonce
+    /// RFC 9381 derives from the secret key and the input -- ignores it
+    /// entirely. The pre-output is a deterministic function of the secret key
+    /// and the input either way, so it is identical to what
+    /// [`Self::vrf_evaluate_deterministic`] produces.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::error::Error::BadLength`] if any buffer is the wrong size,
+    /// [`crate::error::Error::ComponentFailure`] if the secret key does not
+    /// decode, [`crate::error::Error::EntropyFailure`] if `rng` reports an
+    /// error. The lengths are checked before `rng` is read.
+    /// [`crate::error::Error::TranscriptTooLong`] if `label` or `input` is
+    /// longer than the component's transcript accepts.
+    fn vrf_evaluate(
+        sk: &[u8],
+        label: &'static [u8],
+        input: &[u8],
+        rng: &mut impl rand_core::CryptoRngCore,
+        pre_output_out: &mut [u8],
+        proof_out: &mut [u8],
+    ) -> Result<()>;
 
-    #[test]
-    fn derive_fills_both_buffers() {
-        let mut sk = [0u8; 4];
-        let mut pk = [0u8; 2];
-        Stub::derive(&[0u8; 32], &mut sk, &mut pk).expect("stub derive");
-        assert_eq!(sk, [1u8; 4]);
-        assert_eq!(pk, [2u8; 2]);
-    }
+    /// Evaluate the VRF with the proof's Schnorr nonce derived from the
+    /// secret key and the input, so the whole proof is reproducible.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::vrf_evaluate`].
+    fn vrf_evaluate_deterministic(
+        sk: &[u8],
+        label: &'static [u8],
+        input: &[u8],
+        pre_output_out: &mut [u8],
+        proof_out: &mut [u8],
+    ) -> Result<()>;
+
+    /// Check a pre-output and proof against a public key and input.
+    ///
+    /// Returns a `Choice`, never a `bool`, so the composite layer can combine
+    /// it with the binding's result without a short-circuiting branch.
+    fn vrf_verify(
+        pk: &[u8],
+        label: &'static [u8],
+        input: &[u8],
+        pre_output: &[u8],
+        proof: &[u8],
+    ) -> Choice;
+
+    /// Derive output bytes from a verified pre-output.
+    ///
+    /// `context` separates independent outputs drawn from one evaluation, the
+    /// way BABE draws a leadership score and a randomness contribution from a
+    /// single VRF.
+    ///
+    /// **The composite layer verifies first.** This reads the pre-output
+    /// without checking the proof, because [`crate::vrf::make_bytes`] and its
+    /// delta and stateless twins run the full hybrid verification before they
+    /// call it, and a second check here would be paid twice. Call this only
+    /// on a pre-output a verify has accepted.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::error::Error::ComponentFailure`] if the public key or the
+    /// pre-output does not decode to a valid group element.
+    /// [`crate::error::Error::TranscriptTooLong`] if a field or `B` is longer
+    /// than the component's transcript accepts.
+    fn vrf_make_bytes<B: Default + AsMut<[u8]>>(
+        pk: &[u8],
+        label: &'static [u8],
+        input: &[u8],
+        pre_output: &[u8],
+        context: &[u8],
+    ) -> Result<B>;
 }

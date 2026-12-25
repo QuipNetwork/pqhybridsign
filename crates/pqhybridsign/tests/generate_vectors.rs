@@ -12,116 +12,137 @@
         unreachable_pub
     )
 )]
-// Generator for the checked-in golden vectors. These tests are ignored by
-// default: run them explicitly and capture the output into
-// tests/vectors/*.json only when a format change is intended.
+// Generator for the checked-in golden vectors. Ignored by default: run it
+// explicitly only when a format change is intended.
+//
+// `generate_lattice_vectors` writes tests/vectors/h1.json through h4.json
+// directly, after checking that each signature verifies.
+// tests/golden.rs compares the committed files against this implementation.
+#[path = "lattice/mod.rs"]
+mod lattice;
 #[path = "support/mod.rs"]
 mod support;
 
+use lattice::{composite, composite_delta};
 use pqhybridsign::classical::Ed25519;
-use pqhybridsign::composite::{keypair_from_seed, sign_deterministic};
 use pqhybridsign::{
     component::ClassicalScheme,
-    composite_delta,
+    message,
     suite::{DeltaSuite, Suite},
 };
 use pqhybridsign::{EdFn512, EdMl44, SrFn512, SrMl44};
 use support::{strict, weak_classical_forgery};
 
-fn emit<S: Suite>(name: &str) {
-    let master = [0x2au8; 32];
-    let (ctx, msg, nonce) = (
-        b"quip-testnet".as_slice(),
-        b"golden vector".as_slice(),
-        b"nonce-0".as_slice(),
-    );
-    let mut sk = vec![0u8; S::SECRET_KEY_LEN];
-    let mut pk = vec![0u8; S::PUBLIC_KEY_LEN];
-    keypair_from_seed::<S>(&master, &mut sk, &mut pk).expect("keygen");
-    let mut sig = vec![0u8; S::SIGNATURE_LEN];
-    sign_deterministic::<S>(&sk, msg, ctx, nonce, &mut sig).expect("sign");
-    println!("{{");
-    println!("  \"suite\": \"{name}\",");
-    println!("  \"label_hex\": \"{}\",", hex::encode(S::LABEL));
-    println!("  \"hkdf_info_includes_label_null_byte\": true,");
-    println!("  \"master_seed_hex\": \"{}\",", hex::encode(master));
-    println!("  \"ctx_hex\": \"{}\",", hex::encode(ctx));
-    println!("  \"msg_hex\": \"{}\",", hex::encode(msg));
-    println!("  \"nonce_hex\": \"{}\",", hex::encode(nonce));
-    println!("  \"public_key_hex\": \"{}\",", hex::encode(&pk));
-    println!("  \"signature_hex\": \"{}\"", hex::encode(&sig));
-    println!("}}");
+const ROOT_SEED: [u8; 32] = [0x2a; 32];
+const CTX: &[u8] = b"quip-testnet";
+const MSG: &[u8] = b"golden vector";
+const NONCE: &[u8] = b"nonce-0";
+
+/// Field order is the order of the committed files, so a regenerated file
+/// is byte-identical to an unchanged one.
+#[derive(serde::Serialize)]
+struct LatticeVector<'a> {
+    key_commitment_hex: String,
+    transcript_hex: String,
+    suite: &'a str,
+    label_hex: String,
+    hkdf_info_includes_label_null_byte: bool,
+    root_seed_hex: String,
+    ctx_hex: String,
+    msg_hex: String,
+    nonce_hex: String,
+    public_key_hex: String,
+    signature_hex: String,
 }
 
-/// Same shape as [`emit`], for a [`DeltaSuite`] (EdFn512, SrFn512), whose signature
-/// length is not known ahead of signing.
-fn emit_delta<S: DeltaSuite>(name: &str) {
-    let master = [0x2au8; 32];
-    let (ctx, msg, nonce) = (
-        b"quip-testnet".as_slice(),
-        b"golden vector".as_slice(),
-        b"nonce-0".as_slice(),
-    );
-    let mut sk = vec![0u8; S::SECRET_KEY_LEN];
-    let mut pk = vec![0u8; S::PUBLIC_KEY_LEN];
-    composite_delta::keypair_from_seed::<S>(&master, &mut sk, &mut pk).expect("keygen");
-    let mut sig = vec![0u8; S::MAX_SIGNATURE_LEN];
+fn vector_json(name: &str, label: &[u8], pk: &[u8], sig: &[u8]) -> String {
+    let commitment = message::public_key_commitment(label, pk);
+    let mut transcript = vec![0; message::m_prime_len(label, CTX, MSG).expect("length")];
+    message::write_m_prime(&mut transcript, label, &commitment, CTX, MSG)
+        .expect("encode transcript");
+    serde_json::to_string_pretty(&LatticeVector {
+        key_commitment_hex: hex::encode(commitment),
+        transcript_hex: hex::encode(transcript),
+        suite: name,
+        label_hex: hex::encode(label),
+        hkdf_info_includes_label_null_byte: true,
+        root_seed_hex: hex::encode(ROOT_SEED),
+        ctx_hex: hex::encode(CTX),
+        msg_hex: hex::encode(MSG),
+        nonce_hex: hex::encode(NONCE),
+        public_key_hex: hex::encode(pk),
+        signature_hex: hex::encode(sig),
+    })
+    .expect("serialize lattice vector")
+}
+
+fn fixed<S: Suite>(name: &str) -> String {
+    let mut sk = vec![0; S::SECRET_KEY_LEN];
+    let mut pk = vec![0; S::PUBLIC_KEY_LEN];
+    composite::keypair_from_seed::<S>(&ROOT_SEED, &mut sk, &mut pk).expect("keygen");
+    let mut scratch = vec![0; S::PUBLIC_KEY_LEN];
+    let key = composite::signing_key::<S>(&sk, &pk, &mut scratch).expect("validate key");
+    let mut sig = vec![0; S::SIGNATURE_LEN];
+    composite::sign_deterministic(&key, MSG, CTX, NONCE, &mut sig).expect("signing");
+    assert!(composite::verify::<S>(&pk, MSG, CTX, &sig));
+    vector_json(name, S::LABEL, &pk, &sig)
+}
+
+fn delta<S: DeltaSuite>(name: &str) -> String {
+    let mut sk = vec![0; S::SECRET_KEY_LEN];
+    let mut pk = vec![0; S::PUBLIC_KEY_LEN];
+    composite_delta::keypair_from_seed::<S>(&ROOT_SEED, &mut sk, &mut pk).expect("keygen");
+    let mut scratch = vec![0; S::PUBLIC_KEY_LEN];
+    let key = composite_delta::signing_key::<S>(&sk, &pk, &mut scratch).expect("validate key");
+    let mut sig = vec![0; S::MAX_SIGNATURE_LEN];
     let written =
-        composite_delta::sign_deterministic::<S>(&sk, msg, ctx, nonce, &mut sig).expect("sign");
-    sig.truncate(written);
-    println!("{{");
-    println!("  \"suite\": \"{name}\",");
-    println!("  \"label_hex\": \"{}\",", hex::encode(S::LABEL));
-    println!("  \"hkdf_info_includes_label_null_byte\": true,");
-    println!("  \"master_seed_hex\": \"{}\",", hex::encode(master));
-    println!("  \"ctx_hex\": \"{}\",", hex::encode(ctx));
-    println!("  \"msg_hex\": \"{}\",", hex::encode(msg));
-    println!("  \"nonce_hex\": \"{}\",", hex::encode(nonce));
-    println!("  \"public_key_hex\": \"{}\",", hex::encode(&pk));
-    println!("  \"signature_hex\": \"{}\"", hex::encode(&sig));
-    println!("}}");
+        composite_delta::sign_deterministic(&key, MSG, CTX, NONCE, &mut sig).expect("signing");
+    let signature = &sig[..written];
+    assert!(composite_delta::verify::<S>(&pk, MSG, CTX, signature));
+    vector_json(name, S::LABEL, &pk, signature)
 }
 
+/// Regenerate from the repository root with
+/// `cargo test --locked -p pqhybridsign --test generate_vectors -- --ignored --exact generate_lattice_vectors`.
 #[test]
-#[ignore = "generator, run explicitly with --ignored"]
-fn generate_h1() {
-    emit::<EdMl44>("ED-ML-44");
-}
-
-#[test]
-#[ignore = "generator, run explicitly with --ignored"]
-fn generate_h3() {
-    emit::<SrMl44>("SR-ML-44");
-}
-
-#[test]
-#[ignore = "generator, run explicitly with --ignored"]
-fn generate_h2() {
-    emit_delta::<EdFn512>("ED-FN-512");
-}
-
-#[test]
-#[ignore = "generator, run explicitly with --ignored"]
-fn generate_h4() {
-    emit_delta::<SrFn512>("SR-FN-512");
+#[ignore = "generator, writes the four H1–H4 fixtures"]
+fn generate_lattice_vectors() -> std::io::Result<()> {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors");
+    let vectors = [
+        ("h1.json", fixed::<EdMl44>("ED-ML-44")),
+        ("h2.json", delta::<EdFn512>("ED-FN-512")),
+        ("h3.json", fixed::<SrMl44>("SR-ML-44")),
+        ("h4.json", delta::<SrFn512>("SR-FN-512")),
+    ];
+    for (file, json) in vectors {
+        let path = directory.join(file);
+        std::fs::write(&path, format!("{json}\n"))?;
+        eprintln!("wrote {}", path.display());
+    }
+    Ok(())
 }
 
 const ED25519_LABEL: &[u8] = b"hybrid-ed25519-mldsa44-v1\0";
 
-/// Emit one ZIP-215/strict-RFC-8032 divergence vector for `msg`, and verify
-/// as it is generated that: `ed25519-zebra` accepts it (matching this
-/// crate's own `Ed25519::verify`), the cofactorless equation fails on this
-/// concrete message (not merely on average), and it is rejected for a
-/// small-order reason too. A vector that fails any of these checks would
-/// not demonstrate the divergence `tests/ed25519_strict.rs` pins, so this
-/// panics rather than emit a vector that does not hold up.
+/// Emit one weak-key vector for `msg`, checking as it is generated that
+/// `ed25519-zebra` (ZIP-215) accepts it, this crate's strict `Ed25519::verify`
+/// rejects it, the cofactorless equation fails on this concrete message (not
+/// merely on average), and it is rejected for a small-order reason too. This
+/// panics rather than emit a vector that lacks one of these properties.
 fn emit_zip215_negative(description: &str, msg: &[u8]) {
     let (pk, sig) = weak_classical_forgery();
 
-    let zebra_accepts = bool::from(Ed25519::verify(&pk, msg, ED25519_LABEL, &sig));
+    let zebra_accepts = ed25519_zebra::VerificationKey::try_from(pk)
+        .unwrap()
+        .verify(&sig.into(), msg)
+        .is_ok();
     assert!(
         zebra_accepts,
         "{description}: expected ed25519-zebra (ZIP-215) to accept this vector"
+    );
+    assert!(
+        !bool::from(Ed25519::verify(&pk, msg, ED25519_LABEL, &sig)),
+        "{description}: expected strict Ed25519::verify to reject this vector"
     );
 
     let outcome = strict::check(&pk, msg, &sig);
@@ -157,10 +178,7 @@ fn emit_zip215_negative(description: &str, msg: &[u8]) {
 }
 
 /// Generator for `tests/vectors/ed25519_zip215_negative.json`. Ignored by
-/// default: run explicitly and capture the output when the vectors need
-/// regenerating (for example, after a `curve25519-dalek`/`ed25519-zebra`
-/// upgrade makes `zip215_negative_vectors_diverge_from_strict_rfc8032`
-/// report the pinned vectors as stale).
+/// default: run it with `--ignored --nocapture` to regenerate the file.
 ///
 /// Each vector uses the same order-8 forged public key (see
 /// `weak_classical_forgery`) with a different message, since the forgery is
