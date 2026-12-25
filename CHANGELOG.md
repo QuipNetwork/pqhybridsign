@@ -13,6 +13,21 @@ composite public key, so none made by an earlier release verifies. Every key
 from a raw root seed is unchanged. The version is 0.2.0 because public
 functions are removed or changed, and every version field is 0.2.0.
 
+### Consensus-relevant changes
+
+Three changes alter which signatures and proofs verify, or which bytes a
+signer produces, so a node running 0.1.0 and a node running 0.2.0 disagree
+on the same input. A chain that checks these signatures or proofs in
+consensus must not mix the two releases. Each entry is described in full
+under Changed below.
+
+- The message framing: `M'` starts with `0x02` and commits to the full
+  composite public key. Deploy only via coordinated relaunch.
+- Ed25519 verification is strict RFC 8032 (F-02), in place of ZIP-215.
+  Deploy only via coordinated relaunch.
+- SR-SH VRF proof bytes change with the hedged sr25519 nonce seed (IF-04).
+  Deploy only via coordinated relaunch.
+
 ### Changed
 
 - Breaking: every signature, VRF proof and rotation statement binds the full
@@ -21,7 +36,18 @@ functions are removed or changed, and every version field is 0.2.0.
   binding". A classical half from one key and a post-quantum half from
   another no longer verify together. Signatures and proofs from earlier
   releases do not verify, and there is no compatibility mode. Key derivation
-  is unchanged.
+  is unchanged. Deploy only via coordinated relaunch.
+- Breaking: Ed25519 verification follows strict RFC 8032 (F-02), and with it
+  the classical half of every EdMl44, EdFn512 and EdSh composite. Earlier
+  releases verified with `ed25519-zebra` under ZIP-215 rules. `verify` now
+  requires a canonical `s < L` and canonical encodings of `A` and `R` (RFC
+  8032 section 5.1.3), refuses a small-order `A` or `R`, and checks the
+  cofactorless equation `[s]B = R + [k]A`. A signature that ZIP-215 accepts
+  and strict RFC 8032 refuses, such as one under a small-order key, verified
+  before and does not now. This closes the small-order classical-key
+  neutralization and agrees with other strict verifiers (`ed25519-dalek`'s
+  `verify_strict`, Go's `crypto/ed25519`). Signing is unchanged. See
+  `tests/ed25519_strict.rs`. Deploy only via coordinated relaunch.
 - Lattice signing and VRF evaluation take a `composite::SigningKey`, built by
   `composite::signing_key` or `signing_key_from_secret`, or by the
   `composite_delta` functions of the same names. `signing_key` derives the
@@ -94,7 +120,8 @@ functions are removed or changed, and every version field is 0.2.0.
 - SR-SH VRF proof bytes change with the hedged sr25519 nonce seed (IF-04):
   the same key, input and RNG now give a different 64-byte sr25519 proof.
   The pre-output and the VRF output are unchanged. The SR-SH (H6) vectors
-  of all four SHRINCS profiles are regenerated.
+  of all four SHRINCS profiles are regenerated. Deploy only via coordinated
+  relaunch.
 
 ### Removed
 
