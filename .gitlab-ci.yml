@@ -935,6 +935,127 @@ smoke:typescript:
     - npx tsc
     - node dist/roundtrip.js
 
+# Rehearses the publish jobs in merge-request and branch pipelines, which
+# never run them, so a broken publish step fails before a tag instead of
+# halfway through a release. Every step is the matching publish job's
+# command in its dry-run form, on the same image, against the artifacts
+# release:validate built. Nothing here can upload:
+#   - the job never runs on a tag (the rules, and a check in the script);
+#   - it declares no id_tokens and no environment, so GitLab mints it no
+#     registry token;
+#   - it refuses to start if any publish credential is set;
+#   - cargo and npm both run with --dry-run.
+# Keep each step in step with the job it names.
+release:rehearse:
+  extends: .toolchain
+  stage: smoke
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+  needs:
+    - job: dependency-gate
+      optional: true
+    - job: release:validate
+      artifacts: true
+  timeout: 20m
+  before_script:
+    - !reference [.pinned-rust, script]
+  script:
+    # The credential guard. A masked CI/CD variable of one of these names
+    # would reach this job if it is not protected; refuse rather than run
+    # next to it.
+    - |
+      set -euo pipefail
+      if [ -n "${CI_COMMIT_TAG:-}" ]; then
+          echo "release:rehearse must never run on a tag pipeline" >&2
+          exit 1
+      fi
+      for v in CARGO_REGISTRY_TOKEN CARGO_REGISTRIES_CRATES_IO_TOKEN CRATES_IO_ID_TOKEN \
+               NPM_ID_TOKEN NPM_TOKEN NODE_AUTH_TOKEN SIGSTORE_ID_TOKEN \
+               PYPI_ID_TOKEN PYPI_TOKEN TWINE_PASSWORD; do
+          if [ -n "${!v:-}" ]; then
+              echo "${v} is set; a rehearsal job must not see a publish credential" >&2
+              exit 1
+          fi
+      done
+      echo "no publish credential is set"
+    # The tag a release of this tree would carry, and the check
+    # release:validate runs on a tag pipeline. The version comes from the
+    # workspace manifest, so the Cargo.toml comparison is trivially equal;
+    # the check still compares the npm package.json and the pyproject
+    # dynamic version. The tag must start the publish jobs (^v\d) and is
+    # reported against the dependency gate's stable-tag pattern.
+    - |
+      set -euo pipefail
+      VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+      TAG="v${VERSION}"
+      echo "rehearsing tag ${TAG}"
+      echo "${TAG}" | grep -Eq '^v[0-9]'
+      if echo "${TAG}" | grep -Eq '^([A-Za-z][A-Za-z0-9_]*-)*v?[0-9]+\.[0-9]+\.[0-9]+$'; then
+          echo "${TAG} is a stable tag: dependency-gate runs and blocks the publish jobs until it passes"
+      else
+          echo "${TAG} is a prerelease tag: dependency-gate does not run"
+      fi
+      python3 scripts/check-release-version.py "${TAG}"
+    # release:crates, with --dry-run, which performs every check and does
+    # not upload.
+    - |
+      set -euo pipefail
+      cargo publish --dry-run --locked -p pqhybridsign
+      if curl -fsSL "https://index.crates.io/pq/hy/pqhybridsign" | jq -r '.vers' | grep -qxF "${VERSION}"; then
+          echo "pqhybridsign ${VERSION} is already on crates.io; the tag pipeline would skip it"
+      else
+          echo "pqhybridsign ${VERSION} is not on crates.io; the tag pipeline would publish it"
+      fi
+    # release:npm: the preflight, the exactly-one-tarball check and the
+    # dist-tag rule, then `npm publish --dry-run`.
+    - |
+      set -euo pipefail
+      require_min() {
+          local what="$1" have="$2" want="$3"
+          if [ "$(printf '%s\n%s\n' "$want" "$have" | sort -V | head -n1)" != "$want" ]; then
+              echo "$what $have is below the $want that npm trusted publishing requires." >&2
+              exit 1
+          fi
+      }
+      NODE_HAVE="$(node --version)"
+      NPM_HAVE="$(npm --version)"
+      echo "node ${NODE_HAVE}, npm ${NPM_HAVE}"
+      require_min node "${NODE_HAVE#v}" 22.14.0
+      require_min npm "${NPM_HAVE}" 11.5.1
+      cd "${CI_PROJECT_DIR}/crates/pqhybridsign-wasm/npm"
+      set -- ./quip.network-pqhybridsign-*.tgz
+      if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+          echo "expected exactly one packed tarball, found: $*" >&2
+          exit 1
+      fi
+      TARBALL="$1"
+      case "${VERSION}" in
+          *-*) DIST_TAG="next" ;;
+          *) DIST_TAG="latest" ;;
+      esac
+      echo "version ${VERSION} would publish ${TARBALL} under dist-tag ${DIST_TAG}"
+      if [ -n "$(npm view "@quip.network/pqhybridsign@${VERSION}" version 2>/dev/null || true)" ]; then
+          echo "@quip.network/pqhybridsign@${VERSION} is already on npm; the tag pipeline would skip it"
+      fi
+      npm publish "${TARBALL}" --tag "${DIST_TAG}" --no-provenance --dry-run
+      cd "${CI_PROJECT_DIR}"
+    # release:clib: the checksum check it runs before attaching the
+    # tarball.
+    - (cd dist && sha256sum -c pqhybridsign-clib-*.tar.gz.sha256)
+    # release:pypi uploads dist/python/* as release:validate built it, after
+    # twine check, which release:validate already ran. Check that the files
+    # carry this version (PEP 440 drops the hyphen of a prerelease).
+    - |
+      set -euo pipefail
+      PYVER="${VERSION//-/}"
+      ls -la dist/python/
+      test "$(ls dist/python/pqhybridsign-"${PYVER}"-*.whl | wc -l)" -eq 1
+      test -f "dist/python/pqhybridsign-${PYVER}.tar.gz"
+      test "$(ls dist/python/ | wc -l)" -eq 2
+
 release:npm:
   extends: .toolchain
   stage: release
