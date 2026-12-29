@@ -1,6 +1,6 @@
 # Dependency-gate allowlist (quip.network/ci-templates, templates/dependency-gate.yml).
 # Each entry lets one exact release pass the 7-day age limit on stable tags.
-# See https://gitlab.com/quip.network/ci-templates#the-allowlist
+# See https://github.com/QuipNetwork/ci-templates#the-allowlist
 
 [[allow]]
 ecosystem = "cargo"

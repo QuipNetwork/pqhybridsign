@@ -6,7 +6,7 @@
   "homepage": "https://quip.network",
   "repository": {
     "type": "git",
-    "url": "git+https://gitlab.com/quip.network/pqhybridsign.git"
+    "url": "git+https://github.com/QuipNetwork/pqhybridsign.git"
   },
   "keywords": [
     "post-quantum",
