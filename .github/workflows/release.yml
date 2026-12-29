@@ -33,6 +33,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Require the tag commit on main
         run: |
           set -euo pipefail
