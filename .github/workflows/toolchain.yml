@@ -1,16 +1,17 @@
 name: Toolchain image
 
+# ci.yml calls this workflow on every pull request and every push to main, so
+# it has no push trigger of its own. A second trigger would race ci.yml to
+# build the same write-once tag.
 on:
   workflow_call:
-  push:
-    branches: [main]
-    paths:
-      - .gitlab/ci-toolchain.Dockerfile
-      - .gitlab/build-toolchain-image.sh
-      - .github/workflows/toolchain.yml
   workflow_dispatch:
 
 permissions: {}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   ci-toolchain:
@@ -62,8 +63,33 @@ jobs:
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Image metadata
+      # The tag is write-once: every job that names it must get the image the
+      # GitLab pipeline built and tested under the same tag. A rebuild would
+      # not give that image, because the Dockerfile installs the current
+      # stable Rust and asserts RUST_STABLE. Copy the public GitLab image when
+      # it exists, and build only a tag that GitLab never published. Remove
+      # this step when the GitLab registry is retired.
+      - name: Copy the tag from the GitLab registry
+        id: copy
         if: steps.exists.outputs.present != 'true'
+        env:
+          TAG: ${{ steps.pin.outputs.tag }}
+        run: |
+          set -euo pipefail
+          src="registry.gitlab.com/quip.network/pqhybridsign/ci-toolchain:${TAG}"
+          dst="ghcr.io/quipnetwork/pqhybridsign/ci-toolchain:${TAG}"
+          if docker pull --platform linux/amd64 "$src"; then
+            docker tag "$src" "$dst"
+            docker push "$dst"
+            echo "copied=true" >> "$GITHUB_OUTPUT"
+            echo "Copied $src to $dst."
+          else
+            echo "copied=false" >> "$GITHUB_OUTPUT"
+            echo "$src is not available. Building $dst from the Dockerfile."
+          fi
+
+      - name: Image metadata
+        if: steps.exists.outputs.present != 'true' && steps.copy.outputs.copied != 'true'
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
@@ -72,11 +98,11 @@ jobs:
             type=raw,value=${{ steps.pin.outputs.tag }}
 
       - name: Set up Buildx
-        if: steps.exists.outputs.present != 'true'
+        if: steps.exists.outputs.present != 'true' && steps.copy.outputs.copied != 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build and push
-        if: steps.exists.outputs.present != 'true'
+        if: steps.exists.outputs.present != 'true' && steps.copy.outputs.copied != 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
