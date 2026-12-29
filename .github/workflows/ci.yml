@@ -1,0 +1,721 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * 1"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' && github.ref != 'refs/heads/main' }}
+
+jobs:
+  toolchain:
+    name: toolchain
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/toolchain.yml
+
+  check:
+    name: ${{ matrix.task }}
+    needs: [toolchain]
+    if: >-
+      github.event_name != 'schedule' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/quipnetwork/pqhybridsign/ci-toolchain:b781f7168aa0aec7
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    strategy:
+      fail-fast: false
+      matrix:
+        task:
+          - fmt
+          - clippy
+          - deps
+          - cooldown
+          - no-std
+          - wasm
+          - deny
+          - doc
+          - msrv
+          - c-abi
+          - c-residue
+          - smoke-128s-q18
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run check
+        env:
+          TASK: ${{ matrix.task }}
+        run: |
+          set -euo pipefail
+          case "$TASK" in
+            fmt)
+              cargo fmt --all -- --check
+              ;;
+            clippy)
+              cargo clippy --locked --workspace --all-targets -- -D warnings
+              cargo clippy --locked -p pqhybridsign --all-targets --features vrf -- -D warnings
+              ;;
+            deps)
+              versions=$(cargo tree --locked --workspace -e normal,build --prefix none |
+                grep -o 'rand_core v[0-9][0-9.]*' | sort -u || true)
+              count=$(printf '%s\n' "$versions" | grep -c '^rand_core v' || true)
+              if [ "$count" -ne 1 ]; then
+                echo "Expected exactly one rand_core version outside dev-dependencies, found $count:"
+                printf '%s\n' "$versions"
+                exit 1
+              fi
+              echo "rand_core outside dev-dependencies: $versions"
+              ;;
+            cooldown)
+              python3 scripts/check-dependency-cooldown.py
+              ;;
+            no-std)
+              cargo build --locked -p pqhybridsign --no-default-features --target thumbv7em-none-eabi
+              cargo build --locked -p pqhybridsign --no-default-features --features alloc --target thumbv7em-none-eabi
+              cargo build --locked -p pqhybridsign --no-default-features --features mnemonic --target thumbv7em-none-eabi
+              cargo build --locked -p pqhybridsign --no-default-features --features vrf --target thumbv7em-none-eabi
+              cargo test --locked -p pqhybridsign --no-default-features
+              cargo test --locked -p pqhybridsign --no-default-features --features alloc
+              cargo test --locked -p pqhybridsign --no-default-features --features mnemonic
+              ;;
+            wasm)
+              cargo build --locked -p pqhybridsign --target wasm32-unknown-unknown --no-default-features
+              cargo build --locked -p pqhybridsign --target wasm32-unknown-unknown --no-default-features --features alloc
+              cargo build --locked -p pqhybridsign --target wasm32-unknown-unknown --no-default-features --features mnemonic
+              cargo build --locked -p pqhybridsign --target wasm32-unknown-unknown --no-default-features
+              ;;
+            deny)
+              cargo deny --version
+              cargo deny check
+              ;;
+            doc)
+              RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
+              ;;
+            msrv)
+              msrv=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)
+              test -n "$msrv"
+              rustup toolchain install "$msrv" --profile minimal
+              cargo "+$msrv" --version
+              cargo "+$msrv" check --workspace --all-targets
+              ;;
+            c-abi)
+              crates/pqhybridsign-cffi/tests/c/run.sh
+              ;;
+            c-residue)
+              crates/pqhybridsign-cffi/tests/c/residue.sh
+              ;;
+            smoke-128s-q18)
+              cargo test --locked -p pqhybridsign --release --no-default-features \
+                --features profile-128s-q18 --test smoke_128s -- --ignored
+              ;;
+            *)
+              echo "unknown task $TASK" >&2
+              exit 1
+              ;;
+          esac
+
+  wasm-test:
+    name: wasm-test
+    needs: [toolchain]
+    if: >-
+      github.event_name != 'schedule' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/quipnetwork/pqhybridsign/ci-toolchain:b781f7168aa0aec7
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the wasm crate
+        run: |
+          set -euo pipefail
+          want=$(cargo metadata --locked --format-version 1 --no-deps |
+            python3 -c 'import json,sys; p=[p for p in json.load(sys.stdin)["packages"] if p["name"]=="pqhybridsign-wasm"][0]; print([d for d in p["dependencies"] if d["name"]=="wasm-bindgen"][0]["req"].lstrip("^~="))')
+          have=$(wasm-bindgen --version | cut -d' ' -f2)
+          if [ "$have" != "$want" ]; then
+            echo "the CI image has wasm-bindgen-cli $have; installing $want"
+            cargo install wasm-bindgen-cli --version "$want" --locked
+          fi
+          export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
+          cargo test --locked -p pqhybridsign-wasm --target wasm32-unknown-unknown --lib
+
+  cross-profile:
+    name: cross-profile
+    needs: [toolchain]
+    if: >-
+      github.event_name != 'schedule' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/quipnetwork/pqhybridsign/ci-toolchain:b781f7168aa0aec7
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare profile fingerprints
+        run: |
+          set -euo pipefail
+          out=$(mktemp)
+          for p in profile-256s profile-256s-sha2 profile-128s-q18 profile-128s-q20; do
+            cargo test --locked -p pqhybridsign --release --no-default-features \
+              --features "$p" --test cross_profile -- --nocapture |
+              grep CROSS_PROFILE_FINGERPRINT >> "$out"
+          done
+          total=$(wc -l < "$out")
+          distinct=$(sed 's/.*commitment=//' "$out" | sort -u | wc -l)
+          cat "$out"
+          if [ "$total" -ne 4 ] || [ "$distinct" -ne 4 ]; then
+            echo "Expected 4 profiles with 4 distinct commitments, got $total lines and $distinct distinct"
+            exit 1
+          fi
+
+  wasm-npm:
+    name: wasm-npm
+    needs: [toolchain]
+    if: >-
+      github.event_name != 'schedule' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/quipnetwork/pqhybridsign/ci-toolchain:b781f7168aa0aec7
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test the npm package
+        run: |
+          set -euo pipefail
+          cd crates/pqhybridsign-wasm
+          ./scripts/check-types.sh
+          ./scripts/build-npm.sh
+          (cd npm && node --test \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            "test/*.test.mjs")
+          node tests/node/sign_and_verify.mjs
+
+  test:
+    name: test ${{ matrix.mode }}
+    needs: [toolchain]
+    if: >-
+      github.event_name != 'schedule' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/quipnetwork/pqhybridsign/ci-toolchain:b781f7168aa0aec7
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [debug, release]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the workspace
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          set -o pipefail
+          mkdir -p target/junit
+          extra=()
+          if [ "$MODE" = "release" ]; then
+            extra+=(--release)
+          fi
+          cargo test --locked --workspace "${extra[@]}" 2>&1 | tee "target/junit/${MODE}.log"
+          grep -F "test lattice_vectors_match_the_checked_in_files ... ok" "target/junit/${MODE}.log"
+          grep -F "test vrf::tests::a_proof_round_trips ... ok" "target/junit/${MODE}.log"
+          if [ "$MODE" = "debug" ]; then
+            vectors=crates/pqhybridsign/tests/vectors
+            log=$(mktemp)
+            cargo test --locked -p pqhybridsign --test generate_vectors -- \
+              --ignored --exact generate_lattice_vectors --nocapture 2>&1 | tee "$log"
+            for suite in h1 h2 h3 h4; do
+              grep -F "wrote $PWD/$vectors/$suite.json" "$log"
+            done
+            git diff --exit-code HEAD -- "$vectors"
+            test -z "$(git ls-files --others --exclude-standard -- "$vectors")"
+          fi
+
+  profile-matrix:
+    name: profile-matrix
+    needs: [toolchain]
+    if: >-
+      github.event_name != 'schedule' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/quipnetwork/pqhybridsign/ci-toolchain:b781f7168aa0aec7
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test each profile
+        run: |
+          set -euo pipefail
+          mkdir -p target/junit
+          for p in profile-256s profile-256s-sha2 profile-128s-q18 profile-128s-q20; do
+            cargo clippy --locked -p pqhybridsign --all-targets --no-default-features \
+              --features "$p" -- -D warnings
+            cargo test --locked -p pqhybridsign --release --no-default-features \
+              --features "$p" 2>&1 | tee "target/junit/$p.log"
+            cargo test --locked -p pqhybridsign --release --no-default-features \
+              --features "vrf,$p" --test vrf_vectors 2>&1 | tee "target/junit/$p-vrf-vectors.log"
+            grep -F "test shrincs::verify_h5_and_h6 ... ok" "target/junit/$p-vrf-vectors.log"
+          done
+          cargo test --locked -p pqhybridsign-abi --release vrf:: -- --ignored \
+            2>&1 | tee target/junit/abi-vrf-ignored.log
+
+  fixtures:
+    name: fixtures ${{ matrix.kind }} ${{ matrix.profile }}
+    needs: [toolchain]
+    if: >-
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.ref == 'refs/heads/main' || github.event_name == 'pull_request')
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/quipnetwork/pqhybridsign/ci-toolchain:b781f7168aa0aec7
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [stateless, stateful, vrf]
+        profile:
+          - profile-256s
+          - profile-256s-sha2
+          - profile-128s-q18
+          - profile-128s-q20
+    steps:
+      - name: Checkout
+        if: github.event_name != 'pull_request' || !startsWith(matrix.profile, 'profile-128s-')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Regenerate and compare
+        if: github.event_name != 'pull_request' || !startsWith(matrix.profile, 'profile-128s-')
+        env:
+          PROFILE: ${{ matrix.profile }}
+          KIND: ${{ matrix.kind }}
+        run: |
+          set -euo pipefail
+          case "$KIND" in
+            stateless)
+              out=$(cargo test --locked -p pqhybridsign --release --no-default-features \
+                --features "$PROFILE" --test generate_fixtures -- --ignored --nocapture 2>&1) \
+                || { printf '%s\n' "$out"; exit 1; }
+              echo "$out"
+              wrote=$(printf '%s\n' "$out" | grep -c '^wrote ' || true)
+              if [ "$wrote" -ne 1 ]; then
+                echo "expected exactly 1 fixture write for $PROFILE, got $wrote" >&2
+                exit 1
+              fi
+              drift=$(git status --porcelain crates/pqhybridsign/tests/vectors/)
+              if [ -n "$drift" ]; then
+                echo "Fixtures drifted from the committed files:"
+                echo "$drift"
+                git diff crates/pqhybridsign/tests/vectors/
+                exit 1
+              fi
+              ;;
+            stateful)
+              generated=$(mktemp -d)
+              trap 'rm -rf "$generated"' EXIT
+              PQHS_VECTOR_OUT_DIR="$generated" cargo test --locked -p pqhybridsign --release \
+                --no-default-features --features "$PROFILE" --test golden_stateful \
+                -- --ignored --test-threads=2
+              expected="crates/pqhybridsign/tests/vectors/shrincs-${PROFILE#profile-}"
+              for file in h5.json h6.json; do
+                cmp "$expected/$file" "$generated/$file"
+              done
+              ;;
+            vrf)
+              generated=$(mktemp -d)
+              log=$(mktemp)
+              trap 'rm -rf "$generated" "$log"' EXIT
+              PQHS_VECTOR_OUT_DIR="$generated" cargo test --locked -p pqhybridsign --release \
+                --no-default-features --features "vrf,$PROFILE" --test vrf_vectors \
+                -- shrincs:: --include-ignored --nocapture --test-threads=2 2>&1 | tee "$log"
+              profile="shrincs-${PROFILE#profile-}"
+              for file in h5.json h6.json; do
+                grep -F "wrote $generated/$profile/$file" "$log"
+                cmp "crates/pqhybridsign/tests/vectors/vrf/$profile/$file" "$generated/$profile/$file"
+              done
+              ;;
+            *)
+              echo "unknown kind $KIND" >&2
+              exit 1
+              ;;
+          esac
+
+  fixtures-wasm:
+    name: fixtures wasm
+    needs: [toolchain]
+    if: >-
+      github.event_name != 'schedule' &&
+      (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/quipnetwork/pqhybridsign/ci-toolchain:b781f7168aa0aec7
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Regenerate the wasm fixture
+        run: |
+          set -euo pipefail
+          out=$(cargo test --locked -p pqhybridsign-wasm --release \
+            --test generate_verify_with_stored_public_key_fixture -- --ignored --nocapture 2>&1) \
+            || { printf '%s\n' "$out"; exit 1; }
+          echo "$out"
+          wrote=$(printf '%s\n' "$out" | grep -c '^wrote ' || true)
+          if [ "$wrote" -ne 1 ]; then
+            echo "expected exactly 1 fixture write from the wasm generator, got $wrote" >&2
+            exit 1
+          fi
+          drift=$(git status --porcelain crates/pqhybridsign-wasm/tests/node/)
+          if [ -n "$drift" ]; then
+            echo "Fixtures drifted from the committed files:"
+            echo "$drift"
+            git diff crates/pqhybridsign-wasm/tests/node/
+            exit 1
+          fi
+
+  formal:
+    name: formal
+    needs: [toolchain]
+    if: >-
+      github.event_name != 'schedule' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/quipnetwork/pqhybridsign/ci-toolchain:b781f7168aa0aec7
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    env:
+      LEAN_VERSION: "4.36.0"
+      LEAN_TARBALL_SHA256: "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the Lean formalization
+        run: |
+          set -euo pipefail
+          if ! command -v zstd >/dev/null 2>&1; then
+            apt-get update -qq
+            apt-get install -y --no-install-recommends zstd
+          fi
+          url="https://github.com/leanprover/lean4/releases/download/v${LEAN_VERSION}/lean-${LEAN_VERSION}-linux.tar.zst"
+          curl -fsSL "$url" -o /tmp/lean.tar.zst
+          echo "${LEAN_TARBALL_SHA256}  /tmp/lean.tar.zst" | sha256sum -c -
+          mkdir -p /tmp/lean-toolchain
+          tar --zstd -xf /tmp/lean.tar.zst -C /tmp/lean-toolchain
+          lake_path=$(find /tmp/lean-toolchain -maxdepth 3 -type f -name lake | head -n 1)
+          lean_path=$(find /tmp/lean-toolchain -maxdepth 3 -type f -name lean | head -n 1)
+          if [ -z "$lake_path" ] || [ -z "$lean_path" ]; then
+            echo "error: failed to locate lake/lean binaries in extracted Lean archive" >&2
+            exit 1
+          fi
+          LEAN_VERSION="$LEAN_VERSION" LAKE_BIN="$lake_path" LEAN_BIN="$lean_path" bash scripts/check-formal.sh
+
+  python:
+    name: python
+    needs: [toolchain]
+    if: >-
+      github.event_name != 'schedule' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/quipnetwork/pqhybridsign/ci-toolchain:b781f7168aa0aec7
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the Python binding
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/pqhs-py
+          # shellcheck disable=SC1091
+          . /tmp/pqhs-py/bin/activate
+          pip install 'maturin>=1.7,<2.0' pytest
+          cd crates/pqhybridsign-py
+          maturin develop
+          pytest
+
+  mutants:
+    name: mutants
+    needs: [toolchain]
+    if: >-
+      github.event_name == 'schedule' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/quipnetwork/pqhybridsign/ci-toolchain:b781f7168aa0aec7
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run cargo-mutants
+        run: |
+          set -euo pipefail
+          cargo install cargo-mutants --locked --version 27.1.0
+          cargo mutants -- --workspace --locked
+      - name: Upload mutant output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants
+          path: mutants.out/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  validate:
+    name: release validate
+    needs:
+      - check
+      - wasm-test
+      - cross-profile
+      - wasm-npm
+      - test
+      - profile-matrix
+      - formal
+      - python
+    if: >-
+      always() &&
+      github.event_name != 'schedule' &&
+      needs.check.result == 'success' &&
+      needs.wasm-test.result == 'success' &&
+      needs.cross-profile.result == 'success' &&
+      needs.wasm-npm.result == 'success' &&
+      needs.test.result == 'success' &&
+      needs.profile-matrix.result == 'success' &&
+      needs.formal.result == 'success' &&
+      needs.python.result == 'success' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/quipnetwork/pqhybridsign/ci-toolchain:b781f7168aa0aec7
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pin rustc to the toolchain image
+        run: |
+          set -euo pipefail
+          rustup set auto-install disable
+          want=$(sed -n 's/^ARG RUST_STABLE=//p' .gitlab/ci-toolchain.Dockerfile)
+          have=$(rustc --version | cut -d' ' -f2)
+          echo "rustc ${have}; ci-toolchain pins ${want}"
+          if [ -z "$want" ] || [ "$have" != "$want" ]; then
+            echo "release jobs build with rustc ${want:-<unset>}, found ${have}" >&2
+            exit 1
+          fi
+      - name: Dry-run the release
+        run: |
+          set -euo pipefail
+          tag=${GITHUB_SHA::12}
+          make check-release TAG="$tag"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-artifacts
+          path: |
+            target/package/*.crate
+            dist/python/*.whl
+            dist/python/*.tar.gz
+            crates/pqhybridsign-wasm/npm/*.tgz
+            dist/pqhybridsign-clib-*.tar.gz
+            dist/pqhybridsign-clib-*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke:
+    name: smoke ${{ matrix.lang }}
+    needs: [validate]
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: [rust, cpp, python, typescript]
+    container:
+      image: ghcr.io/quipnetwork/pqhybridsign/ci-toolchain:b781f7168aa0aec7
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-artifacts
+          path: .
+      - name: Smoke
+        env:
+          LANG_NAME: ${{ matrix.lang }}
+        run: |
+          set -euo pipefail
+          case "$LANG_NAME" in
+            rust)
+              mkdir -p /opt/pkg
+              for f in target/package/*.crate; do tar xzf "$f" -C /opt/pkg; done
+              {
+                echo
+                echo '[patch.crates-io]'
+                for d in /opt/pkg/*/; do
+                  name=$(basename "${d%/}" | sed -E 's/-[0-9]+\.[0-9]+\.[0-9]+.*$//')
+                  echo "$name = { path = \"${d%/}\" }"
+                done
+              } >> examples/rust/Cargo.toml
+              cd examples/rust && cargo run --release
+              ;;
+            cpp)
+              mkdir -p /opt/clib
+              tar xzf dist/pqhybridsign-clib-*.tar.gz -C /opt/clib
+              g++ -std=c++17 -O2 -Wall -Wextra -I/opt/clib/include examples/cpp/roundtrip.cpp \
+                -o /tmp/roundtrip_cpp -L/opt/clib -Wl,-rpath,/opt/clib -lpqhybridsign_cffi
+              /tmp/roundtrip_cpp
+              ;;
+            python)
+              python3 -m venv /opt/venv
+              /opt/venv/bin/pip install --quiet dist/python/*.whl
+              /opt/venv/bin/python -c "import pqhybridsign; print('pqhybridsign from', pqhybridsign.__file__)"
+              /opt/venv/bin/python examples/python/roundtrip.py
+              ;;
+            typescript)
+              mkdir -p /opt/ts
+              cp -R examples/typescript/src examples/typescript/tsconfig.json examples/typescript/package.json /opt/ts/
+              cd /opt/ts
+              npm install --no-audit --no-fund "$GITHUB_WORKSPACE"/crates/pqhybridsign-wasm/npm/quip.network-pqhybridsign-*.tgz
+              npm install --no-audit --no-fund
+              npx tsc
+              node dist/roundtrip.js
+              ;;
+            *)
+              echo "unknown language $LANG_NAME" >&2
+              exit 1
+              ;;
+          esac
