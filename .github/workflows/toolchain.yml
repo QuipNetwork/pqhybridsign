@@ -1,0 +1,115 @@
+name: Toolchain image
+
+# ci.yml calls this workflow on every pull request and every push to main, so
+# it has no push trigger of its own. A second trigger would race ci.yml to
+# build the same write-once tag.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ci-toolchain:
+    name: ci-toolchain
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the image tag
+        id: pin
+        run: |
+          set -euo pipefail
+          want=$(sha256sum .gitlab/ci-toolchain.Dockerfile | cut -c1-16)
+          pinned=b781f7168aa0aec7
+          if [ "$want" != "$pinned" ]; then
+            echo "Dockerfile hashes to $want. The workflows pin $pinned." >&2
+            exit 1
+          fi
+          echo "tag=$want" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Skip a tag that already exists
+        id: exists
+        env:
+          TAG: ${{ steps.pin.outputs.tag }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/quipnetwork/pqhybridsign/ci-toolchain:${TAG}"
+          if docker buildx imagetools inspect "$image" >/dev/null 2>&1; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "$image already exists. Nothing to build."
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The tag is write-once: every job that names it must get the image the
+      # GitLab pipeline built and tested under the same tag. A rebuild would
+      # not give that image, because the Dockerfile installs the current
+      # stable Rust and asserts RUST_STABLE. Copy the public GitLab image when
+      # it exists, and build only a tag that GitLab never published. Remove
+      # this step when the GitLab registry is retired.
+      - name: Copy the tag from the GitLab registry
+        id: copy
+        if: steps.exists.outputs.present != 'true'
+        env:
+          TAG: ${{ steps.pin.outputs.tag }}
+        run: |
+          set -euo pipefail
+          src="registry.gitlab.com/quip.network/pqhybridsign/ci-toolchain:${TAG}"
+          dst="ghcr.io/quipnetwork/pqhybridsign/ci-toolchain:${TAG}"
+          if docker pull --platform linux/amd64 "$src"; then
+            docker tag "$src" "$dst"
+            docker push "$dst"
+            echo "copied=true" >> "$GITHUB_OUTPUT"
+            echo "Copied $src to $dst."
+          else
+            echo "copied=false" >> "$GITHUB_OUTPUT"
+            echo "$src is not available. Building $dst from the Dockerfile."
+          fi
+
+      - name: Image metadata
+        if: steps.exists.outputs.present != 'true' && steps.copy.outputs.copied != 'true'
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/quipnetwork/pqhybridsign/ci-toolchain
+          tags: |
+            type=raw,value=${{ steps.pin.outputs.tag }}
+
+      - name: Set up Buildx
+        if: steps.exists.outputs.present != 'true' && steps.copy.outputs.copied != 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and push
+        if: steps.exists.outputs.present != 'true' && steps.copy.outputs.copied != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: .gitlab/ci-toolchain.Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
