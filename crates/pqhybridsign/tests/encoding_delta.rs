@@ -78,37 +78,23 @@ fn encode_delta_byte_computes_the_delta_from_the_actual_length() {
 }
 
 #[test]
-fn a_pq_length_below_min_len_is_rejected() {
+fn a_pq_length_outside_the_delta_range_is_rejected() {
     let classical = classical(0xAA);
-    let pq = synthetic_pq(MIN_LEN - 1);
-    let sig = DeltaSig {
-        classical: &classical,
-        pq: &pq,
-    };
-    assert_eq!(
-        write_delta(&mut vec![0u8; 1024], &sig, MIN_LEN),
-        Err(Error::DeltaLengthOutOfRange {
-            actual_len: MIN_LEN - 1,
-            min_len: MIN_LEN,
-        })
-    );
-}
-
-#[test]
-fn a_pq_length_256_above_min_len_is_rejected() {
-    let classical = classical(0xAA);
-    let pq = synthetic_pq(MIN_LEN + 256);
-    let sig = DeltaSig {
-        classical: &classical,
-        pq: &pq,
-    };
-    assert_eq!(
-        write_delta(&mut vec![0u8; 2048], &sig, MIN_LEN),
-        Err(Error::DeltaLengthOutOfRange {
-            actual_len: MIN_LEN + 256,
-            min_len: MIN_LEN,
-        })
-    );
+    // One below the minimum, and one above the largest a delta byte encodes.
+    for actual_len in [MIN_LEN - 1, MIN_LEN + 256] {
+        let pq = synthetic_pq(actual_len);
+        let sig = DeltaSig {
+            classical: &classical,
+            pq: &pq,
+        };
+        assert_eq!(
+            write_delta(&mut vec![0u8; 2048], &sig, MIN_LEN),
+            Err(Error::DeltaLengthOutOfRange {
+                actual_len,
+                min_len: MIN_LEN,
+            })
+        );
+    }
 }
 
 #[test]

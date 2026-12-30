@@ -119,18 +119,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codes_are_unchanged_by_the_rename() {
-        // The numeric code is an ABI value: C callers pass it as `uint8_t suite`
-        // and it appears in stored artefacts. The rename must not move it.
-        assert_eq!(Suite::EdMl44.code(), 1);
-        assert_eq!(Suite::EdFn512.code(), 2);
-        assert_eq!(Suite::SrMl44.code(), 3);
-        assert_eq!(Suite::SrFn512.code(), 4);
-        assert_eq!(Suite::EdSh.code(), 5);
-        assert_eq!(Suite::SrSh.code(), 6);
-    }
-
-    #[test]
     fn names_round_trip_and_reject_the_old_spelling() {
         for suite in [
             Suite::EdMl44,
@@ -151,7 +139,10 @@ mod tests {
     /// Every discriminant a C caller may already have on disk. Changing any
     /// of these values is a breaking change to the ABI; this test exists so
     /// that a later reordering of the enum fails the build instead of
-    /// silently renumbering suites underneath an existing integration.
+    /// silently renumbering suites underneath an existing integration. The
+    /// numeric code is an ABI value: C callers pass it as `uint8_t suite`
+    /// and it appears in stored artefacts, so renaming a suite must not move
+    /// it either.
     #[test]
     fn discriminants_are_pinned() {
         assert_eq!(Suite::EdMl44.code(), 1);

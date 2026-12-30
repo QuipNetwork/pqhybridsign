@@ -135,7 +135,7 @@ export class StatefulKey {
      * `secret_key` is not `secretKeyLen(suite)` bytes, or if the blob
      * does not import.
      */
-    static open(suite: string, secret_key: Uint8Array | number[]): StatefulKey;
+    static open(suite: string, secret_key: Uint8Array): StatefulKey;
     /**
      * Sign `msg` under `ctx`, spending one leaf recorded through
      * `journal`.
@@ -158,7 +158,7 @@ export class StatefulKey {
      * (`JournalFailed`). Any exception a journal method itself threw is
      * re-thrown unchanged.
      */
-    signStateful(journal: any, msg: Uint8Array | number[], ctx: Uint8Array | number[]): Uint8Array;
+    signStateful(journal: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
     /**
      * Sign `msg` under `ctx` without spending a leaf, spending one unit
      * of the few-time stateless budget instead.
@@ -172,11 +172,11 @@ export class StatefulKey {
      * # Errors
      *
      * A JavaScript `Error` if the stateless budget is spent
-     * (`StatelessBudgetExhausted`), or if the store could not durably
+     * (`StatelessBudgetExhausted`), or if the store could not read or durably
      * record (`BudgetStoreFailed`). Any exception a budget method itself
      * threw is re-thrown unchanged.
      */
-    signStateless(budget: any, msg: Uint8Array | number[], ctx: Uint8Array | number[]): Uint8Array;
+    signStateless(budget: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
 }
 
 /**
@@ -219,11 +219,15 @@ export class VrfKey {
      * # Errors
      *
      * A JavaScript `Error` if the stateless budget is spent
-     * (`StatelessBudgetExhausted`), or if the store could not durably
+     * (`StatelessBudgetExhausted`), or if the store could not read or durably
      * record (`BudgetStoreFailed`). Any exception a budget method itself
-     * threw is re-thrown unchanged.
+     * threw is re-thrown unchanged. Under SR-SH, a JavaScript `Error` if the
+     * runtime's random source reports a failure. That failure is transient
+     * and spends no budget unit, so the same call is safe to retry. The
+     * `Error` carries no code, so match its `message`, which is exactly
+     * `the entropy source failed; nothing spent, safe to retry`.
      */
-    prove(budget: any, input: Uint8Array | number[]): Uint8Array;
+    prove(budget: any, input: Uint8Array): Uint8Array;
 }
 
 /**
@@ -253,10 +257,28 @@ export class VrfKey {
  * A `boundKey()` that throws prevents `bindKey` from being called at all,
  * so a read fault can never replace an existing binding.
  */
-export function adoptKey(journal: any, identity: Uint8Array | number[]): void;
+export function adoptKey(journal: any, identity: Uint8Array): void;
 
 /**
- * Derive a hard-junction child master seed.
+ * The 64-byte BIP-39 root seed of a recovery phrase. It is not a key: pass
+ * it to `pqSeed` and `ed25519Bip44Seed`.
+ *
+ * # Secret copies
+ *
+ * `mnemonic`, `passphrase` and the seed buffer are wiped on every path. This
+ * function cannot reach the JavaScript strings, the returned `Uint8Array`,
+ * or the partial copy that wasm-bindgen's `passStringToWasm0` can leave in
+ * linear memory when it reallocates for non-ASCII input. The same holds for
+ * `substrateSr25519Seed` and `substrateEd25519Seed`.
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `mnemonic` is not a valid English BIP39 mnemonic.
+ */
+export function bip39RootSeedFromMnemonic(mnemonic: string, passphrase?: string | null): Uint8Array;
+
+/**
+ * Derive a hard-junction child root seed.
  *
  * # The re-keygen hazard
  *
@@ -269,17 +291,17 @@ export function adoptKey(journal: any, identity: Uint8Array | number[]): void;
  *
  * # Errors
  *
- * A JavaScript `Error` if `parentMaster` or `chainCode` is not exactly 32
+ * A JavaScript `Error` if `parentRoot` or `chainCode` is not exactly 32
  * bytes, or if the key derivation function fails.
  */
-export function deriveHardJunction(parent_master: Uint8Array | number[], chain_code: Uint8Array | number[]): Uint8Array;
+export function deriveHardJunction(parent_root: Uint8Array, chain_code: Uint8Array): Uint8Array;
 
 /**
  * Apply a sequence of chain codes in order, each child becoming the next
  * parent (`[a, b]` means `deriveHardJunction(deriveHardJunction(parent,
  * a), b)`).
  *
- * **An empty `chainCodes` returns `parentMaster` unchanged.** That is the
+ * **An empty `chainCodes` returns `parentRoot` unchanged.** That is the
  * identity a path of no junctions should have; see
  * `pqhybridsign_abi::derive_hard_junction_path`.
  *
@@ -288,15 +310,15 @@ export function deriveHardJunction(parent_master: Uint8Array | number[], chain_c
  *
  * # Errors
  *
- * A JavaScript `Error` if `parentMaster` is not exactly 32 bytes, if any
+ * A JavaScript `Error` if `parentRoot` is not exactly 32 bytes, if any
  * element of `chainCodes` is not a 32-byte `Uint8Array` -- naming its
  * index -- or if the key derivation function fails.
  */
-export function deriveHardJunctionPath(parent_master: Uint8Array | number[], chain_codes: Array<any>): Uint8Array;
+export function deriveHardJunctionPath(parent_root: Uint8Array, chain_codes: Array<any>): Uint8Array;
 
 /**
  * Derive a dedicated VRF key for a stateful `suite` (`"ED-SH"` or `"SR-SH"`)
- * from a 32-byte master seed, disjoint from the identity key
+ * from a 32-byte root seed, disjoint from the identity key
  * (`pqhs-1l6`).
  *
  * Returns a plain JavaScript object with two properties: `key`, the
@@ -306,10 +328,22 @@ export function deriveHardJunctionPath(parent_master: Uint8Array | number[], cha
  *
  * # Errors
  *
- * A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`, if `master` is
+ * A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`, if `root` is
  * not exactly 32 bytes, or if derivation fails.
  */
-export function deriveVrfStatelessKey(suite: string, master: Uint8Array | number[]): any;
+export function deriveVrfStatelessKey(suite: string, root: Uint8Array): any;
+
+/**
+ * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of the
+ * BIP-39 root seed `root`: the same ed25519 account as Ledger and Talisman.
+ * `account` and `index` default to 0.
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `root` is not 64 bytes, or if `account` or
+ * `index` is not an integer in `[0, 2^31)`.
+ */
+export function ed25519Bip44Seed(root: Uint8Array, account?: number | null, index?: number | null): Uint8Array;
 
 /**
  * The 32-byte identity of the key `public_key` describes, for a stateful
@@ -326,7 +360,7 @@ export function deriveVrfStatelessKey(suite: string, master: Uint8Array | number
  * A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`, or if
  * `public_key` is not `publicKeyLen(suite)` bytes.
  */
-export function keyIdentity(suite: string, public_key: Uint8Array | number[]): Uint8Array;
+export function keyIdentity(suite: string, public_key: Uint8Array): Uint8Array;
 
 /**
  * The 32-byte identity of the key an exported secret key blob holds, for a
@@ -342,21 +376,34 @@ export function keyIdentity(suite: string, public_key: Uint8Array | number[]): U
  * A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`, if `secret_key`
  * is not `secretKeyLen(suite)` bytes, or if the blob does not import.
  */
-export function keyIdentityFromSecretKey(suite: string, secret_key: Uint8Array | number[]): Uint8Array;
+export function keyIdentityFromSecretKey(suite: string, secret_key: Uint8Array): Uint8Array;
 
 /**
- * Derive a keypair for `suite` from a 32-byte master seed.
+ * Derive a keypair for `suite` from separately derived component seeds:
+ * a 32-byte classical seed (`substrateSr25519Seed`, `substrateEd25519Seed` or
+ * `ed25519Bip44Seed`) and a 32-byte
+ * post-quantum seed (`pqSeed`).
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `suite` is not one of the four stateless
+ * suites, or if a seed is not exactly 32 bytes.
+ */
+export function keygenFromComponentSeeds(suite: string, classical_seed: Uint8Array, pq_seed: Uint8Array): KeyPair;
+
+/**
+ * Derive a keypair for `suite` from a 32-byte root seed.
  *
  * # Errors
  *
  * A JavaScript `Error` if `suite` is not one of the four stateless
  * suites, or if `seed` is not exactly 32 bytes.
  */
-export function keygenFromSeed(suite: string, seed: Uint8Array | number[]): KeyPair;
+export function keygenFromSeed(suite: string, seed: Uint8Array): KeyPair;
 
 /**
  * Derive a stateful keypair for `suite` (`"ED-SH"` or `"SR-SH"`) from a 32-byte
- * master seed, with a budget of `max_stateful_signatures` one-time leaves.
+ * root seed, with a budget of `max_stateful_signatures` one-time leaves.
  *
  * Returns a [`KeyPair`] whose `secretKey` is the exported blob
  * [`signStateful`](sign_stateful) reads and
@@ -376,23 +423,23 @@ export function keygenFromSeed(suite: string, seed: Uint8Array | number[]): KeyP
  * exactly 32 bytes, or if `max_stateful_signatures` is zero or exceeds the
  * component's leaf capacity limit.
  */
-export function keygenStatefulFromSeed(suite: string, seed: Uint8Array | number[], max_stateful_signatures: number): KeyPair;
+export function keygenStatefulFromSeed(suite: string, seed: Uint8Array, max_stateful_signatures: number): KeyPair;
 
 /**
- * Turn an English BIP39 recovery phrase into a 32-byte master seed.
- *
- * This is Substrate's derivation, not standard BIP39: see
- * `pqhybridsign_abi::master_seed_from_mnemonic` for exactly which KDF runs
- * and over what. `password` defaults to the empty string when omitted.
+ * The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and `index`
+ * of the BIP-39 root seed `root` (DESIGN.md, "Mnemonic derivation"). Pass it
+ * with a classical seed to `keygenFromComponentSeeds` with the same suite.
+ * `account` and `index` default to 0. They are JavaScript numbers, because a
+ * wasm-bindgen `u32` would silently wrap a negative or oversized number into
+ * another account.
  *
  * # Errors
  *
- * A JavaScript `Error` if `phrase` is not a valid English BIP39 mnemonic:
- * a wrong word count, an unknown word, or a bad checksum. The three are
- * not distinguished, because telling an attacker which part of a guessed
- * phrase was wrong narrows the search.
+ * A JavaScript `Error` if `suite` is not a suite name, or is ED-SH or
+ * SR-SH ("this entry point does not accept this suite"), if `root` is not
+ * 64 bytes, or if `account` or `index` is not an integer in `[0, 2^31)`.
  */
-export function masterSeedFromMnemonic(phrase: string, password?: string | null): Uint8Array;
+export function pqSeed(suite: string, root: Uint8Array, account?: number | null, index?: number | null): Uint8Array;
 
 /**
  * The SHRINCS profile this build links against, for example
@@ -446,10 +493,15 @@ export function secretKeyLen(suite: string): number;
  * # Errors
  *
  * A JavaScript `Error` if `suite` is not one of the four stateless
- * suites, or if `secret_key` is not exactly
- * `pqhybridsign_wasm::secretKeyLen(suite)` bytes.
+ * suites, if `secret_key` is not exactly
+ * `pqhybridsign_wasm::secretKeyLen(suite)` bytes, if `secret_key` does
+ * not decode or a half of it is inconsistent with itself, or if the
+ * runtime's random source reports a failure. That last failure is
+ * transient and spends nothing, so the same call is safe to retry. The
+ * `Error` carries no code, so match its `message`, which is exactly
+ * `the entropy source failed; nothing spent, safe to retry`.
  */
-export function sign(suite: string, secret_key: Uint8Array | number[], msg: Uint8Array | number[], ctx: Uint8Array | number[]): Uint8Array;
+export function sign(suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
 
 /**
  * Deterministic signing for `suite`. Returns the signature.
@@ -461,7 +513,7 @@ export function sign(suite: string, secret_key: Uint8Array | number[], msg: Uint
  *
  * The same as [`sign`].
  */
-export function signDeterministic(suite: string, secret_key: Uint8Array | number[], msg: Uint8Array | number[], ctx: Uint8Array | number[], nonce: Uint8Array | number[]): Uint8Array;
+export function signDeterministic(suite: string, secret_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, nonce: Uint8Array): Uint8Array;
 
 /**
  * Sign `msg` under `ctx` for a stateful `suite` (`"ED-SH"` or `"SR-SH"`), spending
@@ -493,7 +545,7 @@ export function signDeterministic(suite: string, secret_key: Uint8Array | number
  * and durably committed to `journal`; the throw carries no advanced blob, so
  * treat the key as stopped and rotate it.
  */
-export function signStateful(suite: string, secret_key: Uint8Array | number[], journal: any, msg: Uint8Array | number[], ctx: Uint8Array | number[]): SignStatefulResult;
+export function signStateful(suite: string, secret_key: Uint8Array, journal: any, msg: Uint8Array, ctx: Uint8Array): SignStatefulResult;
 
 /**
  * Sign `msg` under `ctx` for a stateful `suite` without spending a leaf,
@@ -514,11 +566,11 @@ export function signStateful(suite: string, secret_key: Uint8Array | number[], j
  *
  * A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`, if `secret_key`
  * is not `secretKeyLen(suite)` bytes, if the stateless budget is spent
- * (`StatelessBudgetExhausted`), or if the store could not durably record
+ * (`StatelessBudgetExhausted`), or if the store could not read or durably record
  * (`BudgetStoreFailed`). Any exception a budget method itself threw is
  * re-thrown unchanged.
  */
-export function signStateless(suite: string, secret_key: Uint8Array | number[], budget: any, msg: Uint8Array | number[], ctx: Uint8Array | number[]): Uint8Array;
+export function signStateless(suite: string, secret_key: Uint8Array, budget: any, msg: Uint8Array, ctx: Uint8Array): Uint8Array;
 
 /**
  * Maximum signature length, in bytes, for `suite`. ED-FN-512, SR-FN-512, ED-SH and SR-SH are
@@ -563,6 +615,28 @@ export function signatureLen(suite: string): number;
 export function storedPublicKeyLen(suite: string): number;
 
 /**
+ * The ed25519 seed of the Substrate secret URI `mnemonic` + `path`.
+ * Otherwise as `substrateSr25519Seed`.
+ *
+ * # Errors
+ *
+ * As `substrateSr25519Seed`.
+ */
+export function substrateEd25519Seed(mnemonic: string, password?: string | null, path?: string | null): Uint8Array;
+
+/**
+ * The sr25519 seed of the Substrate secret URI `mnemonic` + `path`, as
+ * `subkey`, polkadot.js and Talisman derive it. `path` is empty or absent
+ * for the root account, or hard junctions such as `//0` or `//polkadot//0`.
+ *
+ * # Errors
+ *
+ * A JavaScript `Error` if `mnemonic` is not a valid English BIP39 mnemonic,
+ * or if `path` is not hard junctions only.
+ */
+export function substrateSr25519Seed(mnemonic: string, password?: string | null, path?: string | null): Uint8Array;
+
+/**
  * Verify `sig` over `msg` under `ctx` for `suite`, against `public_key`.
  *
  * Total over all six suites, matching `pqhybridsign_abi::verify`. For ED-SH
@@ -590,7 +664,7 @@ export function storedPublicKeyLen(suite: string): number;
  *
  * A JavaScript `Error` if `suite` is not one of `"ED-ML-44"` through `"SR-SH"`.
  */
-export function verify(suite: string, public_key: Uint8Array | number[], msg: Uint8Array | number[], ctx: Uint8Array | number[], sig: Uint8Array | number[]): boolean;
+export function verify(suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
  * Verify `sig` over `msg` under `ctx` for a stateful suite (`"ED-SH"` or
@@ -613,7 +687,7 @@ export function verify(suite: string, public_key: Uint8Array | number[], msg: Ui
  *
  * A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`.
  */
-export function verifyStateful(suite: string, public_key: Uint8Array | number[], msg: Uint8Array | number[], ctx: Uint8Array | number[], sig: Uint8Array | number[]): boolean;
+export function verifyStateful(suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
  * Verify `sig` over `msg` under `ctx` for a stateful suite (`"ED-SH"` or
@@ -630,7 +704,7 @@ export function verifyStateful(suite: string, public_key: Uint8Array | number[],
  *
  * The same as [`verifyStateful`](verify_stateful).
  */
-export function verifyStateless(suite: string, public_key: Uint8Array | number[], msg: Uint8Array | number[], ctx: Uint8Array | number[], sig: Uint8Array | number[]): boolean;
+export function verifyStateless(suite: string, public_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
  * Verify `sig` over `msg` under `ctx` for a stateful suite (`"ED-SH"` or
@@ -669,7 +743,7 @@ export function verifyStateless(suite: string, public_key: Uint8Array | number[]
  *
  * A JavaScript `Error` if `suite` is not `"ED-SH"` or `"SR-SH"`.
  */
-export function verifyWithStoredPublicKeyStateful(suite: string, stored_public_key: Uint8Array | number[], pq_verify_key: Uint8Array | number[], msg: Uint8Array | number[], ctx: Uint8Array | number[], sig: Uint8Array | number[]): boolean;
+export function verifyWithStoredPublicKeyStateful(suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
  * Verify `sig` over `msg` under `ctx` for a stateful suite (`"ED-SH"` or
@@ -688,7 +762,7 @@ export function verifyWithStoredPublicKeyStateful(suite: string, stored_public_k
  * The same as
  * [`verifyWithStoredPublicKeyStateful`](verify_with_stored_public_key_stateful).
  */
-export function verifyWithStoredPublicKeyStateless(suite: string, stored_public_key: Uint8Array | number[], pq_verify_key: Uint8Array | number[], msg: Uint8Array | number[], ctx: Uint8Array | number[], sig: Uint8Array | number[]): boolean;
+export function verifyWithStoredPublicKeyStateless(suite: string, stored_public_key: Uint8Array, pq_verify_key: Uint8Array, msg: Uint8Array, ctx: Uint8Array, sig: Uint8Array): boolean;
 
 /**
  * Derive 32 output bytes from a verified hybrid VRF proof.
@@ -707,7 +781,7 @@ export function verifyWithStoredPublicKeyStateless(suite: string, stored_public_
  * pre-output does not decode, or if the proof does not verify under
  * `publicKey` and `input`.
  */
-export function vrfMakeBytes(suite: string, public_key: Uint8Array | number[], input: Uint8Array | number[], proof: Uint8Array | number[], context: Uint8Array | number[]): Uint8Array;
+export function vrfMakeBytes(suite: string, public_key: Uint8Array, input: Uint8Array, proof: Uint8Array, context: Uint8Array): Uint8Array;
 
 /**
  * Length in bytes of a hybrid VRF proof for `suite`.
@@ -732,9 +806,13 @@ export function vrfProofLen(suite: string): number;
  * A JavaScript `Error` if `suite` is not one of `"ED-ML-44"` through `"SR-FN-512"`, if
  * `suite` is `"ED-SH"` or `"SR-SH"` (naming `deriveVrfStatelessKey` as the entry
  * point to use instead), if `secretKey` is not the suite's secret-key
- * length, or if either component rejects its key.
+ * length, if either component rejects its key, or if the runtime's random
+ * source reports a failure. That last failure is transient and spends
+ * nothing, so the same call is safe to retry. The `Error` carries no code,
+ * so match its `message`, which is exactly
+ * `the entropy source failed; nothing spent, safe to retry`.
  */
-export function vrfProve(suite: string, secret_key: Uint8Array | number[], input: Uint8Array | number[]): Uint8Array;
+export function vrfProve(suite: string, secret_key: Uint8Array, input: Uint8Array): Uint8Array;
 
 /**
  * Evaluate the hybrid VRF for a stateless suite with a reproducible
@@ -745,7 +823,7 @@ export function vrfProve(suite: string, secret_key: Uint8Array | number[], input
  *
  * The same as [`vrfProve`](vrf_prove).
  */
-export function vrfProveDeterministic(suite: string, secret_key: Uint8Array | number[], input: Uint8Array | number[]): Uint8Array;
+export function vrfProveDeterministic(suite: string, secret_key: Uint8Array, input: Uint8Array): Uint8Array;
 
 /**
  * Verify a hybrid VRF proof against `publicKey`. Total over all six
@@ -758,12 +836,13 @@ export function vrfProveDeterministic(suite: string, secret_key: Uint8Array | nu
  *
  * A JavaScript `Error` if `suite` is not one of `"ED-ML-44"` through `"SR-SH"`.
  */
-export function vrfVerify(suite: string, public_key: Uint8Array | number[], input: Uint8Array | number[], proof: Uint8Array | number[]): boolean;
+export function vrfVerify(suite: string, public_key: Uint8Array, input: Uint8Array, proof: Uint8Array): boolean;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
-    readonly memory: WebAssembly.Memory;
+    readonly __externref_table_alloc: () => number;
+    readonly __externref_table_dealloc: (a: number) => void;
     readonly __wbg_get_keypair_publicKey: (a: number) => any;
     readonly __wbg_get_keypair_secretKey: (a: number) => any;
     readonly __wbg_get_signstatefulresult_nextSecretKey: (a: number) => any;
@@ -776,15 +855,25 @@ export interface InitOutput {
     readonly __wbg_signstatefulresult_free: (a: number, b: number) => void;
     readonly __wbg_statefulkey_free: (a: number, b: number) => void;
     readonly __wbg_vrfkey_free: (a: number, b: number) => void;
+    readonly __wbindgen_exn_store: (a: number) => void;
+    readonly __wbindgen_externrefs: WebAssembly.Table;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
+    readonly __wbindgen_malloc: (a: number, b: number) => number;
+    readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+    readonly __wbindgen_start: () => void;
     readonly adoptKey: (a: any, b: number, c: number) => [number, number];
+    readonly bip39RootSeedFromMnemonic: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly deriveHardJunction: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly deriveHardJunctionPath: (a: number, b: number, c: any) => [number, number, number];
     readonly deriveVrfStatelessKey: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly ed25519Bip44Seed: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly keyIdentity: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly keyIdentityFromSecretKey: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly keygenFromComponentSeeds: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly keygenFromSeed: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly keygenStatefulFromSeed: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
-    readonly masterSeedFromMnemonic: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly memory: WebAssembly.Memory;
+    readonly pqSeed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly profileName: () => [number, number];
     readonly publicKeyLen: (a: number, b: number) => [number, number, number];
     readonly secretKeyLen: (a: number, b: number) => [number, number, number];
@@ -799,6 +888,8 @@ export interface InitOutput {
     readonly statefulkey_signStateful: (a: number, b: any, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly statefulkey_signStateless: (a: number, b: any, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly storedPublicKeyLen: (a: number, b: number) => [number, number, number];
+    readonly substrateEd25519Seed: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+    readonly substrateSr25519Seed: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly verify: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly verifyStateful: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly verifyStateless: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
@@ -810,14 +901,6 @@ export interface InitOutput {
     readonly vrfProveDeterministic: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly vrfVerify: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly vrfkey_prove: (a: number, b: any, c: number, d: number) => [number, number, number];
-    readonly __wbindgen_exn_store: (a: number) => void;
-    readonly __externref_table_alloc: () => number;
-    readonly __wbindgen_externrefs: WebAssembly.Table;
-    readonly __wbindgen_malloc: (a: number, b: number) => number;
-    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
-    readonly __externref_table_dealloc: (a: number) => void;
-    readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
-    readonly __wbindgen_start: () => void;
 }
 
 export type SyncInitInput = BufferSource | WebAssembly.Module;

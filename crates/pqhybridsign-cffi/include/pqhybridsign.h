@@ -22,7 +22,7 @@
  * --- Every entry point returns an error code ---
  *
  * `0` (PQHS_OK) is success. A nonzero return is one of the PQHS_ERR_*
- * constants below: 1..=21 mirror the Rust `pqhybridsign_abi::AbiError`
+ * constants below: 1..=25 mirror the Rust `pqhybridsign_abi::AbiError`
  * codes one for one, and 100 and above are this binding's own codes for
  * situations that only exist at a raw-pointer boundary. pqhs_error_message
  * turns any of them into a human-readable string. pqhs_verify is the one
@@ -34,8 +34,12 @@
  *
  * Every argument that can be checked before work starts is checked before
  * work starts: the suite, every pointer, and the exact length of every
- * fixed-size buffer. A call rejected on one of those has changed nothing
- * the caller can observe, so it is safe to fix the argument and call again.
+ * fixed-size buffer. A call rejected on one of those has spent no leaf and
+ * no budget unit and has changed no key, so it is safe to fix the argument
+ * and call again. Once pointer, suite, and non-aliasing checks pass, any
+ * subsequent error zeroes the signature or proof output buffer; pre-aliasing
+ * rejections leave caller memory untouched. See "The caller owns every buffer"
+ * below.
  *
  * Three cases on the stateful path are different, and all three are
  * deliberate.
@@ -45,14 +49,11 @@
  * because leaving the caller's key behind the journal is worse than
  * reporting an error alongside an advanced key.
  *
- * Second, a `sig_out` too small to hold the finished signature can only be
- * discovered once that signature exists. PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL
- * from pqhs_sign_stateful therefore means the leaf IS spent and `sk_out`
- * holds the advanced key: persist `sk_out`, then re-sign with a correctly
- * sized buffer, which will spend the next leaf. It is not a call that can
- * be retried as though it had not happened. Sizing every output buffer from
- * pqhs_signature_len, pqhs_secret_key_len and pqhs_public_key_len avoids
- * this case altogether, and is what an integration should do.
+ * Second, a `sig_out` too small for the next signature is rejected up front
+ * with PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL before any one-time leaf or
+ * stateless budget unit is spent: `sig_out` is zeroed, `sk_out` is not
+ * advanced, and the caller may retry with a buffer sized from
+ * pqhs_signature_len.
  *
  * Third, once pqhs_stateful_key_sign has durably committed a one-time leaf,
  * the PqhsStatefulKey handle it advances stays advanced even if the
@@ -66,16 +67,31 @@
  * Every buffer parameter is a pointer plus a length. Passed this way, this
  * library never allocates a buffer it hands back, and never retains one
  * after a call returns. A length is always checked against what the call
- * needs before anything is written -- a caller-supplied length is never
+ * needs before any result is written -- a caller-supplied length is never
  * trusted past that check -- and a buffer that is too small comes back as
- * an error code, never a partial write past its bound. A null pointer is
+ * an error code, never a write past its bound. A null pointer is
  * likewise always an error code and never a dereference; a null pointer
  * paired with a length of 0 is read as an empty buffer, not an error.
  *
- * No two pointer arguments to one call may refer to overlapping memory.
- * pqhs_sign_stateful detects and refuses the one overlap a C integrator is
- * most likely to write by accident, `sk_out == sk`; every other pair is the
- * caller's obligation to keep apart.
+ * After any nonzero return from a signing or proving call once pointer,
+ * suite, and non-aliasing checks pass, the caller's output buffer (`sig_out`
+ * or `proof_out`) holds zeros. That is all `sig_out_len` or `proof_out_len`
+ * bytes, including bytes past the signature or proof length, and it holds for
+ * every signing and proving function here and for every post-aliasing error
+ * code, including length or key rejections and PQHS_ERR_PANIC.
+ * pqhs_vrf_make_bytes keeps the same rule for `out`, because a caller may use
+ * the derived bytes as a secret. Pre-aliasing rejections -- an unknown suite
+ * code, a null required pointer, a length above PTRDIFF_MAX, or
+ * PQHS_ERR_ALIASED_BUFFERS -- return before arming output zeroing and leave
+ * all caller memory untouched so an aliased input cannot be overwritten.
+ * `sk_out` is not covered by this rule; "What an error code means" above says
+ * when it is written.
+ *
+ * No output pointer argument (buffer or scalar out-parameter) may overlap
+ * any other output pointer or any input buffer in the same call. Output-
+ * writing entry points detect such overlaps after validating null-pointer
+ * invariants and refuse the call with PQHS_ERR_ALIASED_BUFFERS without
+ * reading or writing either buffer.
  *
  * The opaque handles, PqhsStatefulKey and PqhsVrfKey, are not passed this
  * way and are the one exception: pqhs_stateful_key_open and
@@ -88,7 +104,7 @@
  * --- Zeroizing secret key material is the caller's job ---
  *
  * Every secret key buffer this library reads or writes -- `sk`, `sk_out`,
- * the mnemonic-derived seed -- lives only in the caller's own buffers,
+ * the phrase-derived seed -- lives only in the caller's own buffers,
  * passed in and read back out, and there is nothing here for this library
  * to wipe on shutdown for those. Wiping a secret key buffer once you are
  * done with it is your own responsibility.
@@ -101,6 +117,32 @@
  * pqhs_stateful_key_free or pqhs_vrf_key_free actually runs. A handle
  * that is never freed is never wiped, on top of leaking the memory it
  * occupies.
+ *
+ * --- This library erases its own stack, and needs stack to do it ---
+ *
+ * Before a call that takes or produces a secret returns, this library
+ * writes zeros over the stack the call used, so a copy of the secret in a
+ * dead stack frame does not outlive the call. That covers the stack only.
+ * It does not touch registers, and it does not touch your buffers.
+ *
+ * The erased region is larger than the stack the call itself uses, so a
+ * thread that makes such a call needs this much free stack, measured on
+ * x86-64 with the default SHRINCS profile:
+ *
+ *   key generation, signing and VRF proving, suites 2 and 4 (FN-DSA-512)
+ *       229 KiB, 177 KiB before version 0.2.0
+ *   key generation, signing and VRF proving, suites 1 and 3 (ML-DSA-44)
+ *       177 KiB, 136 KiB before version 0.2.0
+ *   pqhs_vrf_make_bytes, suites 1 and 3 (ML-DSA-44)
+ *       125 KiB, 96 KiB before version 0.2.0
+ *   seed derivation, pqhs_vrf_make_bytes for the other suites, and every
+ *   call of suites 5 and 6 (ED-SH, SR-SH) that takes a secret or an open
+ *   handle
+ *       17 KiB, 10 KiB before version 0.2.0
+ *
+ * Verification and the other calls that take no secret are not changed.
+ * A callback you pass in runs inside the call, and its stack use adds to
+ * these figures.
  *
  * --- ED-SH and SR-SH keep their guardrails ---
  *
@@ -218,8 +260,8 @@
 #define PQHS_ERR_TRAILING_BYTES 7
 
 /**
- * A component crate reported an internal failure. Mirrors
- * `AbiError::ComponentFailure`.
+ * A component failed for a reason a retry cannot change, such as a key that
+ * does not decode. Mirrors `AbiError::ComponentFailure`.
  */
 #define PQHS_ERR_COMPONENT_FAILURE 8
 
@@ -308,8 +350,8 @@
 
 /**
  * ED-SH/SR-SH only: the caller's [`crate::PqhsStatelessBudget`] reported that it
- * could not durably record the spend, so no stateless signature was
- * released. The stateless counterpart of `PQHS_ERR_JOURNAL_FAILED`, and
+ * could not read the count or durably record the spend, so no stateless
+ * signature was released. The stateless counterpart of `PQHS_ERR_JOURNAL_FAILED`, and
  * transient on the same terms: nothing was recorded, so the same unit of
  * budget is still available once the storage fault is repaired. Mirrors
  * `AbiError::BudgetStoreFailed`.
@@ -317,11 +359,13 @@
 #define PQHS_ERR_BUDGET_STORE_FAILED 20
 
 /**
- * A phrase passed to [`crate::pqhs_master_seed_from_mnemonic`] was not a
- * valid English BIP39 mnemonic: a wrong word count, an unknown word, a bad
- * checksum, or bytes that are not valid UTF-8. The four are not
- * distinguished, because telling an attacker which part of a guessed
- * phrase was wrong narrows the search. Mirrors `AbiError::InvalidMnemonic`.
+ * A mnemonic passed to [`crate::pqhs_bip39_root_seed_from_mnemonic`],
+ * [`crate::pqhs_substrate_sr25519_seed`] or
+ * [`crate::pqhs_substrate_ed25519_seed`] was not a valid English BIP39
+ * mnemonic: a wrong word count, an unknown word, a bad checksum, or bytes
+ * that are not valid UTF-8. The four are not distinguished, because telling
+ * an attacker which part of a guessed mnemonic was wrong narrows the search.
+ * Mirrors `AbiError::InvalidMnemonic`.
  */
 #define PQHS_ERR_INVALID_MNEMONIC 21
 
@@ -332,6 +376,29 @@
  * binding failed is not reported. Mirrors `AbiError::InvalidProof`.
  */
 #define PQHS_ERR_INVALID_PROOF 22
+
+/**
+ * A QUIP HD or BIP-44 account or index passed to [`crate::pqhs_pq_seed`]
+ * or [`crate::pqhs_ed25519_bip44_seed`] was `2^31` or more: every level is
+ * hardened, so a level names the child before the `2^31` offset. Mirrors
+ * `AbiError::HdIndexOutOfRange`.
+ */
+#define PQHS_ERR_HD_INDEX_OUT_OF_RANGE 23
+
+/**
+ * A Substrate derivation path passed to [`crate::pqhs_substrate_sr25519_seed`]
+ * or [`crate::pqhs_substrate_ed25519_seed`] was not hard junctions only.
+ * Mirrors `AbiError::InvalidDerivationPath`.
+ */
+#define PQHS_ERR_INVALID_DERIVATION_PATH 24
+
+/**
+ * The process's random source reported an error while a hedged signature or
+ * VRF proof read its seed. Transient, unlike `PQHS_ERR_COMPONENT_FAILURE`:
+ * no leaf and no budget unit was spent, so the same call is safe to retry
+ * once the random source recovers. Mirrors `AbiError::EntropyFailure`.
+ */
+#define PQHS_ERR_ENTROPY_FAILURE 25
 
 /**
  * A required pointer argument was null while its paired length was
@@ -356,17 +423,19 @@
  * This crate's own code, for the same reason as
  * [`PQHS_ERR_NULL_POINTER`]: [`pqhybridsign_abi`] receives Rust slices,
  * which cannot overlap in the first place. Nothing was read, written or
- * spent. Today this is raised only for an `sk`/`sk_out` pair in
- * [`crate::pqhs_sign_stateful`], where passing the same buffer twice is
- * the most natural way to write an in-place key update in C.
+ * spent. Raised by every output-writing entry point when an output buffer
+ * (or scalar out-parameter) overlaps another output or any input buffer.
  */
 #define PQHS_ERR_ALIASED_BUFFERS 102
 
 /**
- * Width in bytes of a master seed, everywhere one crosses this boundary:
- * [`pqhs_master_seed_from_mnemonic`]'s `out`,
- * [`pqhs_derive_hard_junction`]'s `parent` and `out`, and
- * [`pqhs_derive_hard_junction_path`]'s `parent` and `out`.
+ * Width in bytes of a hybrid root seed, the `parent` and `out` of
+ * [`pqhs_derive_hard_junction`] and [`pqhs_derive_hard_junction_path`].
+ * It is also the width of a component seed, the `out` of [`pqhs_pq_seed`],
+ * [`pqhs_ed25519_bip44_seed`], [`pqhs_substrate_sr25519_seed`] and
+ * [`pqhs_substrate_ed25519_seed`]. A component seed is one half of a key
+ * for `pqhs_keygen_from_component_seeds`. Never use it as a root seed:
+ * both halves would then derive from it.
  *
  * Written as a literal for the same reason as
  * [`crate::PQHS_BUDGET_KEY_LEN`]: cbindgen copies the initialising
@@ -374,17 +443,26 @@
  * constant to expand. The assertion below keeps it in step with the
  * library.
  */
-#define PQHS_MASTER_SEED_LEN 32
+#define PQHS_ROOT_SEED_LEN 32
 
 /**
  * Width in bytes of a junction chain code:
  * [`pqhs_derive_hard_junction`]'s `chain_code`, and one element of the
  * flat array [`pqhs_derive_hard_junction_path`]'s `chain_codes` packs.
  *
- * See [`PQHS_MASTER_SEED_LEN`] for why this is a literal rather than a
+ * See [`PQHS_ROOT_SEED_LEN`] for why this is a literal rather than a
  * reference to the Rust constant it mirrors.
  */
 #define PQHS_CHAIN_CODE_LEN 32
+
+/**
+ * Width in bytes of a BIP-39 root seed: the `out` of
+ * [`pqhs_bip39_root_seed_from_mnemonic`] and the `root` of
+ * [`pqhs_pq_seed`] and [`pqhs_ed25519_bip44_seed`].
+ *
+ * See [`PQHS_ROOT_SEED_LEN`] for why this is a literal.
+ */
+#define PQHS_BIP39_ROOT_SEED_LEN 64
 
 /**
  * Width in bytes of a key identity: the value
@@ -460,11 +538,11 @@ typedef struct PqhsStatefulKey PqhsStatefulKey;
  * recovery. The key that carries an identity's rotation and recovery
  * authority must not also spend that budget on VRF evaluations, so this
  * handle always wraps a **separate** key: [`pqhs_vrf_key_derive`] derives
- * it from the master seed under a label disjoint from the identity key's,
+ * it from the root seed under a label disjoint from the identity key's,
  * so the two never collide.
  *
  * The key lives only in memory. There is no export: a dedicated VRF key is
- * derived from the master seed when it is needed, not stored.
+ * derived from the root seed when it is needed, not stored.
  *
  * Not thread-safe in the general sense every opaque handle in this crate
  * is not: nothing stops two threads from calling [`pqhs_vrf_prove_stateless`]
@@ -638,13 +716,11 @@ typedef struct {
   /**
    * Report how many stateless signatures have already been produced for
    * the `PQHS_BUDGET_KEY_LEN`-byte budget key at `key`. Returns `0` and
-   * writes the count to `out_consumed` if this material is tracked, or
-   * any nonzero value -- writing nothing -- if it has never been tracked.
-   *
-   * Nonzero MUST mean "never tracked", never "could not read". A storage
-   * error reported as "never tracked" is read here as a count of zero,
-   * which hands the caller a full budget for material that may have spent
-   * most of it. Fail before constructing the store instead.
+   * writes the count to `out_consumed`, zero for material that has never
+   * been tracked. A `0` return without that write is a read failure. Any nonzero value reports a read failure, and the call
+   * then fails with `PQHS_ERR_BUDGET_STORE_FAILED` before recording or
+   * signing. A read failure must never be reported as a zero count,
+   * because zero reads as a full budget.
    */
   int (*consumed)(void *ctx, const uint8_t *key, size_t key_len, uint64_t *out_consumed);
   /**
@@ -670,7 +746,7 @@ extern "C" {
 const char *pqhs_error_message(int code);
 
 /**
- * Derive a stateless (ED-ML-44 through SR-FN-512) keypair for `suite` from a 32-byte master
+ * Derive a stateless (ED-ML-44 through SR-FN-512) keypair for `suite` from a 32-byte root
  * `seed`.
  *
  * `sk_out` and `pk_out` must be exactly
@@ -684,7 +760,8 @@ const char *pqhs_error_message(int code);
  * instead. `PQHS_ERR_BAD_LENGTH` if `seed` is not 32 bytes, or `sk_out`/
  * `pk_out` are not exactly the suite's key lengths.
  * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
- * null.
+ * null. `PQHS_ERR_ALIASED_BUFFERS` if `sk_out` or `pk_out` overlaps `seed`
+ * or the other output buffer.
  *
  * # Safety
  *
@@ -703,7 +780,32 @@ int pqhs_keygen_from_seed(uint8_t suite,
                           size_t pk_out_len);
 
 /**
- * Derive a stateful (ED-SH, SR-SH) keypair for `suite` from a 32-byte master
+ * Derive a stateless keypair for `suite` from separately derived
+ * component seeds: a 32-byte classical seed (`pqhs_substrate_sr25519_seed`, `pqhs_substrate_ed25519_seed` or
+ * `pqhs_ed25519_bip44_seed`) and a 32-byte post-quantum seed (`pqhs_pq_seed`).
+ *
+ * # Errors
+ *
+ * As [`pqhs_keygen_from_seed`], with `PQHS_ERR_BAD_LENGTH` if either seed
+ * is not 32 bytes.
+ *
+ * # Safety
+ *
+ * As [`pqhs_keygen_from_seed`], for `classical_seed` and `pq_seed` in
+ * place of `seed`.
+ */
+int pqhs_keygen_from_component_seeds(uint8_t suite,
+                                     const uint8_t *classical_seed,
+                                     size_t classical_seed_len,
+                                     const uint8_t *pq_seed,
+                                     size_t pq_seed_len,
+                                     uint8_t *sk_out,
+                                     size_t sk_out_len,
+                                     uint8_t *pk_out,
+                                     size_t pk_out_len);
+
+/**
+ * Derive a stateful (ED-SH, SR-SH) keypair for `suite` from a 32-byte root
  * `seed`, giving it a budget of `max_stateful_signatures` one-time leaves.
  *
  * `sk_out` and `pk_out` must be exactly
@@ -722,7 +824,8 @@ int pqhs_keygen_from_seed(uint8_t suite,
  * not exactly the suite's key lengths. `PQHS_ERR_COMPONENT_FAILURE` if
  * `max_stateful_signatures` is zero or exceeds the component's leaf
  * capacity limit. `PQHS_ERR_NULL_POINTER` if a pointer paired with a
- * nonzero length is null.
+ * nonzero length is null. `PQHS_ERR_ALIASED_BUFFERS` if `sk_out` or
+ * `pk_out` overlaps `seed` or the other output buffer.
  *
  * # Safety
  *
@@ -764,48 +867,135 @@ int pqhs_keygen_stateful_from_seed(uint8_t suite,
 const char *pqhs_profile_name(void);
 
 /**
- * Turn an English BIP39 recovery phrase into a `PQHS_MASTER_SEED_LEN`-byte
- * master seed.
- *
- * This is Substrate's seed derivation, not standard BIP39: PBKDF2-HMAC-
- * SHA512 runs over the mnemonic's **entropy**, not over the phrase text,
- * salted with `"mnemonic" || password`, for 2048 rounds, and the first
- * `PQHS_MASTER_SEED_LEN` bytes are the master seed. A caller that
- * reproduces this with a stock BIP39 library gets a different seed and
- * therefore a different key.
- *
- * `phrase` is a required NUL-terminated C string. `password` is optional:
- * a null `password` is the empty string, matching Substrate's
- * `Pair::from_phrase`.
- *
- * `out` holds secret material. Wipe it when finished.
+ * The `PQHS_BIP39_ROOT_SEED_LEN`-byte BIP-39 root seed of a recovery phrase. It
+ * is not a key: pass it to `pqhs_pq_seed` and `pqhs_ed25519_bip44_seed`. A
+ * null `passphrase` is the empty string. `out` holds secret material. Wipe
+ * it when finished.
  *
  * # Errors
  *
- * `PQHS_ERR_INVALID_MNEMONIC` if `phrase` is not valid UTF-8, or is not a
- * valid English BIP39 mnemonic: a wrong word count, an unknown word, or a
- * bad checksum. `PQHS_ERR_INVALID_MNEMONIC` also if `password` is
- * non-null and not valid UTF-8. None of these are distinguished, because
- * telling an attacker which part of a guessed phrase was wrong narrows the
- * search. `PQHS_ERR_BAD_LENGTH` if `out_len` is not
- * `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `phrase` is null, or
- * if `out` is null while `out_len` is nonzero.
+ * `PQHS_ERR_INVALID_MNEMONIC` if `mnemonic` (or a non-null `passphrase`) is
+ * not valid UTF-8, or `mnemonic` is not a valid English BIP39 mnemonic.
+ * `PQHS_ERR_BAD_LENGTH` if `out_len` is not `PQHS_BIP39_ROOT_SEED_LEN`.
+ * `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or if `out` is null while
+ * `out_len` is nonzero. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps
+ * `mnemonic` or `passphrase`.
  *
  * # Safety
  *
- * `phrase` and `password`, if non-null, must each point at a byte sequence
- * valid for reads up to and including its first NUL byte, for the
+ * `mnemonic` and `passphrase`, if non-null, must each point at a byte
+ * sequence valid for reads up to and including its first NUL byte, for the
  * duration of this call. `out`, if non-null, must be valid for a write of
  * exactly `out_len` bytes for the duration of this call, and must not be
  * aliased by another live pointer.
  */
-int pqhs_master_seed_from_mnemonic(const char *phrase,
-                                   const char *password,
-                                   uint8_t *out,
-                                   size_t out_len);
+int pqhs_bip39_root_seed_from_mnemonic(const char *mnemonic,
+                                       const char *passphrase,
+                                       uint8_t *out,
+                                       size_t out_len);
 
 /**
- * Derive a hard-junction child master seed.
+ * The post-quantum seed of `suite`'s key at QUIP HD v1 `account` and `index`
+ * of the BIP-39 root seed `root` (DESIGN.md, "Mnemonic derivation"). Pass it
+ * with a classical seed to `pqhs_keygen_from_component_seeds` with the same
+ * `suite`. `out` holds secret material. Wipe it when finished.
+ *
+ * # Errors
+ *
+ * `PQHS_ERR_INVALID_SUITE` if `suite` is not `1..=6`.
+ * `PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE` for ED-SH and SR-SH, which have no
+ * QUIP HD level. `PQHS_ERR_HD_INDEX_OUT_OF_RANGE` if `account` or `index`
+ * is `2^31` or more. `PQHS_ERR_BAD_LENGTH` if `root_len` is not
+ * `PQHS_BIP39_ROOT_SEED_LEN` or `out_len` is not `PQHS_ROOT_SEED_LEN`.
+ * `PQHS_ERR_NULL_POINTER` if `root` or `out` is null while its length is
+ * nonzero. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps `root`.
+ *
+ * # Safety
+ *
+ * `root`, if non-null, must be valid for reads of exactly `root_len` bytes,
+ * and `out`, if non-null, valid for a write of exactly `out_len` bytes, for
+ * the duration of this call. `out` must not be aliased by another live
+ * pointer.
+ */
+int pqhs_pq_seed(uint8_t suite,
+                 const uint8_t *root,
+                 size_t root_len,
+                 uint32_t account,
+                 uint32_t index,
+                 uint8_t *out,
+                 size_t out_len);
+
+/**
+ * The ed25519 seed at the BIP-44 path `m/44'/354'/account'/0'/index'` of the
+ * BIP-39 root seed `root`: the same ed25519 account as Ledger and Talisman.
+ * `out` holds secret material. Wipe it when finished.
+ *
+ * # Errors
+ *
+ * As [`pqhs_pq_seed`], without the suite errors.
+ *
+ * # Safety
+ *
+ * As [`pqhs_pq_seed`].
+ */
+int pqhs_ed25519_bip44_seed(const uint8_t *root,
+                            size_t root_len,
+                            uint32_t account,
+                            uint32_t index,
+                            uint8_t *out,
+                            size_t out_len);
+
+/**
+ * The sr25519 seed of the Substrate secret URI `mnemonic` + `path`, as
+ * `subkey`, polkadot.js and Talisman derive it. A null or empty `path` is
+ * the root account; otherwise `path` is hard junctions such as `//0` or
+ * `//polkadot//0`. A null `password` is the empty string. `out` holds
+ * secret material. Wipe it when finished.
+ *
+ * # Errors
+ *
+ * `PQHS_ERR_INVALID_DERIVATION_PATH` if `path` is not valid UTF-8 or not
+ * hard junctions only. `PQHS_ERR_INVALID_MNEMONIC` if `mnemonic` (or a
+ * non-null `password`) is not valid UTF-8, or `mnemonic` is not a valid
+ * English BIP39 mnemonic. `PQHS_ERR_BAD_LENGTH` if `out_len` is not
+ * `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_NULL_POINTER` if `mnemonic` is null, or
+ * if `out` is null while `out_len` is nonzero. `PQHS_ERR_ALIASED_BUFFERS`
+ * if `out` overlaps `mnemonic`, `password`, or `path`.
+ *
+ * # Safety
+ *
+ * `mnemonic`, `password` and `path`, if non-null, must each point at a byte
+ * sequence valid for reads up to and including its first NUL byte, for the
+ * duration of this call. `out`, if non-null, must be valid for a write of
+ * exactly `out_len` bytes for the duration of this call, and must not be
+ * aliased by another live pointer.
+ */
+int pqhs_substrate_sr25519_seed(const char *mnemonic,
+                                const char *password,
+                                const char *path,
+                                uint8_t *out,
+                                size_t out_len);
+
+/**
+ * The ed25519 seed of the Substrate secret URI `mnemonic` + `path`.
+ * Otherwise as [`pqhs_substrate_sr25519_seed`].
+ *
+ * # Errors
+ *
+ * As [`pqhs_substrate_sr25519_seed`].
+ *
+ * # Safety
+ *
+ * As [`pqhs_substrate_sr25519_seed`].
+ */
+int pqhs_substrate_ed25519_seed(const char *mnemonic,
+                                const char *password,
+                                const char *path,
+                                uint8_t *out,
+                                size_t out_len);
+
+/**
+ * Derive a hard-junction child root seed.
  *
  * `[a, b]` applied through [`pqhs_derive_hard_junction_path`] means
  * `pqhs_derive_hard_junction(pqhs_derive_hard_junction(parent, a), b)`.
@@ -828,11 +1018,12 @@ int pqhs_master_seed_from_mnemonic(const char *phrase,
  *
  * # Errors
  *
- * `PQHS_ERR_BAD_LENGTH` if `parent_len` is not `PQHS_MASTER_SEED_LEN`, if
+ * `PQHS_ERR_BAD_LENGTH` if `parent_len` is not `PQHS_ROOT_SEED_LEN`, if
  * `chain_code_len` is not `PQHS_CHAIN_CODE_LEN`, or if `out_len` is not
- * `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if the key
+ * `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if the key
  * derivation function fails. `PQHS_ERR_NULL_POINTER` if a pointer paired
- * with a nonzero length is null.
+ * with a nonzero length is null. `PQHS_ERR_ALIASED_BUFFERS` if `out`
+ * overlaps `parent` or `chain_code`.
  *
  * # Safety
  *
@@ -872,11 +1063,12 @@ int pqhs_derive_hard_junction(const uint8_t *parent,
  *
  * # Errors
  *
- * `PQHS_ERR_BAD_LENGTH` if `parent_len` is not `PQHS_MASTER_SEED_LEN`, if
+ * `PQHS_ERR_BAD_LENGTH` if `parent_len` is not `PQHS_ROOT_SEED_LEN`, if
  * `chain_codes_len` is not a multiple of `PQHS_CHAIN_CODE_LEN`, or if
- * `out_len` is not `PQHS_MASTER_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if
+ * `out_len` is not `PQHS_ROOT_SEED_LEN`. `PQHS_ERR_COMPONENT_FAILURE` if
  * the key derivation function fails. `PQHS_ERR_NULL_POINTER` if a pointer
- * paired with a nonzero length is null.
+ * paired with a nonzero length is null. `PQHS_ERR_ALIASED_BUFFERS` if `out`
+ * overlaps `parent` or `chain_codes`.
  *
  * # Safety
  *
@@ -897,6 +1089,12 @@ int pqhs_derive_hard_junction_path(const uint8_t *parent,
  * Hedged (randomized) signing for `suite`. Writes the signature into
  * `sig_out` and the number of bytes written into `*sig_written`.
  *
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `sig_out` holds zeros, including bytes past the signature length. A
+ * pre-aliasing rejection (unknown suite, null out-parameter, null input
+ * buffer, invalid length, or aliased buffers) leaves `sig_out` untouched so
+ * an aliased input cannot be overwritten.
+ *
  * # Errors
  *
  * `PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE` for ED-SH or SR-SH: use
@@ -904,8 +1102,15 @@ int pqhs_derive_hard_junction_path(const uint8_t *parent,
  * [`pqhs_sign_stateless`](crate::pqhs_sign_stateless) instead.
  * `PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL` if `sig_out` is smaller than
  * [`pqhs_signature_len`](crate::pqhs_signature_len) needs for this
- * message. `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero
- * length is null, or if `sig_written` is null.
+ * message. `PQHS_ERR_COMPONENT_FAILURE` if `sk` does not decode or a half
+ * of it is inconsistent with itself, for example an Ed25519 half whose
+ * stored public key is not the public key of its seed.
+ * `PQHS_ERR_ENTROPY_FAILURE` if the process's random source reports a
+ * failure. That failure is transient and spends nothing, so the same call
+ * is safe to retry. `PQHS_ERR_NULL_POINTER` if a pointer paired with a
+ * nonzero length is null, or if `sig_written` is null.
+ * `PQHS_ERR_ALIASED_BUFFERS` if `sig_out` or `sig_written` overlaps any
+ * input or the other output.
  *
  * # Safety
  *
@@ -934,6 +1139,12 @@ int pqhs_sign(uint8_t suite,
  * Not every component honours `nonce`; see
  * `pqhybridsign::composite::sign_deterministic`'s documentation for
  * which do.
+ *
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `sig_out` holds zeros, including bytes past the signature length. A
+ * pre-aliasing rejection (unknown suite, null out-parameter, null input
+ * buffer, invalid length, or aliased buffers) leaves `sig_out` untouched so
+ * an aliased input cannot be overwritten.
  *
  * # Errors
  *
@@ -967,19 +1178,21 @@ int pqhs_sign_deterministic(uint8_t suite,
  * function in this workspace uses, so a caller cannot learn which
  * component or encoding rejected from a timing or error-code side channel.
  *
- * `*valid_out` is set to `false` before anything else happens, so it is
- * `false` on every path that returns a code other than `PQHS_OK` as well
- * (an unknown suite, a null buffer). Ignoring the return code is the most
- * common mistake a C caller makes, and the only safe reading of
- * `*valid_out` after a call that did not verify anything is `false`. The
- * one case that cannot fail closed is a null `valid_out` itself, which is
- * rejected before any other check.
+ * `*valid_out` is set to `false` ahead of verification unless `valid_out` is
+ * null or overlaps an input buffer, so it is `false` on every non-aliased
+ * path that returns a code other than `PQHS_OK` as well (an unknown suite, a
+ * null buffer). Ignoring the return code is the most common mistake a C
+ * caller makes, and the only safe reading of `*valid_out` after a call that
+ * did not verify anything is `false`. A null `valid_out` is rejected before
+ * any other check, and an aliased `valid_out` is rejected with
+ * `PQHS_ERR_ALIASED_BUFFERS` without mutating the aliased input byte.
  *
  * # Errors
  *
  * `PQHS_ERR_INVALID_SUITE` if `suite` is not `1..=6`.
  * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
  * null, or if `valid_out` is null.
+ * `PQHS_ERR_ALIASED_BUFFERS` if `valid_out` overlaps any input buffer.
  *
  * # Safety
  *
@@ -1134,6 +1347,7 @@ int pqhs_adopt_key(const PqhsLeafJournal *journal, const uint8_t *key, size_t ke
  * and so no identity. `PQHS_ERR_BAD_LENGTH` if `pk` is not the suite's
  * public key length or `out_len` is not [`PQHS_KEY_IDENTITY_LEN`].
  * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is null.
+ * `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps `pk`.
  *
  * # Safety
  *
@@ -1164,6 +1378,7 @@ int pqhs_key_identity(uint8_t suite,
  * `suite` or `out_len` is not [`PQHS_KEY_IDENTITY_LEN`].
  * `PQHS_ERR_COMPONENT_FAILURE` if the blob does not import.
  * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is null.
+ * `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps `sk`.
  *
  * # Safety
  *
@@ -1209,6 +1424,12 @@ int pqhs_key_identity_from_secret_key(uint8_t suite,
  * Copy `sk` into `sk_out`'s buffer afterwards if that is the shape the
  * integration wants.
  *
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `sig_out` holds zeros, including bytes past the signature length. A
+ * pre-aliasing rejection leaves `sig_out` untouched so an aliased input
+ * cannot be overwritten. That holds whether or not the failed call spent a
+ * leaf, so `sig_out` says nothing about the key.
+ *
  * # Performance
  *
  * This function calls `SecretKey::import`, which re-derives the hypertree
@@ -1233,7 +1454,8 @@ int pqhs_key_identity_from_secret_key(uint8_t suite,
  * `PQHS_ERR_NULL_POINTER` if `journal` is null
  * or any of its four callbacks is null, if `sig_written` is null, or if any
  * buffer pointer paired with a nonzero length is null.
- * `PQHS_ERR_ALIASED_BUFFERS` if `sk` and `sk_out` overlap.
+ * `PQHS_ERR_ALIASED_BUFFERS` if any output (`sk_out`, `sig_out`, or
+ * `sig_written`) overlaps another output, `journal`, or any input buffer.
  *
  * # Safety
  *
@@ -1241,13 +1463,11 @@ int pqhs_key_identity_from_secret_key(uint8_t suite,
  * access (reads for `sk`/`journal`/`msg`/`ctx`, writes for
  * `sk_out`/`sig_out`/`sig_written`) for exactly its paired length in
  * bytes, and must not be aliased by another live pointer for the duration
- * of this call. The `sk`/`sk_out` pair is the one overlap this function
- * detects and refuses rather than leaving to the caller; every other pair
- * is still the caller's obligation. A null pointer is only valid when its
- * paired length is `0`; `journal`, if non-null, must point to a valid
- * `PqhsLeafJournal` whose `ctx` is a pointer its own callbacks are
- * prepared to receive, and whose callbacks do not call back into this
- * library (see [`PqhsLeafJournal`]).
+ * of this call. A null pointer is only valid when its paired length is
+ * `0`; `journal`, if non-null, must point to a valid `PqhsLeafJournal`
+ * whose `ctx` is a pointer its own callbacks are prepared to receive, and
+ * whose callbacks do not call back into this library (see
+ * [`PqhsLeafJournal`]).
  */
 int pqhs_sign_stateful(uint8_t suite,
                        const uint8_t *sk,
@@ -1274,6 +1494,11 @@ int pqhs_sign_stateful(uint8_t suite,
  * [`pqhs_sign_stateful`] commits its leaf in. See [`PqhsStatelessBudget`]
  * for the durability contract the callbacks must honour.
  *
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `sig_out` holds zeros, including bytes past the signature length. A
+ * pre-aliasing rejection leaves `sig_out` untouched so an aliased input
+ * cannot be overwritten.
+ *
  * # Errors
  *
  * `PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE` for ED-ML-44 through SR-FN-512. `PQHS_ERR_BAD_LENGTH`
@@ -1285,7 +1510,9 @@ int pqhs_sign_stateful(uint8_t suite,
  * `PQHS_ERR_STATELESS_BUDGET_EXHAUSTED` if this key's stateless budget is
  * spent; nothing was recorded and no signature was built.
  * `PQHS_ERR_BUDGET_STORE_FAILED` if `record` reported the write did not
- * become durable; nothing was recorded either.
+ * become durable; nothing was recorded either. `PQHS_ERR_ALIASED_BUFFERS`
+ * if `sig_out` or `sig_written` overlaps `budget`, any input, or the other
+ * output.
  *
  * # Safety
  *
@@ -1337,6 +1564,7 @@ int pqhs_sign_stateless(uint8_t suite,
  * `PQHS_ERR_INVALID_SUITE` if `suite` is not `1..=6`.
  * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
  * null, or if `valid_out` is null.
+ * `PQHS_ERR_ALIASED_BUFFERS` if `valid_out` overlaps any input buffer.
  *
  * # Safety
  *
@@ -1425,6 +1653,7 @@ int pqhs_verify_stateless(uint8_t suite,
  * `PQHS_ERR_INVALID_SUITE` if `suite` is not `1..=6`.
  * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
  * null, or if `valid_out` is null.
+ * `PQHS_ERR_ALIASED_BUFFERS` if `valid_out` overlaps any input buffer.
  *
  * # Safety
  *
@@ -1502,7 +1731,7 @@ int pqhs_verify_with_stored_public_key_stateless(uint8_t suite,
  * `PQHS_ERR_COMPONENT_FAILURE` if the blob does not import.
  * `PQHS_ERR_NULL_POINTER` if `out` is null, or if `sk` is null while
  * `sk_len` is nonzero. `PQHS_ERR_INVALID_SUITE` if `suite` is not
- * `1..=6`.
+ * `1..=6`. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps `sk`.
  *
  * # Safety
  *
@@ -1543,7 +1772,8 @@ void pqhs_stateful_key_free(PqhsStatefulKey *key);
  * [`pqhs_secret_key_len`](crate::pqhs_secret_key_len) bytes.
  * `PQHS_ERR_COMPONENT_FAILURE` if the key does not export.
  * `PQHS_ERR_NULL_POINTER` if `key` or `written` is null, or if `sk_out`
- * is null while `sk_out_len` is nonzero.
+ * is null while `sk_out_len` is nonzero. `PQHS_ERR_ALIASED_BUFFERS` if
+ * `sk_out` or `written` overlaps `key` or the other output.
  *
  * # Safety
  *
@@ -1573,7 +1803,7 @@ int pqhs_stateful_key_export(const PqhsStatefulKey *key,
  *
  * `PQHS_ERR_BAD_LENGTH` if `out_len` is not [`PQHS_KEY_IDENTITY_LEN`].
  * `PQHS_ERR_NULL_POINTER` if `key` is null, or if `out` is null while
- * `out_len` is nonzero.
+ * `out_len` is nonzero. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps `key`.
  *
  * # Safety
  *
@@ -1601,6 +1831,12 @@ int pqhs_stateful_key_identity(const PqhsStatefulKey *key, uint8_t *out, size_t 
  * signer, including a failed one.** Export and persist it either way.
  * See [`PqhsStatefulKey`].
  *
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `sig_out` holds zeros, including bytes past the signature length. A
+ * pre-aliasing rejection leaves `sig_out` untouched so an aliased input
+ * cannot be overwritten. That holds whether or not the failed call spent a
+ * leaf, so `sig_out` says nothing about the key.
+ *
  * # Errors
  *
  * `PQHS_ERR_JOURNAL_KEY_MISMATCH` if `journal` is not bound to this key;
@@ -1610,7 +1846,8 @@ int pqhs_stateful_key_identity(const PqhsStatefulKey *key, uint8_t *out, size_t 
  * commit; nothing was spent. `PQHS_ERR_NULL_POINTER` if `key` is null,
  * if `journal` is null or any of its four callbacks is null, if
  * `written` is null, or if any buffer pointer paired with a nonzero
- * length is null.
+ * length is null. `PQHS_ERR_ALIASED_BUFFERS` if `key`, `sig_out`, or
+ * `written` overlaps `journal`, any input, or another output.
  *
  * # Safety
  *
@@ -1646,6 +1883,11 @@ int pqhs_stateful_key_sign(PqhsStatefulKey *key,
  * The stateless path does not advance the key, so there is nothing new
  * to export afterwards.
  *
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `sig_out` holds zeros, including bytes past the signature length. A
+ * pre-aliasing rejection leaves `sig_out` untouched so an aliased input
+ * cannot be overwritten.
+ *
  * # Errors
  *
  * `PQHS_ERR_NULL_POINTER` if `key` is null, if a pointer paired with a
@@ -1654,7 +1896,9 @@ int pqhs_stateful_key_sign(PqhsStatefulKey *key,
  * `PQHS_ERR_STATELESS_BUDGET_EXHAUSTED` if this key's stateless budget is
  * spent; nothing was recorded and no signature was built.
  * `PQHS_ERR_BUDGET_STORE_FAILED` if `record` reported the write did not
- * become durable; nothing was recorded either.
+ * become durable; nothing was recorded either. `PQHS_ERR_ALIASED_BUFFERS`
+ * if `sig_out` or `written` overlaps `key`, `budget`, any input, or the other
+ * output.
  *
  * # Safety
  *
@@ -1708,14 +1952,24 @@ int pqhs_vrf_proof_len(uint8_t suite, size_t *out);
  * [`crate::pqhs_sign`] refuses them: a call that looks free and is not is
  * the worst failure mode this crate could offer.
  *
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `proof_out` holds zeros, including bytes past the proof length. A
+ * pre-aliasing rejection leaves `proof_out` untouched so an aliased input
+ * cannot be overwritten.
+ *
  * # Errors
  *
  * `PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE` for ED-SH or SR-SH: use
  * [`pqhs_vrf_prove_stateless`] instead. `PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL` if
  * `proof_out` is smaller than [`pqhs_vrf_proof_len`] needs for this input.
  * `PQHS_ERR_BAD_LENGTH` if `sk` is not the suite's secret-key length.
- * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
- * null, or if `proof_written` is null.
+ * `PQHS_ERR_COMPONENT_FAILURE` if a component rejects the key.
+ * `PQHS_ERR_ENTROPY_FAILURE` if the process's random source reports a
+ * failure. That failure is transient and spends nothing, so the same call
+ * is safe to retry. `PQHS_ERR_NULL_POINTER` if a pointer paired with a
+ * nonzero length is null, or if `proof_written` is null.
+ * `PQHS_ERR_ALIASED_BUFFERS` if `proof_out` or `proof_written` overlaps any
+ * input or the other output.
  *
  * # Safety
  *
@@ -1742,6 +1996,11 @@ int pqhs_vrf_prove(uint8_t suite,
  *
  * ED-ML-44 through SR-FN-512 only, on the same terms as [`pqhs_vrf_prove`]: ED-SH and SR-SH
  * spend a few-time budget unit and prove through [`pqhs_vrf_prove_stateless`].
+ *
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `proof_out` holds zeros, including bytes past the proof length. A
+ * pre-aliasing rejection leaves `proof_out` untouched so an aliased input
+ * cannot be overwritten.
  *
  * # Errors
  *
@@ -1770,10 +2029,11 @@ int pqhs_vrf_prove_deterministic(uint8_t suite,
  * `proof` simply fails to verify, on the same terms as
  * [`crate::pqhs_verify`].
  *
- * `*valid_out` is set to `false` before anything else happens, so it is
- * `false` on every path that returns a code other than `PQHS_OK` too. The
- * one case that cannot fail closed is a null `valid_out` itself, which is
- * rejected before any other check.
+ * `*valid_out` is set to `false` ahead of verification unless `valid_out` is
+ * null or overlaps an input buffer, so it is `false` on every non-aliased
+ * path that returns a code other than `PQHS_OK` too. A null `valid_out` is
+ * rejected before any other check, and an aliased `valid_out` is rejected
+ * with `PQHS_ERR_ALIASED_BUFFERS` without mutating the aliased input byte.
  *
  * `proof_len` is the exact byte count [`crate::pqhs_vrf_prove`] or
  * [`crate::pqhs_vrf_prove_stateless`] wrote through `*proof_written`, not
@@ -1790,6 +2050,7 @@ int pqhs_vrf_prove_deterministic(uint8_t suite,
  * `PQHS_ERR_INVALID_SUITE` if `suite` is not `1..=6`.
  * `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero length is
  * null, or if `valid_out` is null.
+ * `PQHS_ERR_ALIASED_BUFFERS` if `valid_out` overlaps any input buffer.
  *
  * # Safety
  *
@@ -1836,7 +2097,12 @@ int pqhs_vrf_verify(uint8_t suite,
  * public-key length. `PQHS_ERR_INVALID_PROOF` if the proof does not verify
  * under `pk` and `input`, including a public key or pre-output that does
  * not decode. `PQHS_ERR_NULL_POINTER` if a pointer paired with a nonzero
- * length is null.
+ * length is null. `PQHS_ERR_ALIASED_BUFFERS` if `out` overlaps any input
+ * buffer.
+ *
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * `out_len` bytes of `out` hold zeros. A pre-aliasing rejection leaves `out`
+ * untouched so an aliased input cannot be overwritten.
  *
  * # Safety
  *
@@ -1859,15 +2125,16 @@ int pqhs_vrf_make_bytes(uint8_t suite,
                         size_t out_len);
 
 /**
- * Derive a dedicated VRF key from `master` for `suite`, writing its public
+ * Derive a dedicated VRF key from `root` for `suite`, writing its public
  * key into `pk_out` and returning an opaque handle through `out`.
  *
- * `master` is a `PQHS_MASTER_SEED_LEN`-byte master seed, the same one
- * [`crate::pqhs_master_seed_from_mnemonic`] or
- * [`crate::pqhs_derive_hard_junction`] produces. `pk_out` must be exactly
+ * `root` is a `PQHS_ROOT_SEED_LEN`-byte hybrid root seed, such as one
+ * [`crate::pqhs_derive_hard_junction`] produces. Never pass a component seed
+ * from [`crate::pqhs_pq_seed`]: its holder could then derive the classical
+ * half of this key too. `pk_out` must be exactly
  * [`crate::pqhs_public_key_len`] bytes for `suite`.
  *
- * **This key is not the identity key.** Deriving it under the same master
+ * **This key is not the identity key.** Deriving it under the same root
  * seed as an ED-SH/SR-SH identity key produces a different key, disjoint from
  * the identity's rotation and recovery authority, by construction of the
  * derivation label. Do not adopt an identity key here: doing so would
@@ -1880,17 +2147,18 @@ int pqhs_vrf_make_bytes(uint8_t suite,
  *
  * `PQHS_ERR_WRONG_ENTRY_POINT_FOR_SUITE` for ED-ML-44 through SR-FN-512: they have no stateful
  * half and therefore no dedicated stateless VRF key.
- * `PQHS_ERR_BAD_LENGTH` if `master_len` is not `PQHS_MASTER_SEED_LEN`, or
+ * `PQHS_ERR_BAD_LENGTH` if `root_len` is not `PQHS_ROOT_SEED_LEN`, or
  * `pk_out_len` is not [`crate::pqhs_public_key_len`] for `suite`.
  * `PQHS_ERR_COMPONENT_FAILURE` if derivation fails.
- * `PQHS_ERR_NULL_POINTER` if `out` is null, or if `master` is null while
- * `master_len` is nonzero. `PQHS_ERR_INVALID_SUITE` if `suite` is not
- * `1..=6`.
+ * `PQHS_ERR_NULL_POINTER` if `out` is null, or if `root` is null while
+ * `root_len` is nonzero. `PQHS_ERR_INVALID_SUITE` if `suite` is not
+ * `1..=6`. `PQHS_ERR_ALIASED_BUFFERS` if `pk_out` or `out` overlaps `root`
+ * or the other output.
  *
  * # Safety
  *
  * Every pointer parameter, if non-null, must be valid for the documented
- * access (reads for `master`, writes for `pk_out` and one `*mut
+ * access (reads for `root`, writes for `pk_out` and one `*mut
  * PqhsVrfKey` for `out`) for exactly its paired length in bytes, and must
  * not be aliased by another live pointer for the duration of this call. A
  * null pointer is only valid when its paired length is `0`; `out` has no
@@ -1898,8 +2166,8 @@ int pqhs_vrf_make_bytes(uint8_t suite,
  * pointer.
  */
 int pqhs_vrf_key_derive(uint8_t suite,
-                        const uint8_t *master,
-                        size_t master_len,
+                        const uint8_t *root,
+                        size_t root_len,
                         uint8_t *pk_out,
                         size_t pk_out_len,
                         PqhsVrfKey **out);
@@ -1930,18 +2198,26 @@ void pqhs_vrf_key_free(PqhsVrfKey *key);
  * [`PqhsStatelessBudget`] for the durability contract the callbacks must
  * honour.
  *
+ * After any nonzero return once pointer and aliasing validation succeeds, all
+ * of `proof_out` holds zeros, including bytes past the proof length. A
+ * pre-aliasing rejection leaves `proof_out` untouched so an aliased input
+ * cannot be overwritten.
+ *
  * # Errors
  *
  * `PQHS_ERR_STATELESS_BUDGET_EXHAUSTED` if this key's few-time budget is
  * spent; nothing was recorded and no proof was built.
- * `PQHS_ERR_BUDGET_STORE_FAILED` if `record` reported the write did not
- * become durable; nothing was recorded either.
+ * `PQHS_ERR_BUDGET_STORE_FAILED` if `consumed` failed or `record` reported
+ * the write did not become durable; nothing was recorded either.
  * `PQHS_ERR_OUTPUT_BUFFER_TOO_SMALL` if `proof_out` is shorter than
  * [`pqhs_vrf_proof_len`] needs. `PQHS_ERR_COMPONENT_FAILURE` if a
- * component rejects the key. `PQHS_ERR_NULL_POINTER` if `key` is null, if
- * a pointer paired with a nonzero length is null, if `proof_written` is
- * null, if `budget` is null, or if either of `budget`'s callbacks is
- * null.
+ * component rejects the key. `PQHS_ERR_ENTROPY_FAILURE` if the process's
+ * random source reports a failure. That failure is transient and spends no
+ * budget unit, so the same call is safe to retry. `PQHS_ERR_NULL_POINTER`
+ * if `key` is null, if a pointer paired with a nonzero length is null, if
+ * `proof_written` is null, if `budget` is null, or if either of `budget`'s
+ * callbacks is null. `PQHS_ERR_ALIASED_BUFFERS` if `proof_out` or
+ * `proof_written` overlaps `key`, `budget`, `input`, or the other output.
  *
  * # Safety
  *

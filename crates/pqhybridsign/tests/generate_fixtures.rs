@@ -25,72 +25,29 @@
 //! Ignored by default. Run explicitly under each profile in release mode:
 //!
 //! ```text
-//! cargo test -p pqhybridsign-shrincs --release --no-default-features \
+//! cargo test -p pqhybridsign --release --no-default-features \
 //!   --features <profile> --test generate_fixtures -- --ignored --nocapture
 //! ```
 //!
 //! Release mode is mandatory: debug is about 67 times slower. The two 256s
 //! profiles finish in seconds; each 128s profile costs roughly 7 minutes.
 //!
-//! Unlike `generate_vectors_stateful.rs`, this generator writes the JSON
-//! file itself under `tests/vectors/` rather than printing to stdout. Four
-//! profiles produce four files; paste-from-stdout does not scale.
+//! This generator writes the JSON file itself under `tests/vectors/` rather
+//! than printing to stdout. Four profiles produce four files;
+//! paste-from-stdout does not scale.
 
 use pqhybridsign::shrincs::{keygen, EdSh, ShrincsScheme, SrSh};
-use pqhybridsign::stateful::{adopt_key, KeyIdentity, LeafJournal, StatefulHybridSignatureScheme};
+use pqhybridsign::stateful::StatefulHybridSignatureScheme;
 use pqhybridsign::{component::PqStatefulScheme, suite::StatefulSuite};
 use pqhybridsign_test_support::MemoryBudget;
-use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
+
+#[path = "fixture/journal.rs"]
+mod journal;
+use journal::MemoryJournal;
 
 #[path = "profile_id/mod.rs"]
 mod profile_id;
-
-#[derive(Default, Clone)]
-struct MemoryJournal {
-    committed: Rc<RefCell<Vec<u32>>>,
-    /// Which key this journal is the leaf record for, as durable here as
-    /// the counter. A journal that has never been bound owns no key.
-    bound: Rc<RefCell<Option<KeyIdentity>>>,
-}
-
-impl MemoryJournal {
-    /// A journal already adopted by the key `identity` names: the one-off
-    /// act an integrator performs when a key's durable journal is created.
-    /// Signing refuses a journal that is not the key's.
-    fn adopted(identity: KeyIdentity) -> Self {
-        let mut journal = Self::default();
-        adopt_key(&mut journal, identity).expect("adopt");
-        journal
-    }
-}
-
-impl LeafJournal for MemoryJournal {
-    type Error = core::convert::Infallible;
-
-    fn commit(&mut self, leaf: u32) -> Result<(), Self::Error> {
-        self.committed.borrow_mut().push(leaf);
-        Ok(())
-    }
-
-    fn next_leaf(&self) -> u32 {
-        self.committed
-            .borrow()
-            .iter()
-            .copied()
-            .max()
-            .map_or(0, |m| m + 1)
-    }
-    fn bound_key(&self) -> Option<KeyIdentity> {
-        *self.bound.borrow()
-    }
-
-    fn bind_key(&mut self, key: KeyIdentity) -> Result<(), Self::Error> {
-        *self.bound.borrow_mut() = Some(key);
-        Ok(())
-    }
-}
 
 const MAX_SIGNATURES: u32 = 4;
 const STATEFUL_CTX: &[u8] = b"fixture-stateful";
@@ -127,7 +84,7 @@ fn fixture_basename() -> String {
     format!("fixture-{stripped}.json")
 }
 
-fn emit_suite<S>(name: &str, master: [u8; 32]) -> String
+fn emit_suite<S>(name: &str, root: [u8; 32]) -> String
 where
     S: StatefulSuite<Pq = ShrincsScheme>
         + StatefulHybridSignatureScheme<
@@ -136,7 +93,7 @@ where
             PublicKey = pqhybridsign::shrincs::PublicKey<S>,
         >,
 {
-    let (mut sk, pk) = keygen::<S>(&master, MAX_SIGNATURES).expect("keygen");
+    let (mut sk, pk) = keygen::<S>(&root, MAX_SIGNATURES).expect("keygen");
 
     // Export while fresh, before any signing. The stored blob is a key that
     // has not spent a leaf, so a consuming test can import it and re-sign
@@ -175,7 +132,7 @@ where
         r#"    {{
       "suite": "{name}",
       "max_signatures": {MAX_SIGNATURES},
-      "master_seed_hex": "{}",
+      "root_seed_hex": "{}",
       "secret_key_hex": "{}",
       "public_key_hex": "{}",
       "stateful_ctx_hex": "{}",
@@ -186,7 +143,7 @@ where
       "stateless_msg_hex": "{}",
       "stateless_signature_hex": "{}"
     }}"#,
-        hex::encode(master),
+        hex::encode(root),
         hex::encode(&secret_key),
         hex::encode(&public_key),
         hex::encode(STATEFUL_CTX),

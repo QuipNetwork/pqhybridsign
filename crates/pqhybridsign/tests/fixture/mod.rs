@@ -43,7 +43,7 @@ pub struct Fixture {
     /// `"ED-SH"` or `"SR-SH"`.
     pub suite: String,
     pub max_signatures: u32,
-    pub master_seed: Vec<u8>,
+    pub root_seed: Vec<u8>,
     /// `SecretKey::export()` blob of a fresh key at leaf 1 (counter still at
     /// the first unused leaf).
     pub secret_key: Vec<u8>,
@@ -71,7 +71,7 @@ struct File {
 struct SuiteEntry {
     suite: String,
     max_signatures: u32,
-    master_seed_hex: String,
+    root_seed_hex: String,
     secret_key_hex: String,
     public_key_hex: String,
     stateful_ctx_hex: String,
@@ -193,7 +193,7 @@ fn load_suite(want: &str) -> Fixture {
         profile_name: file.profile_name,
         suite: entry.suite.clone(),
         max_signatures: entry.max_signatures,
-        master_seed: decode_hex("master_seed_hex", &entry.master_seed_hex),
+        root_seed: decode_hex("root_seed_hex", &entry.root_seed_hex),
         secret_key: decode_hex("secret_key_hex", &entry.secret_key_hex),
         public_key: decode_hex("public_key_hex", &entry.public_key_hex),
         stateful_ctx: decode_hex("stateful_ctx_hex", &entry.stateful_ctx_hex),

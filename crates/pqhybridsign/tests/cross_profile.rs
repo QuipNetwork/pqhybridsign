@@ -55,7 +55,7 @@
 //! fixture path keeps this file under a second at every profile.
 
 // Shared loader exposes fields for every consumer. This binary does not use
-// the secret key or the master seed; the loader allows the unused rest.
+// the secret key or the root seed; the loader allows the unused rest.
 mod fixture;
 
 use pqhybridsign::shrincs::{EdSh, PublicKey};

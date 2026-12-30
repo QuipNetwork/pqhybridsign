@@ -15,6 +15,19 @@ Six suites, all AND-composed from a classical and a post-quantum half:
 - **EdSh** ed25519 + SHRINCS, **SrSh** sr25519 + SHRINCS (stateful, behind the
   `stateful` feature)
 
+# Hedged operations
+
+When the caller's RNG reports an error during hedged signing or VRF
+generation, the call returns [`error::Error::EntropyFailure`]. The failure is
+transient. It spends no leaf and no budget unit, so the same call is safe to
+retry.
+
+# Output buffers
+
+The signing and proving functions in [`composite`], [`composite_delta`] and
+`vrf`, and `rotation::sign_rotation`, write into a buffer the caller owns. On
+any error they zero the whole buffer, so it holds no usable data.
+
 # Module layout
 
 The composite foundation is a toolkit: every module is public API and is
@@ -68,6 +81,8 @@ pub mod message;
 pub mod mnemonic;
 pub mod policy;
 pub mod rotation;
+mod rotation_types;
+mod secret_sha512;
 mod seeded_rng;
 pub mod stateful;
 #[cfg(feature = "alloc")]
@@ -99,3 +114,6 @@ pub use suites::{EdFn512, EdMl44, SrFn512, SrMl44, MIN_FALCON512_SIG_LEN};
     feature = "profile-128s-q20"
 ))]
 pub mod shrincs;
+
+#[cfg(all(test, feature = "alloc"))]
+mod lean_internal_conformance;

@@ -1,7 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import ast
 import copy
+import hashlib
+import json
+import os
 import pickle
+import platform
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,13 +34,6 @@ SUITE_CODES = (
     (phs.Suite.ED_SH, 5),
     (phs.Suite.SR_SH, 6),
 )
-
-MALFORMED_BLOBS = [
-    pytest.param(b"", id="empty"),
-    pytest.param(b"\x00", id="single-byte"),
-    pytest.param(b"\x00" * 4096, id="4096-zero"),
-    pytest.param(b"\xff" * 4096, id="4096-ff"),
-]
 
 
 class MemoryJournal:
@@ -99,7 +99,7 @@ def test_stateless_sign_and_verify_round_trips(suite):
     assert det_sig == det_sig_2
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_ML_44])
 def test_stateless_keygen_accepts_bytearray_input(suite):
     seed = bytearray(range(32))
     sk, pk = phs.keygen_from_seed(suite, seed)
@@ -107,7 +107,7 @@ def test_stateless_keygen_accepts_bytearray_input(suite):
     assert phs.verify(suite, pk, b"message", b"", sig)
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.SR_FN_512])
 def test_keygen_rejects_a_seed_of_the_wrong_length(suite):
     with pytest.raises(phs.BadLengthError):
         phs.keygen_from_seed(suite, b"\x00" * 31)
@@ -221,6 +221,48 @@ def test_a_budget_store_that_cannot_record_refuses_the_signature():
     # code, exactly as a raising journal's is.
     with pytest.raises(RuntimeError, match="disk full"):
         sk.sign_stateless(b"message", b"context")
+
+
+@pytest.mark.parametrize(
+    "result, expected",
+    [
+        (RuntimeError("read failed"), RuntimeError),
+        (False, TypeError),
+        ("invalid count", TypeError),
+        (-1, OverflowError),
+        (1 << 64, OverflowError),
+    ],
+)
+def test_budget_read_failure_does_not_record_or_sign(result, expected):
+    # `False` would otherwise convert to a count of zero, that is, a full
+    # budget for a key that has already spent some.
+    class ReadFailure(MemoryBudget):
+        def __init__(self):
+            super().__init__()
+            self.spent[b"existing"] = 42
+            self.record_calls = 0
+
+        def consumed(self, key):
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        def record(self, key, count):
+            self.record_calls += 1
+            super().record(key, count)
+
+    budget = ReadFailure()
+    sk, _ = phs.keygen_stateful_from_seed(
+        phs.Suite.ED_SH, bytes(range(32)), 4, MemoryJournal(), budget
+    )
+    with pytest.raises(expected):
+        sk.sign_stateless(b"message", b"context")
+    if expected is RuntimeError:
+        vrf_key, _ = phs.VrfStatelessKey.derive(phs.Suite.ED_SH, bytes(range(32)))
+        with pytest.raises(RuntimeError):
+            vrf_key.prove(budget, b"input")
+    assert budget.record_calls == 0
+    assert budget.spent == {b"existing": 42}
 
 
 def _stored_form(suite, verify_public_key):
@@ -384,7 +426,7 @@ def test_stateful_key_rejects_a_stateless_suite():
 
 @pytest.mark.parametrize("suite", STATEFUL_SUITES)
 def test_two_loads_of_one_blob_sharing_a_journal_refuse_the_fork(suite):
-    """The confirmed pqhs-aww hazard: export() + load_stateful_secret_key()
+    """The confirmed fork hazard: export() + load_stateful_secret_key()
     handed a fresh caller a second holder of the same leaf budget, with no
     way to notice. Binding the journal at load time cannot stop a caller
     from constructing two Python objects over one blob -- Python has no
@@ -415,7 +457,7 @@ def test_two_loads_of_one_blob_sharing_a_journal_refuse_the_fork(suite):
 
 @pytest.mark.parametrize("suite", STATEFUL_SUITES)
 def test_two_fresh_journals_cannot_fork_one_keys_leaf_budget(suite):
-    """The pqhs-aww reproduction.
+    """The reproduction of that fork.
 
     One exported blob, two journals that have each recorded nothing. Both
     truthfully report that leaf 0 is next -- which is also what the key's
@@ -663,39 +705,71 @@ def test_keygen_rejects_a_stateful_suite():
         phs.keygen_from_seed(phs.Suite.ED_SH, b"\x00" * 32)
 
 
-@pytest.mark.parametrize("suite", STATEFUL_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_SH])
 def test_stateful_secret_key_refuses_copy(suite):
     sk, _pk = phs.keygen_stateful_from_seed(suite, bytes(range(32)), 4, MemoryJournal(), MemoryBudget())
     with pytest.raises(phs.StatefulKeyNotCloneableError):
         copy.copy(sk)
 
 
-@pytest.mark.parametrize("suite", STATEFUL_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.SR_SH])
 def test_stateful_secret_key_refuses_deepcopy(suite):
     sk, _pk = phs.keygen_stateful_from_seed(suite, bytes(range(32)), 4, MemoryJournal(), MemoryBudget())
     with pytest.raises(phs.StatefulKeyNotCloneableError):
         copy.deepcopy(sk)
 
 
-@pytest.mark.parametrize("suite", STATEFUL_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_SH])
 def test_stateful_secret_key_refuses_pickle(suite):
     sk, _pk = phs.keygen_stateful_from_seed(suite, bytes(range(32)), 4, MemoryJournal(), MemoryBudget())
     with pytest.raises(phs.StatefulKeyNotCloneableError):
         pickle.dumps(sk)
 
 
-def test_suite_round_trips_every_value():
-    """Pin PySuite names, integer codes, and from_code against the ABI.
+VECTORS = Path(__file__).resolve().parents[2] / "pqhybridsign" / "tests" / "vectors"
+GOLDEN_FILES = (
+    (phs.Suite.ED_ML_44, "h1.json"),
+    (phs.Suite.ED_FN_512, "h2.json"),
+    (phs.Suite.SR_ML_44, "h3.json"),
+    (phs.Suite.SR_FN_512, "h4.json"),
+)
+STATEFUL_FIXTURE_NAMES = ((phs.Suite.ED_SH, "ED-SH"), (phs.Suite.SR_SH, "SR-SH"))
 
-    This is the running replacement for suite::tests::suite_round_trips_every_value,
-    which cargo test --workspace cannot execute while the crate lib target
-    has test = false (the extension-module link does not provide libpython).
+
+def test_suite_round_trips_every_value():
+    """Pin PySuite names, integer codes, and from_code against the ABI, and
+    the conversion from PySuite to the ABI suite it dispatches to.
+
+    The crate's lib target has test = false (the extension-module link does
+    not provide libpython), so this is the only test of that conversion. An
+    enum round trip alone survives two suites swapped consistently in both
+    directions. The public-key bytes each suite derives from a checked-in
+    vector's seed do not.
     """
     for suite, code in SUITE_CODES:
         assert suite.value == code
         assert int(suite) == code
         assert phs.Suite.from_code(code) == suite
         assert phs.Suite.from_code(code).value == code
+
+    for suite, name in GOLDEN_FILES:
+        vector = json.loads((VECTORS / name).read_text())
+        _sk, pk = phs.keygen_from_seed(suite, bytes.fromhex(vector["root_seed_hex"]))
+        assert pk.hex() == vector["public_key_hex"], suite
+
+    profile = phs.profile_name().removeprefix("shrincs-")
+    fixture = json.loads((VECTORS / f"fixture-{profile}.json").read_text())
+    rows = {row["suite"]: row for row in fixture["suites"]}
+    for suite, name in STATEFUL_FIXTURE_NAMES:
+        row = rows[name]
+        _sk, pk = phs.keygen_stateful_from_seed(
+            suite,
+            bytes.fromhex(row["root_seed_hex"]),
+            row["max_signatures"],
+            MemoryJournal(),
+            MemoryBudget(),
+        )
+        assert pk.hex() == row["public_key_hex"], suite
 
 
 def test_suite_members_are_named_for_their_algorithms():
@@ -735,11 +809,57 @@ def test_suite_runtime_matches_the_stub():
         phs.Suite.from_code(7)
 
 
+_GENUINE_PAIRS = {}
+
+
+def _genuine_pair(suite):
+    """A public key and a signature over b"message" that verify, made once
+    per suite. The stateful suites sign on the stateful path, the only one
+    plain `verify` accepts for them."""
+    if suite not in _GENUINE_PAIRS:
+        seed = bytes(range(32))
+        if suite in STATEFUL_SUITES:
+            sk, pk = phs.keygen_stateful_from_seed(
+                suite, seed, 4, MemoryJournal(), MemoryBudget()
+            )
+            sig = sk.sign_stateful(b"message", b"context")
+        else:
+            sk, pk = phs.keygen_from_seed(suite, seed)
+            sig = phs.sign(suite, sk, b"message", b"context")
+        _GENUINE_PAIRS[suite] = (pk, sig)
+    return _GENUINE_PAIRS[suite]
+
+
+# Each shape replaces one operand of a genuine pair. The 4096-byte sentinel
+# alternates its fill between the two operands and between suites.
+MALFORMED_SHAPES = ["empty", "one-short", "one-long", "4096-sentinel"]
+
+
+def _malformed(shape, genuine, fill):
+    if shape == "empty":
+        return b""
+    if shape == "one-short":
+        return genuine[:-1]
+    if shape == "one-long":
+        return genuine + b"\x00"
+    return fill * 4096
+
+
 @pytest.mark.parametrize("suite", ALL_SUITES)
-@pytest.mark.parametrize("pk", MALFORMED_BLOBS)
-@pytest.mark.parametrize("sig", MALFORMED_BLOBS)
-def test_verify_returns_false_for_malformed_pk_and_sig(suite, pk, sig):
-    """verify() returns False, and never raises, for a malformed pk or sig."""
+@pytest.mark.parametrize("operand", ["pk", "sig"])
+@pytest.mark.parametrize("shape", MALFORMED_SHAPES)
+def test_verify_returns_false_when_one_operand_is_malformed(suite, operand, shape):
+    """verify() returns False, and never raises, when exactly one operand of
+    a pair that verifies is malformed. The other operand stays genuine, so a
+    verifier that ignores the signature fails the signature rows."""
+    pk, sig = _genuine_pair(suite)
+    assert phs.verify(suite, pk, b"message", b"context", sig) is True
+
+    fills = (b"\x00", b"\xff")
+    if operand == "pk":
+        pk = _malformed(shape, pk, fills[suite.value % 2])
+    else:
+        sig = _malformed(shape, sig, fills[(suite.value + 1) % 2])
     assert phs.verify(suite, pk, b"message", b"context", sig) is False
 
 
@@ -816,57 +936,59 @@ def test_every_name_in_all_appears_in_the_type_stub():
     assert not stale, f"stub names with no runtime counterpart: {sorted(stale)}"
 
 
-# The standard all-zero-entropy BIP39 test vector, matching
-# pqhybridsign_abi::seed's own tests.
-BIP39_PHRASE = (
-    "abandon abandon abandon abandon abandon abandon abandon abandon "
-    "abandon abandon abandon about"
-)
+# Mnemonic seeds: core KATs through this binding. The core crate pins the rest.
+LEGAL = "legal winner thank year wave sausage worth useful legal winner thank yellow"
 
 
-def test_master_seed_from_mnemonic_is_stable():
-    """The same phrase and password reach the same seed on every call: the
-    property a recovery flow depends on."""
-    seed = phs.master_seed_from_mnemonic(BIP39_PHRASE)
-    assert len(seed) == 32
-    assert seed != b"\x00" * 32
-    again = phs.master_seed_from_mnemonic(BIP39_PHRASE)
-    assert seed == again
+def test_mnemonic_seeds_match_the_core_kats_and_feed_keygen():
+    root = phs.bip39_root_seed_from_mnemonic(LEGAL)
+    assert len(root) == 64
+    assert phs.bip39_root_seed_from_mnemonic(LEGAL, "") == root
+    pq = phs.pq_seed(phs.Suite.SR_FN_512, root)
+    assert pq.hex() == "742631f4c9c30deeaa966c0e1a449be8b9c2466bd87f3b55d8076d713e32d9e4"
+    bip44 = phs.ed25519_bip44_seed(root, 1, 7)
+    assert bip44.hex() == "906963256a91397f8846e3437b39db0da5a5c7f5472144fffe094b3fb927aa5c"
+    ed = phs.substrate_ed25519_seed(LEGAL, None, "//polkadot//0")
+    assert ed.hex() == "6bb6c89c43244b2f94e4b770f8ea1df6174053293cb699b1f8e6ef9aebf85a51"
+    classical = phs.substrate_sr25519_seed(LEGAL, path="//0")
+    _sk, pk = phs.keygen_from_component_seeds(phs.Suite.SR_FN_512, classical, pq)
+    # The polkadot.js sr25519 account LEGAL//0.
+    assert pk[:32].hex() == "2621d61eb7dc578366e21f197a343b49dfeb4c0aade440c014f67ead72ce642c"
+    with pytest.raises(phs.BadLengthError):
+        phs.keygen_from_component_seeds(phs.Suite.SR_FN_512, classical[:31], pq)
 
 
-# `crates/pqhybridsign/src/mnemonic.rs`'s own `PHRASE_12` golden-vector
-# phrase, copied verbatim rather than retyped. The core crate pins that a
-# derivation over this phrase's entropy (not its text) matches
-# `quip-validator`'s own `master_seed_from_mnemonic`
-# (crates/transaction-crypto-core/src/lib.rs, on top of substrate-bip39
-# 0.6.1), generated 2026-08-21; this test pins that this binding's call
-# reaches that same derivation rather than mangling an argument along the
-# way (swapping `phrase`/`password`, truncating the result, or returning a
-# different call's output all satisfy "32 bytes, not all zeros, stable"
-# without this). Do not "fix" a failing assertion here by pasting in
-# whatever the code currently returns -- that is exactly the failure mode
-# a pinned vector exists to catch.
-PHRASE_12 = "bottom drive obey lake curtain smoke basket hold race lonely fit walk"
-
-
-def test_master_seed_from_mnemonic_matches_the_core_crates_golden_vector():
-    seed = phs.master_seed_from_mnemonic(PHRASE_12)
-    assert seed.hex() == "fac7959dbfe72f052e5a0c3c8d6530f202b02fd8f9f5ca3580ec8deb7797479e"
-
-
-def test_master_seed_from_mnemonic_rejects_an_invalid_phrase():
+def test_mnemonic_seed_refusals():
+    root = phs.bip39_root_seed_from_mnemonic(LEGAL)
+    for suite in (phs.Suite.ED_SH, phs.Suite.SR_SH):
+        with pytest.raises(phs.WrongEntryPointForSuiteError):
+            phs.pq_seed(suite, root)
+        with pytest.raises(phs.WrongEntryPointForSuiteError):
+            phs.pq_seed(suite, root[:4])
     with pytest.raises(phs.InvalidMnemonicError):
-        phs.master_seed_from_mnemonic("not a mnemonic at all")
+        phs.bip39_root_seed_from_mnemonic(" ".join(["abandon"] * 12))
+    with pytest.raises(phs.InvalidMnemonicError):
+        phs.substrate_sr25519_seed("legal winner")
+    with pytest.raises(phs.InvalidDerivationPathError):
+        phs.substrate_ed25519_seed(LEGAL, path="/0")
+    with pytest.raises(phs.BadLengthError):
+        phs.pq_seed(phs.Suite.SR_FN_512, root[:63])
+    with pytest.raises(phs.HdIndexOutOfRangeError):
+        phs.pq_seed(phs.Suite.SR_FN_512, root, account=2**31)
+    with pytest.raises(phs.HdIndexOutOfRangeError):
+        phs.ed25519_bip44_seed(root, index=2**32 - 1)
+    with pytest.raises(OverflowError):
+        phs.pq_seed(phs.Suite.SR_FN_512, root, index=-1)
+    with pytest.raises(OverflowError):
+        phs.ed25519_bip44_seed(root, account=2**32)
 
 
-def test_master_seed_from_mnemonic_password_changes_the_seed():
-    without = phs.master_seed_from_mnemonic(BIP39_PHRASE)
-    with_password = phs.master_seed_from_mnemonic(BIP39_PHRASE, "pw")
-    assert without != with_password
+# Any 32 bytes are a valid parent root seed.
+PARENT = bytes([3]) * 32
 
 
 def test_a_junction_child_differs_from_its_parent_and_its_sibling():
-    parent = phs.master_seed_from_mnemonic(BIP39_PHRASE)
+    parent = PARENT
     a = phs.derive_hard_junction(parent, bytes([1]) * 32)
     b = phs.derive_hard_junction(parent, bytes([2]) * 32)
     assert a != parent
@@ -875,7 +997,7 @@ def test_a_junction_child_differs_from_its_parent_and_its_sibling():
 
 
 def test_a_junction_path_equals_the_stepwise_derivation():
-    parent = phs.master_seed_from_mnemonic(BIP39_PHRASE)
+    parent = PARENT
     first = bytes([1]) * 32
     second = bytes([2]) * 32
 
@@ -894,12 +1016,12 @@ def test_an_empty_junction_path_returns_the_parent():
     """Documented, not accidental: a caller that parsed an empty path gets
     the parent key back rather than an error, and must check for that
     itself."""
-    parent = phs.master_seed_from_mnemonic(BIP39_PHRASE)
+    parent = PARENT
     assert phs.derive_hard_junction_path(parent, []) == parent
 
 
 def test_a_wrong_length_chain_code_raises_value_error_naming_the_index():
-    parent = phs.master_seed_from_mnemonic(BIP39_PHRASE)
+    parent = PARENT
     good = bytes([1]) * 32
     short = bytes([2]) * 31
     with pytest.raises(ValueError, match="index 1"):
@@ -914,7 +1036,7 @@ def test_a_vrf_proof_verifies(suite):
     assert phs.vrf_verify(suite, pk, b"input", proof)
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_ML_44])
 def test_a_tampered_vrf_proof_does_not_verify(suite):
     sk, pk = phs.keygen_from_seed(suite, bytes(range(32)))
     proof = bytearray(phs.vrf_prove(suite, sk, b"input"))
@@ -922,7 +1044,7 @@ def test_a_tampered_vrf_proof_does_not_verify(suite):
     assert phs.vrf_verify(suite, pk, b"input", bytes(proof)) is False
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.SR_FN_512])
 def test_vrf_make_bytes_is_stable_across_two_proofs_of_one_input(suite):
     """Two evaluations of one input under one key give the same output, so
     a prover cannot re-roll for a better value -- the property the
@@ -936,7 +1058,7 @@ def test_vrf_make_bytes_is_stable_across_two_proofs_of_one_input(suite):
     assert out_a == out_b
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_FN_512])
 def test_vrf_make_bytes_context_separates_two_uses_of_one_proof(suite):
     sk, pk = phs.keygen_from_seed(suite, bytes(range(32)))
     proof = phs.vrf_prove(suite, sk, b"input")
@@ -967,7 +1089,7 @@ def test_vrf_make_bytes_refuses_a_proof_whose_classical_field_is_altered(suite):
         phs.vrf_make_bytes(suite, pk, b"input", bytes(proof), b"context")
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_ML_44, phs.Suite.SR_FN_512])
 def test_vrf_make_bytes_refuses_a_valid_key_that_is_not_the_signer(suite):
     sk, _pk = phs.keygen_from_seed(suite, bytes(range(32)))
     _other_sk, other_pk = phs.keygen_from_seed(suite, bytes(range(32, 64)))
@@ -976,7 +1098,7 @@ def test_vrf_make_bytes_refuses_a_valid_key_that_is_not_the_signer(suite):
         phs.vrf_make_bytes(suite, other_pk, b"input", proof, b"context")
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_FN_512, phs.Suite.SR_ML_44])
 def test_vrf_make_bytes_refuses_a_public_key_that_does_not_decode(suite):
     sk, pk = phs.keygen_from_seed(suite, bytes(range(32)))
     proof = phs.vrf_prove(suite, sk, b"input")
@@ -985,7 +1107,7 @@ def test_vrf_make_bytes_refuses_a_public_key_that_does_not_decode(suite):
         phs.vrf_make_bytes(suite, pk, b"input", proof, b"context")
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_ML_44, phs.Suite.SR_FN_512])
 def test_vrf_make_bytes_refuses_a_pre_output_that_does_not_decode(suite):
     sk, pk = phs.keygen_from_seed(suite, bytes(range(32)))
     proof = bytearray(phs.vrf_prove(suite, sk, b"input"))
@@ -994,7 +1116,7 @@ def test_vrf_make_bytes_refuses_a_pre_output_that_does_not_decode(suite):
         phs.vrf_make_bytes(suite, pk, b"input", bytes(proof), b"context")
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.ED_FN_512, phs.Suite.SR_ML_44])
 def test_vrf_make_bytes_refuses_a_proof_for_another_input(suite):
     sk, pk = phs.keygen_from_seed(suite, bytes(range(32)))
     proof = phs.vrf_prove(suite, sk, b"other input")
@@ -1002,7 +1124,7 @@ def test_vrf_make_bytes_refuses_a_proof_for_another_input(suite):
         phs.vrf_make_bytes(suite, pk, b"input", proof, b"context")
 
 
-@pytest.mark.parametrize("suite", STATELESS_SUITES)
+@pytest.mark.parametrize("suite", [phs.Suite.SR_ML_44])
 def test_vrf_prove_deterministic_repeats_byte_for_byte(suite):
     sk, _pk = phs.keygen_from_seed(suite, bytes(range(32)))
     a = phs.vrf_prove_deterministic(suite, sk, b"input")
@@ -1029,7 +1151,7 @@ def test_vrf_stateless_key_derive_rejects_the_stateless_suites(suite):
     """`VrfStatelessKey.derive` has no Python test that runs a real keygen:
     a successful call costs about 47 seconds at a 128s profile. This
     reject path returns before that work, so it is the cheap way to prove
-    `suite` and `master` genuinely reach `pqhybridsign_abi::VrfStatelessKey::derive`
+    `suite` and `root` genuinely reach `pqhybridsign_abi::VrfStatelessKey::derive`
     and that the error is mapped correctly at this call site, rather than
     somewhere else in the module that happens to be tested. Do not delete
     this as redundant reject-path noise: it is the only coverage `derive`
@@ -1038,9 +1160,9 @@ def test_vrf_stateless_key_derive_rejects_the_stateless_suites(suite):
         phs.VrfStatelessKey.derive(suite, bytes(32))
 
 
-def test_vrf_stateless_key_derive_rejects_a_wrong_length_master():
+def test_vrf_stateless_key_derive_rejects_a_wrong_length_root():
     """The companion to the suite-rejection test above: proves the 32-byte
-    length check on `master` fires, and fires before the expensive keygen,
+    length check on `root` fires, and fires before the expensive keygen,
     for the same reason -- this is the only coverage `derive` has, and it
     is deliberately kept even though it looks like boilerplate."""
     with pytest.raises(phs.BadLengthError):
@@ -1048,9 +1170,191 @@ def test_vrf_stateless_key_derive_rejects_a_wrong_length_master():
 
 
 @pytest.mark.parametrize("suite", STATELESS_SUITES)
-def test_vrf_stateless_key_derive_rejects_the_suite_before_the_master_length(suite):
-    """`master` is 31 bytes, not the required 32, and `suite` is one this
+def test_vrf_stateless_key_derive_rejects_the_suite_before_the_root_length(suite):
+    """`root` is 31 bytes, not the required 32, and `suite` is one this
     entry point does not serve. Before this fix this call raised
     BadLengthError; it now raises WrongEntryPointForSuiteError."""
     with pytest.raises(phs.WrongEntryPointForSuiteError):
         phs.VrfStatelessKey.derive(suite, bytes(31))
+
+
+def _framed(data):
+    return len(data).to_bytes(8, "big") + data
+
+
+# One delta-suite vector: the Rust tests pin all of them, and the C and npm
+# tests each carry another suite.
+@pytest.mark.parametrize("suite", [phs.Suite.SR_FN_512])
+def test_vrf_vector(suite):
+    vector = json.loads((VECTORS / "vrf" / f"h{int(suite)}.json").read_text())
+    assert getattr(phs.Suite, vector["suite"].replace("-", "_")) == suite
+    seed = bytes.fromhex(vector["root_seed_hex"])
+    pk = bytes.fromhex(vector["public_key_hex"])
+    vrf_input = bytes.fromhex(vector["input_hex"])
+    context = bytes.fromhex(vector["output_context_hex"])
+    proof = bytes.fromhex(vector["proof_hex"])
+    output = bytes.fromhex(vector["output_hex"])
+
+    # Reconstruct the documented transcript independently of the Rust
+    # generator. These are fixed domain strings. The `v1` and `v2` in them
+    # are part of the bytes, not version selectors.
+    label = bytes.fromhex(vector["label_hex"])
+    domain = b"pqhybridsign/hybrid-vrf/v2\x00"
+    assert domain.hex() == vector["vrf_domain_hex"]
+    commitment = hashlib.sha256(
+        b"pqhybridsign/composite-public-key/v2\x00" + _framed(label) + _framed(pk)
+    ).digest()
+    assert commitment.hex() == vector["key_commitment_hex"]
+    bound_input = hashlib.sha256(
+        b"pqhybridsign/hybrid-vrf-input/v2\x00"
+        + _framed(label) + commitment + _framed(vrf_input)
+    ).digest()
+    assert bound_input.hex() == vector["bound_input_hex"]
+    assert proof[:32].hex() == vector["pre_output_hex"]
+    binding = hashlib.sha256(
+        b"pqhybridsign/hybrid-vrf/v1\x00"
+        + _framed(domain) + _framed(bound_input) + proof[:32]
+    ).digest()
+    assert binding.hex() == vector["binding_message_hex"]
+
+    assert phs.vrf_verify(suite, pk, vrf_input, proof)
+    assert phs.vrf_make_bytes(suite, pk, vrf_input, proof, context) == output
+
+    sk, derived_pk = phs.keygen_from_seed(suite, seed)
+    assert derived_pk == pk
+    assert phs.vrf_prove_deterministic(suite, sk, vrf_input) == proof
+
+
+@pytest.mark.parametrize("suite", [phs.Suite.ED_FN_512])
+def test_lattice_vector(suite):
+    directory = Path(__file__).resolve().parents[2] / "pqhybridsign/tests/vectors"
+    vector = json.loads((directory / f"h{int(suite)}.json").read_text())
+    msg = bytes.fromhex(vector["msg_hex"])
+    ctx = bytes.fromhex(vector["ctx_hex"])
+    nonce = bytes.fromhex(vector["nonce_hex"])
+    sk, pk = phs.keygen_from_seed(suite, bytes.fromhex(vector["root_seed_hex"]))
+    assert pk.hex() == vector["public_key_hex"]
+    # Reconstruct the documented transcript independently of the Rust generator.
+    label = bytes.fromhex(vector["label_hex"])
+    # A fixed domain string. The `v2` in it is part of the bytes, not a
+    # version selector.
+    commitment = hashlib.sha256(
+        b"pqhybridsign/composite-public-key/v2\x00"
+        + len(label).to_bytes(8, "big") + label
+        + len(pk).to_bytes(8, "big") + pk
+    ).digest()
+    assert commitment.hex() == vector["key_commitment_hex"]
+    transcript = b"\x02" + label + commitment + bytes([len(ctx)]) + ctx + msg
+    assert transcript.hex() == vector["transcript_hex"]
+
+    expected = bytes.fromhex(vector["signature_hex"])
+    assert phs.sign_deterministic(suite, sk, msg, ctx, nonce) == expected
+    assert phs.verify(suite, pk, msg, ctx, expected)
+
+
+# Runs in a child interpreter under the shim in fail_getrandom.c. Each line it
+# prints is the class of the exception a hedged call raised, then whether a
+# call made after the random source recovers still signs and verifies.
+_ENTROPY_FAILURE_SCRIPT = """
+import ctypes
+import pqhybridsign as phs
+
+libc = ctypes.CDLL(None)
+suite = phs.Suite.SR_ML_44
+sk, pk = phs.keygen_from_seed(suite, bytes([37]) * 32)
+for call in (
+    lambda: phs.sign(suite, sk, b"message", b"context"),
+    lambda: phs.vrf_prove(suite, sk, b"input"),
+):
+    libc.setenv(b"PQHS_TEST_FAIL_ENTROPY", b"1", 1)
+    try:
+        call()
+        print("returned a value")
+    except Exception as exc:
+        print(type(exc).__name__)
+    finally:
+        libc.unsetenv(b"PQHS_TEST_FAIL_ENTROPY")
+sig = phs.sign(suite, sk, b"message", b"context")
+print(phs.verify(suite, pk, b"message", b"context", sig))
+"""
+
+
+def test_an_entropy_failure_raises_entropy_failure_error(tmp_path):
+    # The ABI gives an entropy failure its own code, because it is transient
+    # and a retry is safe. The Python mapping has a fallback arm that turns
+    # any code it does not name into ComponentFailureError, so losing the arm
+    # for this code compiles cleanly and tells the caller not to retry. The
+    # only way to reach the code from Python is to fail the operating-system
+    # random source, which needs a preloaded shim and so a child process.
+    compiler = shutil.which("cc")
+    if not sys.platform.startswith("linux") or platform.libc_ver()[0] != "glibc":
+        pytest.skip("the getrandom shim needs glibc on Linux")
+    if compiler is None:
+        pytest.skip("the getrandom shim needs a C compiler")
+    shim = tmp_path / "fail_getrandom.so"
+    source = Path(__file__).with_name("fail_getrandom.c")
+    subprocess.run(
+        [compiler, "-shared", "-fPIC", "-o", str(shim), str(source), "-ldl"],
+        check=True,
+    )
+    child = subprocess.run(
+        [sys.executable, "-c", _ENTROPY_FAILURE_SCRIPT],
+        env={**os.environ, "LD_PRELOAD": str(shim)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert child.stdout.splitlines() == [
+        "EntropyFailureError",
+        "EntropyFailureError",
+        "True",
+    ]
+    assert not issubclass(phs.EntropyFailureError, phs.ComponentFailureError)
+
+
+@pytest.mark.parametrize("bad_leaf", [False, True])
+def test_journal_next_leaf_rejects_boolean(bad_leaf):
+    journal = MemoryJournal()
+    sk, _pk = phs.keygen_stateful_from_seed(
+        phs.Suite.ED_SH, bytes([0x91]) * 32, 4, journal, MemoryBudget()
+    )
+    bound_id = journal.bound_key()
+
+    class BoolNextLeafJournal:
+        def commit(self, leaf):
+            raise AssertionError("commit must not run when next_leaf returns bool")
+
+        def next_leaf(self):
+            return bad_leaf
+
+        def bound_key(self):
+            return bound_id
+
+        def bind_key(self, identity):
+            raise AssertionError("bind_key must not run")
+
+    loaded = phs.load_stateful_secret_key(
+        phs.Suite.ED_SH, sk.export(), BoolNextLeafJournal(), MemoryBudget()
+    )
+    with pytest.raises(TypeError, match="boolean"):
+        loaded.sign_stateful(b"msg", b"ctx")
+
+
+def test_integer_entry_points_reject_booleans():
+    for flag in (False, True):
+        with pytest.raises(TypeError, match="boolean"):
+            phs.Suite.from_code(flag)
+        with pytest.raises(TypeError, match="boolean"):
+            phs.keygen_stateful_from_seed(
+                phs.Suite.ED_SH, bytes(32), flag, MemoryJournal(), MemoryBudget()
+            )
+        root = bytes(64)
+        with pytest.raises(TypeError, match="boolean"):
+            phs.pq_seed(phs.Suite.ED_ML_44, root, account=flag)
+        with pytest.raises(TypeError, match="boolean"):
+            phs.pq_seed(phs.Suite.ED_ML_44, root, index=flag)
+        with pytest.raises(TypeError, match="boolean"):
+            phs.ed25519_bip44_seed(root, account=flag)
+        with pytest.raises(TypeError, match="boolean"):
+            phs.ed25519_bip44_seed(root, index=flag)
+

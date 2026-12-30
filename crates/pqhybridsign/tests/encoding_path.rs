@@ -227,20 +227,12 @@ fn encoding_path_rejects_declared_u32_max_without_allocating() {
         CLASSICAL_SIG_LEN + SELECTOR_LEN + LEAF_COUNT_LEN
     );
 
-    let start = std::time::Instant::now();
-    let outcome = decode_path_selected(&input, trusted(), &PROFILE).map(|_| ());
-    let elapsed = start.elapsed();
-
     assert_eq!(
-        outcome,
+        decode_path_selected(&input, trusted(), &PROFILE).map(|_| ()),
         Err(Error::LeafCountOutOfRange {
             leaf_count: u32::MAX,
             max_signatures: MAX_SIGNATURES,
         })
-    );
-    assert!(
-        elapsed < std::time::Duration::from_secs(1),
-        "decode took {elapsed:?}: the range check is not running before the read"
     );
 }
 

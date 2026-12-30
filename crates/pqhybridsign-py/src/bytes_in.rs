@@ -23,7 +23,7 @@
 
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyByteArray, PyBytes};
+use pyo3::types::{PyBool, PyByteArray, PyBytes};
 use zeroize::Zeroizing;
 
 /// Copy `obj`'s bytes into a new [`Zeroizing<Vec<u8>>`].
@@ -54,4 +54,21 @@ pub(crate) fn extract_bytes(
     Err(PyTypeError::new_err(
         "expected bytes or bytearray, got an object of a different type",
     ))
+}
+
+/// Extract a `u32` integer argument, rejecting Python `bool` (`True`/`False`)
+/// because `bool` subclasses `int` in Python.
+pub(crate) fn extract_u32_no_bool(obj: &Bound<'_, PyAny>) -> PyResult<u32> {
+    if obj.is_instance_of::<PyBool>() {
+        return Err(PyTypeError::new_err("expected an integer, not a boolean"));
+    }
+    obj.extract::<u32>()
+}
+
+/// Extract a `u8` integer argument, rejecting Python `bool` (`True`/`False`).
+pub(crate) fn extract_u8_no_bool(obj: &Bound<'_, PyAny>) -> PyResult<u8> {
+    if obj.is_instance_of::<PyBool>() {
+        return Err(PyTypeError::new_err("expected an integer, not a boolean"));
+    }
+    obj.extract::<u8>()
 }

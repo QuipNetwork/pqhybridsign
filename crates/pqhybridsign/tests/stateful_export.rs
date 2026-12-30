@@ -43,7 +43,7 @@ use pqhybridsign::{component::PqStatefulScheme, error::Error};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::OnceLock;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Small budget, so two signatures leave the key one short of exhausted and
 /// four reach the exhausted counter.
@@ -100,7 +100,7 @@ impl LeafJournal for MemoryJournal {
 struct Fixture {
     public_key: PublicKey<EdSh>,
     /// Export of the key with its counter at leaf 2.
-    blob: Vec<u8>,
+    blob: Zeroizing<Vec<u8>>,
 }
 
 fn fixture() -> &'static Fixture {

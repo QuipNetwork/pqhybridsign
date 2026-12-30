@@ -43,7 +43,7 @@ def tamper(msg: bytes) -> bytes:
 def check_suite(name: str, suite: "phs.Suite", seed_byte: int) -> None:
     """Roundtrip one suite: keygen, sign, verify true, tamper, verify
     false. Raises on the first failure."""
-    # One fixed 32-byte master seed per suite, so a suite's keypair never
+    # One fixed 32-byte root seed per suite, so a suite's keypair never
     # depends on another suite's.
     seed = bytes([seed_byte]) * 32
     sk, pk = phs.keygen_from_seed(suite, seed)
