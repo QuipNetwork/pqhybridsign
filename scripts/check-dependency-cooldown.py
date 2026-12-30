@@ -53,7 +53,7 @@ from pathlib import Path
 CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 USER_AGENT = (
     "pqhybridsign-cooldown-check "
-    "(https://gitlab.com/quip.network/pqhybridsign)"
+    "(https://github.com/QuipNetwork/pqhybridsign)"
 )
 API = "https://crates.io/api/v1/crates/{name}"
 # crates.io asks crawlers for a descriptive User-Agent and modest request
