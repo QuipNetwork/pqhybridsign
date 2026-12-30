@@ -226,7 +226,7 @@ signature from a key should use it.
 On-chain verification cost is a property of a downstream verifier, not of this
 chain-agnostic library. The SHRINCS component has a Solidity verifier with
 measured EVM gas and a Solana verify program, both in
-[`hashsigs-rs`](https://gitlab.com/quip.network/hashsigs-rs). The lattice suites
+[`hashsigs-rs`](https://github.com/QuipNetwork/hashsigs-rs). The lattice suites
 have no on-chain verifier in this project.
 
 ## Crate
