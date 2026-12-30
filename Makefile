@@ -63,7 +63,7 @@ check-python-dist:
 	target/python-dist-venv/bin/pip install --quiet maturin==$(MATURIN_VERSION) twine==$(TWINE_VERSION)
 	target/python-dist-venv/bin/maturin --version
 	target/python-dist-venv/bin/twine --version
-	target/python-dist-venv/bin/maturin build --release \
+	target/python-dist-venv/bin/maturin build --locked --release \
 		-m crates/pqhybridsign-py/Cargo.toml -o dist/python
 	target/python-dist-venv/bin/maturin sdist \
 		-m crates/pqhybridsign-py/Cargo.toml -o dist/python

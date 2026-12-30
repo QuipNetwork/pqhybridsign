@@ -332,7 +332,7 @@ deny:
   script:
     # cargo-deny comes from the CI image.
     - cargo deny --version
-    - cargo deny check
+    - cargo deny --locked check
 
 doc:
   extends: [.everywhere, .toolchain]
@@ -357,7 +357,7 @@ msrv:
       rustup toolchain install "$msrv" --profile minimal
       # Prove the override took effect before trusting the check below.
       cargo "+$msrv" --version
-      cargo "+$msrv" check --workspace --all-targets
+      cargo "+$msrv" check --locked --workspace --all-targets
 
 # Each cargo test run copies its output to target/junit/<label>.log. The
 # after_script runs when a test fails too, and turns the logs into one JUnit
@@ -493,7 +493,7 @@ mutants:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
     - cargo install cargo-mutants --locked --version 27.1.0
-    - cargo mutants -- --workspace --locked
+    - cargo mutants --cargo-arg=--locked -- --workspace
   artifacts:
     when: always
     paths:
@@ -742,7 +742,7 @@ python:
       . /tmp/pqhs-py/bin/activate
       pip install 'maturin>=1.7,<2.0' pytest
       cd crates/pqhybridsign-py
-      maturin develop
+      maturin develop --locked
       pytest --junitxml="$CI_PROJECT_DIR/junit-python.xml"
   artifacts:
     when: always

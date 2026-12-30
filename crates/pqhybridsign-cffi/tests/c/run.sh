@@ -10,7 +10,7 @@ set -euo pipefail
 crate_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 workspace_dir="$(cd "$crate_dir/../.." && pwd)"
 
-cargo build --release -p pqhybridsign-cffi --manifest-path "$workspace_dir/Cargo.toml"
+cargo build --locked --release -p pqhybridsign-cffi --manifest-path "$workspace_dir/Cargo.toml"
 
 target_dir="$workspace_dir/target/release"
 out_dir="$(mktemp -d)"

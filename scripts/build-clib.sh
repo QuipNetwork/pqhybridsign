@@ -13,7 +13,7 @@ elif [ -z "${TAG:-}" ]; then
 fi
 
 # Build the C FFI crate in release mode
-cargo build --release -p pqhybridsign-cffi
+cargo build --locked --release -p pqhybridsign-cffi
 
 # Clean and prepare the staging directory
 rm -f dist/pqhybridsign-clib-*

@@ -14,8 +14,13 @@ cd "$crate_dir"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-wasm-pack build --release --target web --out-dir "$work/web" --out-name pqhybridsign_wasm --no-pack >/dev/null
-wasm-pack build --release --target nodejs --out-dir "$work/node" --out-name pqhybridsign_wasm --no-pack >/dev/null
+# wasm-pack resolves the workspace with its own unlocked `cargo metadata`
+# before it builds, so `-- --locked` alone would come too late: a stale
+# Cargo.lock is rewritten first. This check fails on one instead.
+cargo metadata --locked --format-version 1 >/dev/null
+
+wasm-pack build --release --target web --out-dir "$work/web" --out-name pqhybridsign_wasm --no-pack -- --locked >/dev/null
+wasm-pack build --release --target nodejs --out-dir "$work/node" --out-name pqhybridsign_wasm --no-pack -- --locked >/dev/null
 
 # Ignore only the insignificant order of independent Wasm export properties.
 node scripts/normalize-types.mjs "$work/web/pqhybridsign_wasm.d.ts" "$work/node/pqhybridsign_wasm.d.ts"
