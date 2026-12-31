@@ -16,7 +16,7 @@ message to stderr and exits nonzero.
 
 | Language | File | What it proves | How the smoke job runs it |
 | -- | -- | -- | -- |
-| Rust | `rust/src/main.rs` | The `pqhybridsign` and `pqhybridsign-core` crates round-trip ED-ML-44 through SR-FN-512 as published to crates.io. | Builds `examples/rust` against the unpacked `.crate` tarballs via a temporary `[patch.crates-io]` block, then runs the release binary. |
+| Rust | `rust/src/main.rs` | The `pqhybridsign` and `pqhybridsign-core` crates round-trip ED-ML-44 through SR-FN-512 as published to crates.io. | Builds `examples/rust` against the unpacked `.crate` tarballs via a temporary `[patch.crates-io]` block, with dependency versions taken from the root `Cargo.lock`, then runs the release binary. |
 | C++ | `cpp/roundtrip.cpp` | The C ABI header (`pqhybridsign.h`) matches the shipped `libpqhybridsign_cffi` library byte for byte. | Compiles against the released clib tarball's header and library, then runs the binary. |
 | Python | `python/roundtrip.py` | The `pqhybridsign` wheel imports and round-trips ED-ML-44 through SR-FN-512 from a clean virtual environment. | Installs the built wheel into a fresh venv, then runs the script under that interpreter. |
 | TypeScript | `typescript/src/roundtrip.ts` | The `@quip.network/pqhybridsign` npm package's async wasm API round-trips ED-ML-44 through SR-FN-512. | Installs the packed npm tarball into a clean project, compiles with `tsc`, then runs the emitted JavaScript under Node. |
