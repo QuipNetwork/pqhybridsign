@@ -788,6 +788,12 @@ jobs:
             echo "release jobs build with rustc ${want:-<unset>}, found ${have}" >&2
             exit 1
           fi
+
+      # The check job does not run on tags, so its cooldown task cannot stop a
+      # release. Run it here, where every publish job depends on the result.
+      - name: Dependency cooldown
+        run: python3 scripts/check-dependency-cooldown.py
+
       - name: Check the tag and build artifacts
         run: |
           set -euo pipefail
